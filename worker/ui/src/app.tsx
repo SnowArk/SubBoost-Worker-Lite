@@ -391,8 +391,10 @@ export function App() {
   );
 
   const handleLoadNodes = React.useCallback(
-    async (sourceId: string) =>
-      client.get<SourceNodesResponse>(`/api/sources/${encodeURIComponent(sourceId)}/nodes`),
+    async (sourceId: string, options?: { raw?: boolean }) => {
+      const suffix = options?.raw ? "?raw=1" : "";
+      return client.get<SourceNodesResponse>(`/api/sources/${encodeURIComponent(sourceId)}/nodes${suffix}`);
+    },
     [client]
   );
 

@@ -4,6 +4,7 @@ import {
   applyNodeRenames,
   collectNodeSummaries,
   countRenamedNodes,
+  getResolvedNodeName,
   hashNodeKey,
   isRenameKey,
   nodeRenameKey,
@@ -202,6 +203,14 @@ describe("resolveNodeNames / 命名模板", () => {
   it("counts template renames in countRenamedNodes", () => {
     const node = { ...ssNode("香港 01"), type: "vless" } as unknown as ParsedNode;
     expect(countRenamedNodes([node], undefined, template)).toBe(1);
+  });
+
+  it("keeps distinct templated names for nodes sharing the same server and credentials", () => {
+    const traffic = ssNode("Traffic: 46 GB");
+    const hk = ssNode("🇭🇰 香港实验性 IEPL 专线 1");
+    const resolved = resolveNodeNames([traffic, hk], undefined, "[花云] {name}");
+    expect(getResolvedNodeName(resolved, traffic)?.name).toBe("[花云] Traffic: 46 GB");
+    expect(getResolvedNodeName(resolved, hk)?.name).toBe("[花云] 🇭🇰 香港实验性 IEPL 专线 1");
   });
 });
 

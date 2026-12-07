@@ -30,11 +30,23 @@ describe("parse result normalization", () => {
     expect(normalizeParseErrors([" a ", "", "a", "b"])).toEqual(["a", "b"]);
   });
 
-  it("dedupes parsed nodes and carries prior errors into final results", () => {
+  it("dedupes identical nodes but keeps distinct-named nodes sharing server and credentials", () => {
     expect(dedupeParsedNodes([node("A"), node("A"), node("B", "b.example.com")])).toMatchObject({
       dedupedCount: 1,
       nodes: [{ name: "A" }, { name: "B" }],
     });
+
+    const sameEndpointDifferentNames = dedupeParsedNodes([
+      node("Traffic: 46 GB | 150 GB"),
+      node("Expired: 2026-12-31"),
+      node("🇭🇰 香港实验性 IEPL 专线 1"),
+    ]);
+    expect(sameEndpointDifferentNames.dedupedCount).toBe(0);
+    expect(sameEndpointDifferentNames.nodes.map((item) => item.name)).toEqual([
+      "Traffic: 46 GB | 150 GB",
+      "Expired: 2026-12-31",
+      "🇭🇰 香港实验性 IEPL 专线 1",
+    ]);
 
     const result = normalizeParseResult(
       {

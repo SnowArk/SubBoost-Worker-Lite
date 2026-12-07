@@ -1,3 +1,4 @@
+import { buildScopedNodeIdentityKey } from "@subboost/core/node-identity";
 import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
 import { getNodeOriginName, getNodeSourceIds } from "@subboost/core/subscription/node-source-state";
 import { applyNodeNameTemplate } from "@subboost/core/node-name-template";
@@ -39,7 +40,18 @@ export function applyNodeRenames(node: ParsedNode, renames?: NodeRenames): Parse
  *
  * 生成订阅与节点列表都走这一份结果，避免两条链路各算一遍算出不同名字。
  */
-export type ResolvedNodeNames = Map<string, { name: string; source: "manual" | "template" }>;
+export type ResolvedNodeNameEntry = { name: string; source: "manual" | "template" };
+export type ResolvedNodeNames = Map<string, ResolvedNodeNameEntry>;
+
+const scopedResolvedMap = new WeakMap<ResolvedNodeNames, Map<string, ResolvedNodeNameEntry>>();
+
+export function getResolvedNodeName(
+  resolved: ResolvedNodeNames,
+  node: ParsedNode
+): ResolvedNodeNameEntry | undefined {
+  const scopedKey = buildScopedNodeIdentityKey(nodeOriginName(node), node);
+  return scopedResolvedMap.get(resolved)?.get(scopedKey) ?? resolved.get(nodeRenameKey(node));
+}
 
 /**
  * `ipCountry` 默认用仓库内置的离线 IP 库；单测传伪造实现，避免把真实公网 IP 写进用例。
@@ -52,6 +64,8 @@ export function resolveNodeNames(
   ipCountry: IpCountryLookup = lookupIpCountry
 ): ResolvedNodeNames {
   const resolved: ResolvedNodeNames = new Map();
+  const scoped = new Map<string, ResolvedNodeNameEntry>();
+  scopedResolvedMap.set(resolved, scoped);
   const hasRenames = Boolean(renames && Object.keys(renames).length > 0);
   const hasTemplate = typeof template === "string" && template.trim().length > 0;
   if (!hasRenames && !hasTemplate) return resolved;
@@ -61,28 +75,38 @@ export function resolveNodeNames(
   const manualNames = new Set<string>();
   for (const node of nodes) {
     const key = nodeRenameKey(node);
+    const origin = nodeOriginName(node);
     const next = renames?.[key];
-    if (!next || next === nodeOriginName(node)) continue;
+    if (!next || next === origin) continue;
     manualKeys.add(key);
     manualNames.add(next);
-    resolved.set(key, { name: next, source: "manual" });
+    const entry: ResolvedNodeNameEntry = { name: next, source: "manual" };
+    resolved.set(key, entry);
+    scoped.set(buildScopedNodeIdentityKey(origin, node), entry);
   }
 
   // 手动改名过的节点不参与模板求值：否则它们会先占掉一个去重后缀，
   // 让真正用模板命名的节点凭空跳到 (3)。模板只处理「还没被手动指定」的节点。
   const candidates =
     manualKeys.size > 0 ? nodes.filter((node) => !manualKeys.has(nodeRenameKey(node))) : nodes;
+  const keyByScoped = new Map<string, string>();
+  for (const node of candidates) {
+    keyByScoped.set(buildScopedNodeIdentityKey(nodeOriginName(node), node), nodeRenameKey(node));
+  }
   const result = applyNodeNameTemplate(
     candidates,
     template,
-    nodeRenameKey,
+    (node) => buildScopedNodeIdentityKey(nodeOriginName(node), node),
     manualNames,
     sourceName,
     ipCountry
   );
-  for (const [key, hit] of result.hits) {
+  for (const [scopedKey, hit] of result.hits) {
     if (!hit.applied) continue;
-    resolved.set(key, { name: hit.after, source: "template" });
+    const entry: ResolvedNodeNameEntry = { name: hit.after, source: "template" };
+    scoped.set(scopedKey, entry);
+    const key = keyByScoped.get(scopedKey);
+    if (key) resolved.set(key, entry);
   }
 
   return resolved;
@@ -119,8 +143,9 @@ export function toNodeSummary(
 ): NodeSummary {
   const key = nodeRenameKey(node);
   const originName = nodeOriginName(node);
-  const hit = (resolved ?? resolveNodeNames([node], renames, template, sourceName, ipCountry)).get(
-    key
+  const hit = getResolvedNodeName(
+    resolved ?? resolveNodeNames([node], renames, template, sourceName, ipCountry),
+    node
   );
   const name = hit?.name ?? originName;
   const server = nodeServer(node);
@@ -161,7 +186,8 @@ export function countRenamedNodes(
   sourceName?: string,
   ipCountry: IpCountryLookup = lookupIpCountry
 ): number {
-  return resolveNodeNames(nodes, renames, template, sourceName, ipCountry).size;
+  const resolved = resolveNodeNames(nodes, renames, template, sourceName, ipCountry);
+  return (scopedResolvedMap.get(resolved) ?? resolved).size;
 }
 
 /**

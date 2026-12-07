@@ -43,6 +43,12 @@ import {
 import { buildDashboardStats } from "./dashboard";
 import { collectNodeSummaries, countRenamedNodes, sanitizeNodeRenames } from "./node-renames";
 import { validateNodeNameTemplate } from "@subboost/core/node-name-template";
+import {
+  normalizeNodeNameFilterConfig,
+  resolveNodeNameFilter,
+  validateNodeNameFilterConfig,
+  type NodeNameFilterConfig,
+} from "@subboost/core/subscription/node-name-filter";
 import { fetchText } from "./safe-fetch";
 import { resolveDefaultUserAgent } from "./sources";
 import { validatePublicHttpUrl } from "./ssrf";
@@ -187,6 +193,7 @@ async function validateSources(input: unknown): Promise<SourceInput[]> {
 
     const nodeRenames = sanitizeNodeRenames(item.nodeRenames);
     const nodeNameTemplate = readNodeNameTemplate(item.nodeNameTemplate, prefix);
+    const nodeNameFilter = readSourceNodeNameFilter(item.nodeNameFilter, prefix);
     if (kind === "remote") {
       const url = stringField(item.url).trim();
       const validation = validatePublicHttpUrl(url);
@@ -202,6 +209,7 @@ async function validateSources(input: unknown): Promise<SourceInput[]> {
         ...(userAgent ? { userAgent } : {}),
         ...(nodeRenames ? { nodeRenames } : {}),
         ...(nodeNameTemplate ? { nodeNameTemplate } : {}),
+        ...(nodeNameFilter ? { nodeNameFilter } : {}),
       });
       continue;
     }
@@ -245,6 +253,7 @@ async function validateSources(input: unknown): Promise<SourceInput[]> {
       ...(userAgent ? { userAgent } : {}),
       ...(nodeRenames ? { nodeRenames } : {}),
       ...(nodeNameTemplate ? { nodeNameTemplate } : {}),
+      ...(nodeNameFilter ? { nodeNameFilter } : {}),
     });
   }
 
@@ -262,6 +271,23 @@ function readNodeNameTemplate(input: unknown, prefix: string): string | undefine
   const result = validateNodeNameTemplate(input);
   if (!result.ok) throw new ApiError(400, "VALIDATION_ERROR", `${prefix}${result.message}`);
   return result.template;
+}
+
+function readSourceNodeNameFilter(input: unknown, prefix: string): NodeNameFilterConfig | undefined {
+  if (input === undefined) return undefined;
+  const result = validateNodeNameFilterConfig(input);
+  if (!result.ok) {
+    const first = result.errors[0];
+    const fieldLabel = first?.field === "includeRegexes" ? "保留正则" : first ? "排除正则" : "";
+    const detail = first
+      ? `${fieldLabel ? `${fieldLabel}` : ""}${first.line ? `第 ${first.line} 行` : ""}${fieldLabel || first.line ? "：" : ""}${first.message}`
+      : "配置格式无效";
+    throw new ApiError(400, "VALIDATION_ERROR", `${prefix}节点筛选无效（${detail}）`);
+  }
+  const hasRules =
+    result.config.excludeRegexes.length > 0 || (result.config.includeRegexes?.length ?? 0) > 0;
+  if (!result.config.enabled && !hasRules) return undefined;
+  return result.config;
 }
 
 function requireObjectBody(body: unknown): Record<string, unknown> {
@@ -508,6 +534,14 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       }
     }
 
+    const rawNodes = nodes;
+    const rawFilter = source.nodeNameFilter;
+    const filterResult = rawFilter?.enabled
+      ? resolveNodeNameFilter(rawNodes, normalizeNodeNameFilterConfig(rawFilter))
+      : { effectiveNodes: rawNodes, excludedCount: 0, rawCount: rawNodes.length };
+    const useRaw = url.searchParams.get("raw") === "1";
+    const outputNodes = useRaw ? rawNodes : filterResult.effectiveNodes;
+
     return json({
       source: {
         id: source.id,
@@ -516,11 +550,14 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
         enabled: source.enabled,
         nodeRenames: source.nodeRenames ?? {},
         nodeNameTemplate: source.nodeNameTemplate ?? "",
+        ...(source.nodeNameFilter ? { nodeNameFilter: source.nodeNameFilter } : {}),
       },
       fetchedAt: snapshot?.fetchedAt ?? null,
-      nodeCount: nodes.length,
-      renamedCount: countRenamedNodes(nodes, source.nodeRenames, source.nodeNameTemplate, source.name),
-      nodes: collectNodeSummaries(nodes, source.nodeRenames, source.nodeNameTemplate, source.name),
+      nodeCount: outputNodes.length,
+      rawNodeCount: filterResult.rawCount,
+      excludedCount: filterResult.excludedCount,
+      renamedCount: countRenamedNodes(outputNodes, source.nodeRenames, source.nodeNameTemplate, source.name),
+      nodes: collectNodeSummaries(outputNodes, source.nodeRenames, source.nodeNameTemplate, source.name),
       parseErrors,
     });
   }

@@ -1,4 +1,6 @@
 // 管理页与 Worker API 之间的 DTO 形状（对应 worker/src/types.ts 与 worker/src/dashboard.ts）
+import type { NodeNameFilterConfig } from "@subboost/core/subscription/node-name-filter";
+
 /** 节点显示名覆盖表：key 是节点内容指纹，value 是用户设置的显示名 */
 export type NodeRenames = Record<string, string>;
 
@@ -16,6 +18,8 @@ export type SourceDto = {
   nodeRenames?: NodeRenames;
   /** 批量改名规则（源级）：生成时求值，优先级低于 nodeRenames */
   nodeNameTemplate?: string;
+  /** 节点筛选（源级）：按原始节点名正则保留/排除 */
+  nodeNameFilter?: NodeNameFilterConfig;
   createdAt: string;
   updatedAt: string;
 };
@@ -116,6 +120,7 @@ export type SourceInput = {
   userAgent?: string;
   nodeRenames?: NodeRenames;
   nodeNameTemplate?: string;
+  nodeNameFilter?: NodeNameFilterConfig;
 };
 
 /** 解析出的节点摘要（名称 + 协议 + 身份字段） */
@@ -148,9 +153,12 @@ export type SourceNodesResponse = {
     enabled: boolean;
     nodeRenames: NodeRenames;
     nodeNameTemplate?: string;
+    nodeNameFilter?: NodeNameFilterConfig;
   };
   fetchedAt: string | null;
   nodeCount: number;
+  rawNodeCount?: number;
+  excludedCount?: number;
   renamedCount: number;
   nodes: NodeSummary[];
   parseErrors: string[];

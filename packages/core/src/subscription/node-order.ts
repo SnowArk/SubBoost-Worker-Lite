@@ -37,20 +37,21 @@ export function normalizeNodeOrder(value: unknown): string[] {
 export function applyNodeOrder<T extends ParsedNode>(nodes: T[], order: string[]): T[] {
   if (order.length === 0 || nodes.length === 0) return nodes;
 
-  const byKey = new Map<string, T>();
+  const byKey = new Map<string, T[]>();
   for (const node of nodes) {
     const key = nodeRenameKey(node);
-    // 上游已按内容指纹去重；这里保留首次出现只是兜底
-    if (!byKey.has(key)) byKey.set(key, node);
+    const list = byKey.get(key);
+    if (list) list.push(node);
+    else byKey.set(key, [node]);
   }
 
   const used = new Set<string>();
   const head: T[] = [];
   for (const key of order) {
-    const node = byKey.get(key);
-    if (!node || used.has(key)) continue;
+    const matched = byKey.get(key);
+    if (!matched || used.has(key)) continue;
     used.add(key);
-    head.push(node);
+    head.push(...matched);
   }
   if (head.length === 0) return nodes;
 
@@ -58,7 +59,6 @@ export function applyNodeOrder<T extends ParsedNode>(nodes: T[], order: string[]
   for (const node of nodes) {
     const key = nodeRenameKey(node);
     if (used.has(key)) continue;
-    used.add(key);
     out.push(node);
   }
   return out;

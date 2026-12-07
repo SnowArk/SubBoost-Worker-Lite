@@ -108,6 +108,60 @@ describe("generateSubscription", () => {
     expect(result.cache.nodeCount).toBe(3);
   });
 
+  it("keeps distinct-named nodes sharing same IP/port and applies per-source nodeNameFilter", async () => {
+    const infoTraffic = ssNode("Traffic: 46 GB | 150 GB", 10012);
+    const infoExpire = ssNode("Expired: 2026-12-31", 10012);
+    const hkExp = ssNode("🇭🇰 香港实验性 IEPL 专线 1", 10012);
+    const jp = ssNode("🇯🇵 日本节点 1", 10022);
+    h.deps.fetchText = (async () =>
+      okResponse(base64Subscription([infoTraffic, infoExpire, hkExp, jp]))) as unknown as PipelineDeps["fetchText"];
+
+    await h.store.saveSources([
+      {
+        name: "花云",
+        kind: "remote",
+        url: "https://a.example.com/sub",
+        nodeNameTemplate: "[花云] {name}",
+      },
+    ]);
+    const { dto } = await h.store.createSubscription({ name: "all", sourceIds: [] });
+    const sub = await h.store.findSubscriptionByToken(dto.link.split("/sub/")[1]);
+
+    const unfiltered = await generateSubscription(h.deps, sub!, { onDemand: true });
+    expect(unfiltered.kind).toBe("ok");
+    if (unfiltered.kind !== "ok") return;
+    const unfilteredNames = proxiesFrom(unfiltered.cache.yaml).map((p) => p.name);
+    expect(unfilteredNames).toEqual([
+      "[花云] Traffic: 46 GB | 150 GB",
+      "[花云] Expired: 2026-12-31",
+      "[花云] 🇭🇰 香港实验性 IEPL 专线 1",
+      "[花云] 🇯🇵 日本节点 1",
+    ]);
+
+    const savedSources = await h.store.listSources();
+    await h.store.saveSources([
+      {
+        id: savedSources[0].id,
+        name: savedSources[0].name,
+        kind: "remote",
+        url: savedSources[0].url,
+        nodeNameTemplate: savedSources[0].nodeNameTemplate,
+        nodeNameFilter: {
+          enabled: true,
+          excludeRegexes: ["^(?:Traffic|Expired)\\s*:"],
+        },
+      },
+    ]);
+
+    const filtered = await generateSubscription(h.deps, sub!, { onDemand: true });
+    expect(filtered.kind).toBe("ok");
+    if (filtered.kind !== "ok") return;
+    expect(proxiesFrom(filtered.cache.yaml).map((p) => p.name)).toEqual([
+      "[花云] 🇭🇰 香港实验性 IEPL 专线 1",
+      "[花云] 🇯🇵 日本节点 1",
+    ]);
+  });
+
   it("keeps the historical snapshot when one source fails", async () => {
     h.deps.fetchText = (async (url: string) => {
       if (url === "https://good.example.com/sub") {

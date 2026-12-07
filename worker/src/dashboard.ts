@@ -1,4 +1,5 @@
 import type { SnapshotRecord, SourceDto, StatusRecord, SubscriptionDto } from "./types";
+import { normalizeNodeNameFilterConfig, resolveNodeNameFilter } from "@subboost/core/subscription/node-name-filter";
 import { countRenamedNodes, protocolBreakdown } from "./node-renames";
 
 export type ProtocolCount = { type: string; count: number };
@@ -55,7 +56,10 @@ function summarizeSource(
   snapshot: SnapshotRecord | null,
   status: StatusRecord | null
 ): DashboardSourceStat {
-  const nodes = snapshot?.nodes ?? [];
+  const rawNodes = snapshot?.nodes ?? [];
+  const nodes = source.nodeNameFilter?.enabled
+    ? resolveNodeNameFilter(rawNodes, normalizeNodeNameFilterConfig(source.nodeNameFilter)).effectiveNodes
+    : rawNodes;
   const statusItem = status?.sources.find((item) => item.sourceId === source.id);
   return {
     sourceId: source.id,
@@ -63,7 +67,7 @@ function summarizeSource(
     kind: source.kind,
     enabled: source.enabled,
     nodeCount: nodes.length,
-    renamedCount: countRenamedNodes(nodes, source.nodeRenames),
+    renamedCount: countRenamedNodes(nodes, source.nodeRenames, source.nodeNameTemplate, source.name),
     fetchedAt: snapshot?.fetchedAt ?? null,
     ok: statusItem ? statusItem.ok : null,
     ...(statusItem?.error ? { error: statusItem.error } : {}),

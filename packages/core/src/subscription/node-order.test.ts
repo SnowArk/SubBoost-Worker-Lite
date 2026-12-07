@@ -67,9 +67,9 @@ describe("applyNodeOrder", () => {
     expect(next.map((item) => item.name)).toEqual(["B 改名后", "A", "C"]);
   });
 
-  it("drops duplicated nodes sharing one key", () => {
+  it("keeps distinct-named nodes sharing one server/port key during reordering", () => {
     const twin = node("A2");
     const next = applyNodeOrder([a, twin, b], [nodeRenameKey(b), nodeRenameKey(a)]);
-    expect(next.map((item) => item.name)).toEqual(["B", "A"]);
+    expect(next.map((item) => item.name)).toEqual(["B", "A", "A2"]);
   });
 });

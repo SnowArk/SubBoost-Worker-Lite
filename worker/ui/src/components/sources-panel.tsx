@@ -22,8 +22,14 @@ import { SortableHandle, SortableItem, SortableList } from "@subboost/ui/compone
 import { SwitchField } from "@subboost/ui/components/ui/switch-field";
 import { Textarea } from "@subboost/ui/components/ui/textarea";
 import { useToast } from "@subboost/ui/components/ui/toaster";
+import {
+  DEFAULT_NODE_NAME_FILTER_CONFIG,
+  validateNodeNameFilterConfig,
+  type NodeNameFilterConfig,
+} from "@subboost/core/subscription/node-name-filter";
 import { NodeNameTemplateEditor } from "./node-name-template-editor";
 import { NodeRenameEditor } from "./node-rename-editor";
+import { SourceNodeFilterEditor, normalizeSourceFilterDraft } from "./source-node-filter-editor";
 import type {
   AppState,
   NodeRenames,
@@ -41,8 +47,8 @@ export type SourcesPanelProps = {
   onReorder?: (ids: string[]) => Promise<void>;
   /** 解析手动节点文本，返回节点名称与协议（用于导入时预览/改名） */
   onParseNodes?: (text: string) => Promise<ParseNodesResponse>;
-  /** 读取某个源当前解析出的节点，用于单独改名 */
-  onLoadNodes?: (sourceId: string) => Promise<SourceNodesResponse>;
+  /** 读取某个源当前解析出的节点，用于单独改名与筛选预览 */
+  onLoadNodes?: (sourceId: string, options?: { raw?: boolean }) => Promise<SourceNodesResponse>;
 };
 
 type Draft = {
@@ -55,6 +61,7 @@ type Draft = {
   enabled: boolean;
   nodeRenames: NodeRenames;
   nodeNameTemplate: string;
+  nodeNameFilter: NodeNameFilterConfig;
 };
 
 type ParseState = {
@@ -77,6 +84,7 @@ function emptyDraft(): Draft {
     enabled: true,
     nodeRenames: {},
     nodeNameTemplate: "",
+    nodeNameFilter: normalizeSourceFilterDraft(DEFAULT_NODE_NAME_FILTER_CONFIG),
   };
 }
 
@@ -91,6 +99,7 @@ function toDraft(source: SourceDto): Draft {
     enabled: source.enabled,
     nodeRenames: { ...(source.nodeRenames ?? {}) },
     nodeNameTemplate: source.nodeNameTemplate ?? "",
+    nodeNameFilter: normalizeSourceFilterDraft(source.nodeNameFilter),
   };
 }
 
@@ -106,6 +115,7 @@ function toInput(source: SourceDto): SourceInput {
       ? { nodeRenames: source.nodeRenames }
       : {}),
     ...(source.nodeNameTemplate ? { nodeNameTemplate: source.nodeNameTemplate } : {}),
+    ...(source.nodeNameFilter ? { nodeNameFilter: source.nodeNameFilter } : {}),
   };
 }
 
@@ -117,6 +127,11 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState("");
   const [parse, setParse] = React.useState<ParseState>(EMPTY_PARSE);
+  const [filterPreview, setFilterPreview] = React.useState<{
+    loading: boolean;
+    nodes: NodeSummary[];
+    error: string;
+  }>({ loading: false, nodes: [], error: "" });
 
   const [nodesDialog, setNodesDialog] = React.useState<{
     source: SourceDto;
@@ -167,6 +182,32 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
     };
   }, [open, draft.kind, draft.manualText, onParseNodes]);
 
+  React.useEffect(() => {
+    if (!open || !draft.id || !onLoadNodes || draft.kind !== "remote") {
+      setFilterPreview({ loading: false, nodes: [], error: "" });
+      return;
+    }
+    let cancelled = false;
+    setFilterPreview({ loading: true, nodes: [], error: "" });
+    onLoadNodes(draft.id, { raw: true }).then(
+      (data) => {
+        if (!cancelled) setFilterPreview({ loading: false, nodes: data.nodes, error: "" });
+      },
+      (err: unknown) => {
+        if (!cancelled) {
+          setFilterPreview({
+            loading: false,
+            nodes: [],
+            error: err instanceof Error ? err.message : "加载节点失败",
+          });
+        }
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [open, draft.id, draft.kind, onLoadNodes]);
+
   const openCreate = () => {
     setDraft(emptyDraft());
     setEditingIndex(null);
@@ -199,6 +240,18 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
       return;
     }
 
+    const filterValidation = validateNodeNameFilterConfig(draft.nodeNameFilter);
+    if (!filterValidation.ok) {
+      const first = filterValidation.errors[0];
+      setError(`节点筛选正则有误：${first?.message ?? "请检查格式"}`);
+      return;
+    }
+    const hasFilterRules =
+      filterValidation.config.excludeRegexes.length > 0 ||
+      (filterValidation.config.includeRegexes?.length ?? 0) > 0;
+    const nodeNameFilter =
+      filterValidation.config.enabled || hasFilterRules ? filterValidation.config : undefined;
+
     const renames = Object.keys(draft.nodeRenames).length > 0 ? draft.nodeRenames : undefined;
     const input: SourceInput = {
       ...(draft.id ? { id: draft.id } : {}),
@@ -208,6 +261,7 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
       ...(draft.userAgent.trim() ? { userAgent: draft.userAgent.trim() } : {}),
       ...(renames ? { nodeRenames: renames } : {}),
       ...(draft.nodeNameTemplate.trim() ? { nodeNameTemplate: draft.nodeNameTemplate.trim() } : {}),
+      ...(nodeNameFilter ? { nodeNameFilter } : {}),
       ...(draft.kind === "remote" ? { url: draft.url.trim() } : { manualText: draft.manualText }),
     };
 
@@ -376,6 +430,7 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
                         <Badge variant={source.enabled ? "success" : "outline"}>
                           {source.enabled ? "启用" : "停用"}
                         </Badge>
+                        {source.nodeNameFilter?.enabled ? <Badge variant="secondary">已筛选</Badge> : null}
                         {status?.ok === false ? <Badge variant="destructive">失败</Badge> : null}
                       </div>
                       <p className="flex flex-wrap items-center gap-x-2 text-2xs text-fg-45">
@@ -513,6 +568,14 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
               onCheckedChange={(checked) => setDraft({ ...draft, enabled: checked })}
             />
 
+            <SourceNodeFilterEditor
+              value={draft.nodeNameFilter}
+              onChange={(next) => setDraft({ ...draft, nodeNameFilter: next })}
+              nodes={draft.kind === "manual" ? dialogNodes : filterPreview.nodes}
+              loadingNodes={draft.kind === "manual" ? parse.status === "loading" : filterPreview.loading}
+              nodesError={draft.kind === "manual" ? parse.message : filterPreview.error}
+            />
+
             {error ? (
               <p className="text-sm text-danger-note-fg" role="alert">
                 {error}
@@ -541,6 +604,11 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
               {nodesDialog.error ? (
                 <p className="text-sm text-danger-note-fg" role="alert">
                   {nodesDialog.error}
+                </p>
+              ) : null}
+              {(nodesDialog.data?.excludedCount ?? 0) > 0 ? (
+                <p className="text-2xs text-fg-60">
+                  {`已按源筛选规则过滤 ${nodesDialog.data?.excludedCount} 个节点（保留 ${nodesDialog.data?.nodeCount} / ${nodesDialog.data?.rawNodeCount} 个）。`}
                 </p>
               ) : null}
               <NodeNameTemplateEditor

@@ -1,5 +1,4 @@
-import { buildNodeContentKey } from "@subboost/core/node-identity";
-import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
+import { buildScopedNodeIdentityKey } from "@subboost/core/node-identity";
 import type { ParsedNode, ParseResult } from "@subboost/core/types/node";
 import { canonicalizeParsedNode } from "./canonical-fields";
 import {
@@ -51,9 +50,8 @@ export function dedupeParsedNodes(nodes: ParsedNode[]): {
   const deduped: ParsedNode[] = [];
 
   for (const node of nodes) {
-    const key = isSubscriptionInfoNodeName(node.name)
-      ? `${node.name.trim()}\u0000${buildNodeContentKey(node)}`
-      : buildNodeContentKey(node);
+    // 同 IP / 同连接参数但名称不同的节点（例如机场信息节点与真实线路共用同一入口）不能互相顶掉。
+    const key = buildScopedNodeIdentityKey(node.name, node);
     if (seen.has(key)) continue;
     seen.add(key);
     deduped.push(node);

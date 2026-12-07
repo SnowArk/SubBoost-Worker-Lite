@@ -573,3 +573,46 @@ describe("GET /api/dashboard", () => {
     expect(body.warnings).toEqual([]);
   });
 });
+
+describe("source nodeNameFilter API", () => {
+  it("validates regexes on PUT /api/sources and supports filtered vs raw GET /api/sources/:id/nodes", async () => {
+    const h = createHarness();
+    const invalid = await saveSources(h, [
+      {
+        name: "坏筛选",
+        kind: "manual",
+        manualText: SS,
+        nodeNameFilter: { enabled: true, excludeRegexes: ["[broken"] },
+      },
+    ]);
+    expect(invalid.status).toBe(400);
+
+    const saved = await saveSources(h, [
+      {
+        name: "花云",
+        kind: "manual",
+        manualText: `${SS}\n${SS_SECOND}`,
+        nodeNameFilter: { enabled: true, excludeRegexes: ["^NodeA$"] },
+      },
+    ]);
+    expect(saved.status).toBe(200);
+    const sourceId = ((await saved.json()) as { sources: Array<{ id: string }> }).sources[0].id;
+
+    const filteredRes = await route(apiRequest(`/api/sources/${sourceId}/nodes`), h.env, h.deps);
+    const filteredBody = (await filteredRes.json()) as {
+      nodeCount: number;
+      rawNodeCount: number;
+      excludedCount: number;
+      nodes: Array<{ name: string }>;
+    };
+    expect(filteredBody.nodeCount).toBe(1);
+    expect(filteredBody.rawNodeCount).toBe(2);
+    expect(filteredBody.excludedCount).toBe(1);
+    expect(filteredBody.nodes.map((n) => n.name)).toEqual(["NodeB"]);
+
+    const rawRes = await route(apiRequest(`/api/sources/${sourceId}/nodes?raw=1`), h.env, h.deps);
+    const rawBody = (await rawRes.json()) as { nodeCount: number; nodes: Array<{ name: string }> };
+    expect(rawBody.nodeCount).toBe(2);
+    expect(rawBody.nodes.map((n) => n.name)).toEqual(["NodeA", "NodeB"]);
+  });
+});

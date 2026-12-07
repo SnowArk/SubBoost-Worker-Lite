@@ -1,4 +1,5 @@
 import type { ParsedNode } from "@subboost/core/types/node";
+import type { NodeNameFilterConfig } from "@subboost/core/subscription/node-name-filter";
 import type { SubscriptionResponseInfo } from "@subboost/core/subscription/subscription-response-info";
 
 
@@ -91,6 +92,8 @@ export type SourceInput = {
   nodeRenames?: NodeRenames;
   // 命名模板（源级）：一条模板套给该源全部节点，优先级低于 nodeRenames
   nodeNameTemplate?: string;
+  // 节点筛选（源级）：按原名正则保留或排除节点
+  nodeNameFilter?: NodeNameFilterConfig;
 };
 
 export type SourceDto = {
@@ -103,6 +106,7 @@ export type SourceDto = {
   userAgent?: string;
   nodeRenames?: NodeRenames;
   nodeNameTemplate?: string;
+  nodeNameFilter?: NodeNameFilterConfig;
   createdAt: string;
   updatedAt: string;
 };
@@ -119,11 +123,12 @@ export type SourceSummary = {
   enabled: boolean;
   nodeRenames?: NodeRenames;
   nodeNameTemplate?: string;
+  nodeNameFilter?: NodeNameFilterConfig;
 };
 
 /**
  * 存储形态：payload 加密，其余为明文元数据。
- * `nodeNameTemplate` 与 `nodeRenames` 一样是明文（都是用户输入的名称规则，不含节点凭据）。
+ * `nodeNameTemplate` 与 `nodeRenames`、`nodeNameFilter` 一样是明文（都是用户输入的规则，不含节点凭据）。
  */
 export type StoredSource = {
   id: string;
@@ -134,6 +139,7 @@ export type StoredSource = {
   userAgent?: string;
   nodeRenames?: NodeRenames;
   nodeNameTemplate?: string;
+  nodeNameFilter?: NodeNameFilterConfig;
   createdAt: string;
   updatedAt: string;
 };

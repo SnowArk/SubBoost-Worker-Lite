@@ -155,6 +155,7 @@ export function createStore(env: Env) {
       ...(item.nodeNameTemplate && item.nodeNameTemplate.length > 0
         ? { nodeNameTemplate: item.nodeNameTemplate }
         : {}),
+      ...(item.nodeNameFilter ? { nodeNameFilter: item.nodeNameFilter } : {}),
     }));
   }
 
@@ -183,6 +184,7 @@ export function createStore(env: Env) {
       ...(stored.nodeNameTemplate && stored.nodeNameTemplate.length > 0
         ? { nodeNameTemplate: stored.nodeNameTemplate }
         : {}),
+      ...(stored.nodeNameFilter ? { nodeNameFilter: stored.nodeNameFilter } : {}),
       createdAt: stored.createdAt,
       updatedAt: stored.updatedAt,
     };
@@ -212,6 +214,7 @@ export function createStore(env: Env) {
         input.nodeRenames && Object.keys(input.nodeRenames).length > 0 ? input.nodeRenames : undefined;
       const nodeNameTemplate =
         input.nodeNameTemplate && input.nodeNameTemplate.length > 0 ? input.nodeNameTemplate : undefined;
+      const nodeNameFilter = input.nodeNameFilter;
       stored.push({
         id,
         name: input.name,
@@ -221,6 +224,7 @@ export function createStore(env: Env) {
         ...(input.userAgent ? { userAgent: input.userAgent } : {}),
         ...(nodeRenames ? { nodeRenames } : {}),
         ...(nodeNameTemplate ? { nodeNameTemplate } : {}),
+        ...(nodeNameFilter ? { nodeNameFilter } : {}),
         createdAt: previous?.createdAt ?? now,
         updatedAt: now,
       });

@@ -1,11 +1,13 @@
 import { buildGenerateOptionsFromConfig, normalizeProxyChains } from "@subboost/core/subscription/config-utils";
 import { configToYaml, generateClashConfig, generateClashYaml } from "@subboost/core/generator";
-import { buildNodeContentKey, stableJsonStringify } from "@subboost/core/node-identity";
+import { buildNodeContentKey, buildScopedNodeIdentityKey, stableJsonStringify } from "@subboost/core/node-identity";
 import {
   collectChainSourceIds,
   type ProxyChainStatus,
   type ResolvedProxyChain,
 } from "@subboost/core/subscription/chain-nodes";
+import { normalizeNodeNameFilterConfig, resolveNodeNameFilter } from "@subboost/core/subscription/node-name-filter";
+import type { NodeNameFilterConfig } from "@subboost/core/subscription/node-name-filter";
 import { applyNodeOrder, normalizeNodeOrder } from "@subboost/core/subscription/node-order";
 import { getNodeSourceIds, SOURCE_IDS_KEY, withNodeSourceId } from "@subboost/core/subscription/node-source-state";
 import { buildBase64Subscription } from "@subboost/core/subscription/share-links";
@@ -17,7 +19,7 @@ import { sha256Hex } from "./crypto";
 import { refreshSource, sanitizeErrorMessage, type RefreshSourceResult } from "./sources";
 import { nodeRenameKey } from "@subboost/core/node-rename-key";
 import { createEmptySubscriptionNode } from "@subboost/core/subscription/empty-subscription-node";
-import { resolveNodeNames, toCanvasNodeSummary } from "./node-renames";
+import { getResolvedNodeName, resolveNodeNames, toCanvasNodeSummary } from "./node-renames";
 import type { fetchText } from "./safe-fetch";
 import type { Store } from "./store";
 import {
@@ -201,6 +203,7 @@ function mergeSnapshotNodes(
     name?: string;
     nodeRenames?: NodeRenames;
     nodeNameTemplate?: string;
+    nodeNameFilter?: NodeNameFilterConfig;
   }>,
   snapshots: ReadonlyArray<SnapshotRecord | null>
 ): ParsedNode[] {
@@ -209,14 +212,19 @@ function mergeSnapshotNodes(
   for (let index = 0; index < snapshots.length; index += 1) {
     const snapshot = snapshots[index];
     if (!snapshot) continue;
+    const rawFilter = targets[index]?.nodeNameFilter;
+    const filteredNodes = rawFilter?.enabled
+      ? resolveNodeNameFilter(snapshot.nodes, normalizeNodeNameFilterConfig(rawFilter)).effectiveNodes
+      : snapshot.nodes;
     // 同一份快照的节点数不超过源上限，重命名只影响展示名，不影响去重身份
     const renames = targets[index]?.nodeRenames;
     // 模板按整源求值（去重是源内的），再逐节点套用；手动改名在 resolveNodeNames 里已优先
     const template = targets[index]?.nodeNameTemplate;
     // 源名按源传入：`{sourceName}` 取的是这条源的名字，而不是节点自己的名字
-    const resolved = resolveNodeNames(snapshot.nodes, renames, template, targets[index]?.name);
-    for (const node of snapshot.nodes) {
-      const key = buildNodeContentKey(node);
+    const resolved = resolveNodeNames(filteredNodes, renames, template, targets[index]?.name);
+    for (const node of filteredNodes) {
+      // 同 IP / 同凭据但名称不同的节点（例如信息节点与真实线路共用同一入口）不能互相覆盖
+      const key = buildScopedNodeIdentityKey(node.name, node);
       const existing = seen.get(key);
       if (existing) {
         const sourceIds = getNodeSourceIds(existing);
@@ -228,7 +236,7 @@ function mergeSnapshotNodes(
       }
       // 先记源再改名：_originName 记的是源里的原始名，展示名随改名走
       const withSource = withNodeSourceId(node, targets[index].id);
-      const display = resolved.get(nodeRenameKey(node));
+      const display = getResolvedNodeName(resolved, node);
       const merged = display
         ? ({ ...(withSource as unknown as Record<string, unknown>), name: display.name } as unknown as ParsedNode)
         : withSource;
