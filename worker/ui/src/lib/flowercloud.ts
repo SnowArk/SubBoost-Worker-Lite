@@ -1,0 +1,30 @@
+export type FlowerCloudProductUrlPreview =
+  | { ok: true; baseUrl: string; serviceId: string }
+  | { ok: false; reason: string };
+
+const SERVICE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** 在管理端表单内即时预览解析花云套餐详情页 URL，实际安全校验仍由后端执行。 */
+export function previewFlowerCloudProductUrl(raw: string): FlowerCloudProductUrlPreview {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, reason: "请填写花云套餐详情页 URL" };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, reason: "请输入完整的 http/https URL" };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, reason: "仅支持 http 或 https 协议" };
+  }
+  if (!parsed.pathname.toLowerCase().includes("clientarea")) {
+    return { ok: false, reason: "请填写花云客户中心套餐详情页地址（包含 clientarea.php）" };
+  }
+  const serviceId = parsed.searchParams.get("id")?.trim() ?? "";
+  if (!serviceId || !SERVICE_ID_PATTERN.test(serviceId)) {
+    return { ok: false, reason: "URL 中缺少有效的 id 参数（例如 id=442661）" };
+  }
+  return { ok: true, baseUrl: parsed.origin, serviceId };
+}

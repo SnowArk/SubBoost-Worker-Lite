@@ -649,3 +649,91 @@ describe("源刷新与订阅开关校验", () => {
     expect(nodesBody.source).toMatchObject({ enabled: false, refreshEnabled: true });
   });
 });
+
+describe("花云自动激活配置校验与脱敏", () => {
+  it("encrypts password in KV, redacts password in DTOs, and preserves existing password on blank update", async () => {
+    const h = createHarness();
+    const productUrl = "https://panel.example.com/clientarea.php?action=productdetails&id=123456";
+
+    // 非法 URL / 首次缺密码 / manual 源均应返回 400
+    const badUrlRes = await saveSources(h, [
+      {
+        name: "FC",
+        kind: "remote",
+        url: "https://sub.example.com/sub",
+        activation: { enabled: true, productUrl: "https://sub.example.com/sub", username: "u@example.com", password: "p" },
+      },
+    ]);
+    expect(badUrlRes.status).toBe(400);
+
+    const missingPassRes = await saveSources(h, [
+      {
+        name: "FC",
+        kind: "remote",
+        url: "https://sub.example.com/sub",
+        activation: { enabled: true, productUrl, username: "u@example.com" },
+      },
+    ]);
+    expect(missingPassRes.status).toBe(400);
+
+    const manualRes = await saveSources(h, [
+      {
+        name: "Manual",
+        kind: "manual",
+        manualText: SS,
+        activation: { enabled: true, productUrl, username: "u@example.com", password: "p" },
+      },
+    ]);
+    expect(manualRes.status).toBe(400);
+
+    // 合法创建并保存加密密码
+    const createRes = await saveSources(h, [
+      {
+        name: "FC",
+        kind: "remote",
+        url: "https://sub.example.com/sub",
+        activation: { enabled: true, productUrl, username: "u@example.com", password: "secret-fc-password" },
+      },
+    ]);
+    expect(createRes.status).toBe(200);
+    const createdText = await createRes.text();
+    expect(createdText).not.toContain("secret-fc-password");
+    const created = JSON.parse(createdText) as {
+      sources: Array<{ id: string; activation?: { enabled: boolean; productUrl: string; username: string; hasPassword: boolean } }>;
+    };
+    expect(created.sources[0].activation).toEqual({
+      enabled: true,
+      productUrl,
+      username: "u@example.com",
+      hasPassword: true,
+    });
+
+    // KV 原始存储不得含明文密码
+    const rawKv = await h.kv.get("meta:sources", "text");
+    expect(rawKv).not.toContain("secret-fc-password");
+
+    // GET /api/state 也不包含密码，仅返回 hasPassword: true
+    const stateRes = await route(apiRequest("/api/state"), h.env, h.deps);
+    const stateText = await stateRes.text();
+    expect(stateText).not.toContain("secret-fc-password");
+
+    // 留空密码更新其他字段时保留原有加密密码
+    const updateRes = await saveSources(h, [
+      {
+        id: created.sources[0].id,
+        name: "FC Renamed",
+        kind: "remote",
+        url: "https://sub.example.com/sub",
+        activation: { enabled: true, productUrl, username: "u@example.com" },
+      },
+    ]);
+    expect(updateRes.status).toBe(200);
+
+    const creds = await h.store.getSourceActivationCredentials(created.sources[0].id);
+    expect(creds).toEqual({
+      productUrl,
+      username: "u@example.com",
+      password: "secret-fc-password",
+    });
+  });
+});

@@ -32,6 +32,9 @@ const demoFetchText: NonNullable<WorkerDeps["fetchText"]> = async (url) => ({
   finalUrl: url,
 });
 
+const demoActivationFetch: NonNullable<WorkerDeps["activationFetchImpl"]> = async () =>
+  new Response("Forbidden in demo mode", { status: 403 });
+
 export function createDemoBackend(options: { origin?: string } = {}): DemoBackend {
   const env = {
     SUBBOOST_KV: createDemoKv(),
@@ -61,7 +64,10 @@ export function createDemoBackend(options: { origin?: string } = {}): DemoBacken
       headers,
       ...(hasBody ? { body: init.body as BodyInit } : {}),
     });
-    return handleRequest(request, env, { fetchText: demoFetchText });
+    return handleRequest(request, env, {
+      fetchText: demoFetchText,
+      activationFetchImpl: demoActivationFetch,
+    });
   }
 
   /** 用真实 API 灌入演示数据：写源 → 建订阅 → 跑一次刷新，得到快照与状态 */

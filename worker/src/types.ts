@@ -15,6 +15,7 @@ export const KEY_LOCK = "meta:refresh-lock";
 export const TTL_SNAPSHOT = 604800; // 7 天
 export const TTL_CACHE = 172800; // 48 小时
 export const TTL_UPDATE_CHECK = 21600; // 6 小时
+export const TTL_ACTIVATION_SESSION = 1800; // 30 分钟
 /**
  * 刷新锁 TTL（15 分钟）。
  *
@@ -79,6 +80,34 @@ export const SHORT_CODE_PATTERN = /^(?:[A-Za-z0-9_-]{8}|[A-Za-z0-9_-]{16})$/;
 
 export type SourceKind = "remote" | "manual";
 
+export type FlowerCloudActivationInput = {
+  enabled: boolean;
+  productUrl: string;
+  username: string;
+  /** 修改既有源时留空表示沿用已保存的密码。 */
+  password?: string;
+};
+
+export type FlowerCloudActivationDto = {
+  enabled: boolean;
+  productUrl: string;
+  username: string;
+  hasPassword: boolean;
+};
+
+export type StoredFlowerCloudActivation = {
+  enabled: boolean;
+  productUrl: string;
+  username: string;
+  passwordEnc: string;
+};
+
+export type FlowerCloudSessionRecord = {
+  credHash: string;
+  cookies: Record<string, string>;
+  updatedAt: string;
+};
+
 export type SourceInput = {
   // 全量替换保存时携带既有 id，可保留该源的快照；缺省视为新建
   id?: string;
@@ -91,6 +120,7 @@ export type SourceInput = {
   /** 是否参与定时/手动刷新（缺省跟随 enabled） */
   refreshEnabled?: boolean;
   userAgent?: string;
+  activation?: FlowerCloudActivationInput;
   // 节点显示名覆盖表（key 见 nodeRenameKey）
   nodeRenames?: NodeRenames;
   // 命名模板（源级）：一条模板套给该源全部节点，优先级低于 nodeRenames
@@ -108,6 +138,7 @@ export type SourceDto = {
   enabled: boolean;
   refreshEnabled?: boolean;
   userAgent?: string;
+  activation?: FlowerCloudActivationDto;
   nodeRenames?: NodeRenames;
   nodeNameTemplate?: string;
   nodeNameFilter?: NodeNameFilterConfig;
@@ -143,6 +174,7 @@ export type StoredSource = {
   enabled: boolean;
   refreshEnabled?: boolean;
   userAgent?: string;
+  activation?: StoredFlowerCloudActivation;
   nodeRenames?: NodeRenames;
   nodeNameTemplate?: string;
   nodeNameFilter?: NodeNameFilterConfig;
