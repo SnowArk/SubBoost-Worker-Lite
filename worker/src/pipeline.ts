@@ -701,8 +701,16 @@ export async function refreshAll(
       }
     );
 
-    const sourceStatuses: SourceRefreshStatus[] = enabled.map((source, index) => {
-      const result = sourceResults[index];
+    const resultById = new Map<string, RefreshSourceResult>();
+    enabled.forEach((source, index) => {
+      resultById.set(source.id, sourceResults[index]);
+    });
+
+    const sourceStatuses: SourceRefreshStatus[] = sources.map((source) => {
+      const result = resultById.get(source.id);
+      if (!result) {
+        return { sourceId: source.id, ok: true, skipped: true };
+      }
       if (result.ok) {
         return { sourceId: source.id, ok: true, nodeCount: result.snapshot.nodeCount };
       }

@@ -71,7 +71,7 @@ function summarizeSource(
     nodeCount: nodes.length,
     renamedCount: countRenamedNodes(nodes, source.nodeRenames, source.nodeNameTemplate, source.name),
     fetchedAt: snapshot?.fetchedAt ?? null,
-    ok: statusItem ? statusItem.ok : null,
+    ok: statusItem ? (statusItem.skipped ? null : statusItem.ok) : null,
     ...(statusItem?.error ? { error: statusItem.error } : {}),
     protocols: protocolBreakdown(nodes),
   };
@@ -110,8 +110,8 @@ export function buildDashboardStats(input: BuildDashboardStatsInput): DashboardS
         at: status.lastRunAt,
         trigger: status.lastTrigger,
         durationMs: status.durationMs,
-        sourceOk: status.sources.filter((item) => item.ok).length,
-        sourceFailed: status.sources.filter((item) => !item.ok).length,
+        sourceOk: status.sources.filter((item) => item.ok && !item.skipped).length,
+        sourceFailed: status.sources.filter((item) => !item.ok && !item.skipped).length,
         subscriptionOk: status.subscriptions.filter((item) => item.ok).length,
         subscriptionFailed: status.subscriptions.filter((item) => !item.ok).length,
       }

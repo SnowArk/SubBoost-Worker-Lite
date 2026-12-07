@@ -15,6 +15,7 @@ export type RefreshEntry = {
   name: string;
   kind: "source" | "subscription";
   ok: boolean;
+  skipped?: boolean;
   /** 缺失时按 0 处理，避免占比计算里出现 NaN */
   nodeCount: number;
   error?: string;
@@ -28,10 +29,11 @@ export type RefreshBoard = {
   headline: string;
   /** 结论的补充说明，解释原因或下一步 */
   detail: string;
-  /** 本轮参与刷新的对象总数（源 + 订阅），用于汇总条分母 */
+  /** 本轮实际参与刷新的对象总数（不含跳过项），用于汇总条分母 */
   total: number;
   totalNodes: number;
   okCount: number;
+  skippedCount: number;
   failedCount: number;
   sources: RefreshEntry[];
   subscriptions: RefreshEntry[];
@@ -43,7 +45,7 @@ function ratio(nodeCount: number, total: number): number {
 }
 
 function decorate(
-  items: { id: string; name: string; ok: boolean; nodeCount?: number; error?: string }[],
+  items: { id: string; name: string; ok: boolean; skipped?: boolean; nodeCount?: number; error?: string }[],
   kind: RefreshEntry["kind"]
 ): RefreshEntry[] {
   return items.map((item) => ({
@@ -51,6 +53,7 @@ function decorate(
     name: item.name,
     kind,
     ok: item.ok,
+    ...(item.skipped ? { skipped: true } : {}),
     nodeCount: item.nodeCount ?? 0,
     ...(item.error ? { error: item.error } : {}),
     // 占比需要全量节点总数，等两侧都收齐后统一回填
@@ -78,6 +81,7 @@ export function buildRefreshBoard(
       id: item.sourceId,
       name: nameOf.source(item.sourceId) ?? item.sourceId,
       ok: item.ok,
+      ...(item.skipped ? { skipped: true } : {}),
       ...(item.nodeCount === undefined ? {} : { nodeCount: item.nodeCount }),
       ...(item.error ? { error: item.error } : {}),
     })),
@@ -94,36 +98,57 @@ export function buildRefreshBoard(
     "subscription"
   );
 
-  const all = [...sources, ...subscriptions];
-  // 占比只按源节点算：订阅的节点是源的聚合结果，混在一起会把同一批节点算两次
-  const totalNodes = sources.reduce((sum, item) => sum + item.nodeCount, 0);
-  const okCount = all.filter((item) => item.ok).length;
-  const failedCount = all.length - okCount;
+  const activeSources = sources.filter((item) => !item.skipped);
+  const skippedCount = sources.length - activeSources.length;
+  const activeAll = [...activeSources, ...subscriptions];
+  // 占比只按实际参与刷新的源节点算，订阅与跳过项不计入分母
+  const totalNodes = activeSources.reduce((sum, item) => sum + item.nodeCount, 0);
+  const okCount = activeAll.filter((item) => item.ok).length;
+  const failedCount = activeAll.length - okCount;
 
   const withShare = (items: RefreshEntry[]): RefreshEntry[] =>
-    items.map((item) => ({ ...item, share: ratio(item.nodeCount, totalNodes) }));
+    items.map((item) => ({
+      ...item,
+      share:
+        item.kind === "subscription"
+          ? item.ok && item.nodeCount > 0
+            ? 100
+            : 0
+          : item.skipped
+            ? 0
+            : ratio(item.nodeCount, totalNodes),
+    }));
 
-  const failedEntries = all.filter((item) => !item.ok);
+  const failedEntries = activeAll.filter((item) => !item.ok);
 
   let tone: RefreshTone;
   let headline: string;
   let detail: string;
 
-  if (all.length === 0) {
+  if (activeAll.length === 0) {
     tone = "idle";
     headline = "本轮没有需要刷新的对象";
-    detail = "启用一个源后，刷新才会抓取节点。";
+    detail =
+      skippedCount > 0
+        ? `已跳过 ${skippedCount} 个设置不刷新的源。`
+        : "启用一个源的刷新开关后，刷新才会抓取节点。";
   } else if (failedCount === 0) {
     tone = "ok";
-    headline = `全部成功 · ${sources.length} 个源聚合 ${totalNodes} 个节点`;
-    detail = `${subscriptions.length} 个订阅已重新生成，无需处理。`;
+    headline =
+      activeSources.length > 0
+        ? `全部成功 · ${activeSources.length} 个源聚合 ${totalNodes} 个节点`
+        : `全部成功 · ${subscriptions.length} 个订阅已刷新`;
+    detail =
+      skippedCount > 0
+        ? `${subscriptions.length} 个订阅已重新生成，已跳过 ${skippedCount} 个源。`
+        : `${subscriptions.length} 个订阅已重新生成，无需处理。`;
   } else if (okCount === 0) {
     tone = "error";
     headline = `全部失败 · ${failedCount} 个对象未能刷新`;
     detail = "检查上游地址是否可访问，以及网络是否被拦截。";
   } else {
     tone = "warn";
-    headline = `部分失败 · ${failedCount} / ${all.length} 个对象失败`;
+    headline = `部分失败 · ${failedCount} / ${activeAll.length} 个对象失败`;
     detail = `失败项：${failedEntries.map((item) => item.name).join("、")}`;
   }
 
@@ -131,9 +156,10 @@ export function buildRefreshBoard(
     tone,
     headline,
     detail,
-    total: all.length,
+    total: activeAll.length,
     totalNodes,
     okCount,
+    skippedCount,
     failedCount,
     sources: withShare(sources),
     subscriptions: withShare(subscriptions),

@@ -1,6 +1,7 @@
 import * as React from "react";
 import { CircleAlert, CircleCheck, Clock, RefreshCw, TriangleAlert } from "lucide-react";
 import { Icon } from "@subboost/ui/components/ui/icon";
+import { Badge } from "@subboost/ui/components/ui/badge";
 import { EmptyState } from "@subboost/ui/components/ui/empty-state";
 import { Card, CardContent, CardHeader, CardTitle } from "@subboost/ui/components/ui/card";
 import { InlineNote } from "@subboost/ui/components/ui/inline-note";
@@ -67,25 +68,48 @@ function EntryRow({ entry, disabled = false }: { entry: RefreshEntry; disabled?:
       <div
         className={cn(
           "group rounded-xl border py-2.5 pl-9 pr-3 transition-[border-color,background-color] duration-200",
-          entry.ok ? "border-ink/10 bg-ink/[0.03]" : "border-danger-note-border bg-danger-note-bg"
+          entry.skipped
+            ? "border-ink/10 bg-ink/[0.02]"
+            : entry.ok
+              ? "border-ink/10 bg-ink/[0.03]"
+              : "border-danger-note-border bg-danger-note-bg"
         )}
       >
         <SortableHandle />
         <div className="flex items-center gap-2.5">
           <span
             aria-hidden="true"
-            className={cn("h-1.5 w-1.5 shrink-0 rounded-full", entry.ok ? "bg-emerald-400" : "bg-red-400")}
+            className={cn(
+              "h-1.5 w-1.5 shrink-0 rounded-full",
+              entry.skipped ? "bg-fg-35" : entry.ok ? "bg-emerald-400" : "bg-red-400"
+            )}
           />
-          <span className="min-w-0 flex-1 truncate text-sm text-fg-80">{entry.name}</span>
-          <span className="shrink-0 text-xs tabular-nums text-fg-45">{entry.share}%</span>
+          <span className={cn("min-w-0 flex-1 truncate text-sm", entry.skipped ? "text-fg-45" : "text-fg-80")}>
+            {entry.name}
+          </span>
+          {entry.skipped ? (
+            <Badge variant="secondary" className="shrink-0">
+              跳过
+            </Badge>
+          ) : entry.kind === "subscription" ? (
+            <span className="shrink-0 text-xs tabular-nums text-fg-45">
+              {entry.ok ? `${entry.nodeCount} 节点` : "生成失败"}
+            </span>
+          ) : (
+            <span className="shrink-0 text-xs tabular-nums text-fg-45">
+              {entry.ok ? `${entry.nodeCount} 节点 · ${entry.share}%` : "刷新失败"}
+            </span>
+          )}
         </div>
 
-        <GrowBar
-          className="mt-3"
-          percent={entry.share}
-          count={entry.nodeCount}
-          fillClassName={entry.ok ? "bg-gradient-to-r from-primary-500 to-indigo-400" : "bg-red-400"}
-        />
+        {entry.skipped ? null : (
+          <GrowBar
+            className="mt-3"
+            percent={entry.share}
+            count={entry.nodeCount}
+            fillClassName={entry.ok ? "bg-gradient-to-r from-primary-500 to-indigo-400" : "bg-red-400"}
+          />
+        )}
 
         {entry.error ? (
           <p className="mt-2 break-words text-2xs leading-relaxed text-danger-note-fg">{entry.error}</p>
@@ -241,7 +265,11 @@ export function StatusPanel({ state, onRefresh, refreshing, onReorderSources, on
               <Metric
                 label="节点总数"
                 value={String(board.totalNodes)}
-                hint={`${board.okCount} 成功 / ${board.failedCount} 失败`}
+                hint={
+                  board.skippedCount > 0
+                    ? `${board.okCount} 成功 / ${board.skippedCount} 跳过 / ${board.failedCount} 失败`
+                    : `${board.okCount} 成功 / ${board.failedCount} 失败`
+                }
               />
             </div>
             {/* 刷新记录里可能留着已删除对象：提交前用 mergeReorder 剔除并把现存 id 补全 */}

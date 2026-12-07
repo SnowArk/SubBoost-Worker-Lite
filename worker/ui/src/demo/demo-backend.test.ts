@@ -50,7 +50,8 @@ describe("演示模式后端", () => {
     expect(state.subscriptions).toHaveLength(2);
     expect(state.subscriptions[0].link.startsWith(`${ORIGIN}/sub/`)).toBe(true);
     expect(state.status?.lastTrigger).toBe("manual");
-    expect(state.status?.sources.filter((item) => item.ok)).toHaveLength(2);
+    expect(state.status?.sources.filter((item) => item.ok && !item.skipped)).toHaveLength(2);
+    expect(state.status?.sources.filter((item) => item.skipped)).toHaveLength(1);
   });
 
   it("仪表板统计与订阅出站内容都来自真实路由", async () => {

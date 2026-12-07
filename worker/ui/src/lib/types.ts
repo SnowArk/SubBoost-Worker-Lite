@@ -64,6 +64,7 @@ export type ChainOption = {
 export type SourceRefreshStatus = {
   sourceId: string;
   ok: boolean;
+  skipped?: boolean;
   nodeCount?: number;
   error?: string;
 };

@@ -115,4 +115,42 @@ describe("buildRefreshBoard", () => {
     expect(board?.tone).toBe("idle");
     expect(board?.headline).toContain("没有需要刷新");
   });
+
+  it("preserves skipped sources without inflating okCount or failing the run", () => {
+    const board = buildRefreshBoard(
+      status({
+        sources: [
+          { sourceId: "s1", ok: true, nodeCount: 4 },
+          { sourceId: "s2", ok: true, skipped: true },
+        ],
+        // 订阅同时聚合了跳过源的历史快照，节点数可能大于本轮实际抓取数
+        subscriptions: [{ subscriptionId: "sub1", ok: true, nodeCount: 6 }],
+      }),
+      NAMES
+    );
+
+    expect(board?.tone).toBe("ok");
+    expect(board?.headline).toContain("1 个源聚合 4 个节点");
+    expect(board?.detail).toContain("已跳过 1 个源");
+    expect(board?.total).toBe(2);
+    expect(board?.okCount).toBe(2);
+    expect(board?.skippedCount).toBe(1);
+    expect(board?.failedCount).toBe(0);
+    expect(board?.sources[0].share).toBe(100);
+    expect(board?.sources[1]).toMatchObject({ id: "s2", skipped: true, share: 0, nodeCount: 0 });
+    expect(board?.subscriptions[0]).toMatchObject({ id: "sub1", nodeCount: 6, share: 100 });
+  });
+
+  it("shows idle detail when all sources are skipped and no subscriptions exist", () => {
+    const board = buildRefreshBoard(
+      status({
+        sources: [{ sourceId: "s1", ok: true, skipped: true }],
+      }),
+      NAMES
+    );
+
+    expect(board?.tone).toBe("idle");
+    expect(board?.skippedCount).toBe(1);
+    expect(board?.detail).toContain("已跳过 1 个设置不刷新的源");
+  });
 });

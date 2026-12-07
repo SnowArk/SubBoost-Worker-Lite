@@ -1419,6 +1419,9 @@ describe("源刷新与订阅开关拆分", () => {
 
     const refreshed = await refreshAll(h.deps, { trigger: "manual" });
     expect("status" in refreshed).toBe(true);
+    if ("status" in refreshed) {
+      expect(refreshed.status.sources).toEqual([{ sourceId: source.id, ok: true, skipped: true }]);
+    }
     expect(fetchImpl).not.toHaveBeenCalled();
 
     const generated = await getOrGenerateSubscription(h.deps, token);

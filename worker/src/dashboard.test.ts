@@ -139,6 +139,31 @@ describe("buildDashboardStats", () => {
     expect(stats.sourceStats[1]).toMatchObject({ enabled: false, refreshEnabled: true, nodeCount: 1 });
   });
 
+  it("excludes skipped sources from lastRun ok/failed counts and keeps source ok null", () => {
+    const s1 = source();
+    const s2 = source({ id: "s2", name: "跳过源", enabled: true, refreshEnabled: false });
+    const stats = buildDashboardStats({
+      sources: [s1, s2],
+      subscriptions: [subscription()],
+      status: {
+        ...STATUS,
+        sources: [
+          { sourceId: "s1", ok: true, nodeCount: 1 },
+          { sourceId: "s2", ok: true, skipped: true },
+        ],
+      },
+      snapshots: new Map<string, SnapshotRecord | null>([
+        ["s1", snapshot("s1", [node("a", "ss", 8001)])],
+        ["s2", snapshot("s2", [node("b", "ss", 8002)])],
+      ]),
+      generatedAt: "2026-10-12T00:00:00.000Z",
+    });
+
+    expect(stats.lastRun).toMatchObject({ sourceOk: 1, sourceFailed: 0 });
+    expect(stats.sourceStats[0].ok).toBe(true);
+    expect(stats.sourceStats[1].ok).toBeNull();
+  });
+
   it("counts renamed nodes per source", () => {
     const s1 = source();
     const renamedNode = node("香港 01", "ss", 8001);
