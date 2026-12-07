@@ -204,7 +204,7 @@ describe("custom routing rule set contracts", () => {
           name: "",
           behavior: "ipcidr",
           path: "https://rules.example.com/geo/geoip/private.mrs",
-          target: "⚡ Renamed",
+          target: "🚀 Renamed",
           noResolve: true,
         },
         {
@@ -251,7 +251,7 @@ describe("custom routing rule set contracts", () => {
       target: {
         kind: "module",
         id: moduleId,
-        name: "⚡ Renamed",
+        name: "🚀 Renamed",
         value: `module:${moduleId}`,
       },
       noResolve: true,
@@ -282,7 +282,7 @@ describe("custom routing rule set contracts", () => {
     expect(items.find((item) => item.id === "module-by-ref")?.target).toEqual({
       kind: "module",
       id: "cn",
-      name: "国内直连",
+      name: "🔒 国内服务",
       value: "module:cn",
     });
   });

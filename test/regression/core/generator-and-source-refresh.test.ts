@@ -115,17 +115,17 @@ describe("public core generator extra branch coverage", () => {
         },
       ],
       customRuleSets: [
-        { id: "广告集合_rules", name: "Should Not Override", behavior: "domain", path: "https://custom.example/ad.mrs", target: "Custom" },
+        { id: "category-ads-all", name: "Should Not Override", behavior: "domain", path: "https://custom.example/ad.mrs", target: "Custom" },
         { id: "custom-only", name: "Custom Only", behavior: "ipcidr", path: "https://custom.example/ip.mrs", target: "Custom" },
       ],
     });
 
     // 内置广告规则集优先，自定义规则集不能顶掉它
-    expect(providers["广告集合_rules"]).toMatchObject({
+    expect(providers["category-ads-all"]).toMatchObject({
       behavior: "domain",
-      path: "./ruleset/广告集合_rules.list",
+      path: "./ruleset/category-ads-all.mrs",
     });
-    expect(providers["广告集合_rules"].url).toContain("AdvertisingLite_Domain_For_Clash.txt");
+    expect(providers["category-ads-all"].url).toContain("geosite/category-ads-all.mrs");
     expect(providers["custom-only"]).toMatchObject({
       behavior: "ipcidr",
       url: "https://custom.example/ip.mrs",
@@ -379,11 +379,8 @@ describe("public core generator extra branch coverage", () => {
       },
     ];
 
-    // 没有开启任何分组时只剩「始终生成」的本地回环/进程直连规则与兜底 MATCH
-    expect(generateRules({ enabledModules: [], customRules: [] }).at(-1)).toBe("MATCH,默认分流");
-    expect(generateRules({ enabledModules: [], customRules: [] })).toContain(
-      "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"
-    );
+    // 没有开启任何分组时只剩兜底 MATCH
+    expect(generateRules({ enabledModules: [], customRules: [] })).toEqual(["MATCH,🚀 节点选择"]);
     expect(
       normalizePersistedRuleOrder({
         enabledModules: ["cn"],
@@ -399,7 +396,7 @@ describe("public core generator extra branch coverage", () => {
       enabledModules: ["cn"],
       customRules,
       customRuleSets,
-      ruleOrder: ["module:cn:geo-cn", "special:match", "custom-rule:rule-b"],
+      ruleOrder: ["module:cn:cn-ip", "special:match", "custom-rule:rule-b"],
       availablePolicyTargets: ["Custom Target", "DIRECT"],
       fallbackPolicyTarget: "DIRECT",
       ruleMode: "clash-meta",
@@ -419,19 +416,20 @@ describe("public core generator extra branch coverage", () => {
       }),
     ).toEqual(expect.arrayContaining(["IP-CIDR,10.0.0.0/8,DIRECT,no-resolve", "MATCH,DIRECT"]));
 
-    // 默认（通用）模式下同一份配置：规则集与 GEO 规则不生成，自定义完整规则照常保留
+    // 通用模式下同一份配置：规则集与 GEO 规则不生成，自定义完整规则照常保留
     const genericApplied = resolveAppliedRuleOrder({
       enabledModules: ["cn"],
       customRules,
       customRuleSets,
-      ruleOrder: ["module:cn:geo-cn", "special:match", "custom-rule:rule-b"],
+      ruleOrder: ["module:cn:cn-ip", "special:match", "custom-rule:rule-b"],
       availablePolicyTargets: ["Custom Target", "DIRECT"],
       fallbackPolicyTarget: "DIRECT",
+      ruleMode: "generic",
     });
 
     expect(genericApplied).toContain("custom-rule:rule-a");
     expect(genericApplied).not.toContain("custom-rule-set:group-rule");
-    expect(genericApplied).not.toContain("module:cn:geo-cn");
+    expect(genericApplied).not.toContain("module:cn:cn-ip");
   });
 });
 

@@ -427,7 +427,7 @@ export function generateClashConfig(
     ])
     .filter((group): group is ProxyGroup => Boolean(group));
 
-  // 生成选项
+    // 生成选项
   const generateOpts = {
     nodes: outputNodes,
     proxyProviderNames,
@@ -437,7 +437,10 @@ export function generateClashConfig(
     testInterval: config.testInterval,
     customProxyGroups,
     customRuleSets,
+    customRules: config.customRules,
     proxyGroupAdvanced,
+    cnIpNoResolve: config.cnIpNoResolve,
+    experimentalCnUseCnRuleSet: config.experimentalCnUseCnRuleSet,
     chainGroups: chainSpecs.map((spec) => ({ id: spec.id, name: spec.exitGroupName })),
     chainMemberPlan: {
       exitGroups: chainSpecs.map((spec) => ({
@@ -575,13 +578,18 @@ export function generateClashConfig(
     ...proxyGroups.map((group) => group.name),
     ...finalOutputNodes.filter((node) => !isSubscriptionInfoNodeName(node.name)).map((node) => node.name),
   ]);
-  // 兜底出口与 MATCH 保持一致：「默认分流」，其次才是第一个分组 / 第一个节点 / DIRECT
+  // 兜底出口与 MATCH 保持一致：「漏网之鱼」，其次才是「节点选择」/ 第一个分组 / 第一个节点 / DIRECT
+  const finalModule = PROXY_GROUP_MODULES.find((module) => module.id === "final");
+  const finalGroupName = finalModule
+    ? resolveProxyGroupModuleName(finalModule, proxyGroupNameOverrides?.final)
+    : "";
   const selectModule = PROXY_GROUP_MODULES.find((module) => module.id === "select");
   const selectGroupName = selectModule
     ? resolveProxyGroupModuleName(selectModule, proxyGroupNameOverrides?.select)
     : "";
   const fallbackPolicyTarget = chooseFallbackPolicyTarget(
     [
+      finalGroupName,
       selectGroupName,
       proxyGroups[0]?.name,
       finalOutputNodes.find((node) => !isSubscriptionInfoNodeName(node.name))?.name,
@@ -687,10 +695,13 @@ export function generateClashConfig(
     // 代理组（按顺序：节点选择→默认分流→中转组→广告→服务→直连→非中国→漏网之鱼）
     "proxy-groups": proxyGroups,
     
-    // 规则提供者（包含自定义分流组的规则）
     // 规则提供者（包含自定义分流组的规则）：只在 Clash 专用模式输出
     "rule-providers": {
-      ...generateRuleProviders({ ...generateOpts, ruleMode }),
+      ...generateRuleProviders({
+        ...generateOpts,
+        availablePolicyTargets,
+        ruleMode,
+      }),
     },
     
     // 规则（包含自定义分流组的规则）
@@ -699,8 +710,6 @@ export function generateClashConfig(
       customRules: config.customRules,
       manualDomains: config.manualDomains,
       manualProcessRules: config.manualProcessRules,
-      steamViaProxy: config.steamViaProxy,
-      steamDownloadViaProxy: config.steamDownloadViaProxy,
       ruleOrder: config.ruleOrder,
       ruleMode,
       availablePolicyTargets,

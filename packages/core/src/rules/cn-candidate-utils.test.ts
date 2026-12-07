@@ -31,19 +31,19 @@ describe("CN candidate utils", () => {
     ]);
   });
 
-  it("collects no parent rules because builtin rules are literal instead of rule sets", () => {
+  it("collects eligible non-core domain geosite parent rules", () => {
     expect(collectCnCandidateParents([], { defaultToAll: false })).toEqual([]);
     expect(collectCnCandidateParents([" select ", " "])).toEqual([]);
 
-    // 内置规则改成了字面量（DOMAIN / PROCESS / GEOSITE），没有任何带 behavior/path 的 mrs 规则集，
-    // 所以「按分组开关收集父规则」不再有输入
-    expect(collectCnCandidateParents([], { defaultToAll: true })).toEqual([]);
-    // core 分组永远跳过；非 core 的 steam 也没有规则集规则
-    expect(collectCnCandidateParents(["select", "auto", "cn", "steam"])).toEqual([]);
-    // 排除参数仍然接受规则键，只是已没有可被排除的父规则
+    const allParents = collectCnCandidateParents([], { defaultToAll: true });
+    expect(allParents.some((item) => item.parentModuleId === "google" && item.parentRuleId === "google")).toBe(true);
+    expect(allParents.some((item) => item.parentModuleId === "cn")).toBe(false);
+
     expect(
-      collectCnCandidateParents(["steam"], { excludedRuleKeys: ["steam:geosite-steam"] })
-    ).toEqual([]);
+      collectCnCandidateParents(["steam", "google"], { excludedRuleKeys: ["steam:steam"] })
+    ).toEqual([
+      { parentModuleId: "google", parentRuleId: "google" },
+    ]);
   });
 
   it("normalizes rule list content before duplicate and coverage checks", () => {
@@ -161,18 +161,17 @@ describe("CN candidate utils", () => {
     });
   });
 
-  it("builds no local candidates because builtin rule sets were replaced by literal rules", () => {
-    const parents = collectCnCandidateParents([], { defaultToAll: true });
-    expect(parents).toEqual([]);
+  it("builds local candidates for enabled non-core modules with CN variants", () => {
+    const parents = collectCnCandidateParents(["google"], { defaultToAll: false });
+    expect(parents).toEqual([{ parentModuleId: "google", parentRuleId: "google" }]);
 
-    expect(buildLocalCnRuleCandidates({ moduleIds: ["steam"] })).toEqual([]);
+    const candidates = buildLocalCnRuleCandidates({ moduleIds: ["google"] });
+    expect(candidates.some((item) => item.id === "google-cn" && item.parentModuleId === "google")).toBe(true);
     expect(
       buildLocalCnRuleCandidates({
-        moduleIds: ["steam"],
-        excludedRuleKeys: ["steam:geosite-steam"],
+        moduleIds: ["google"],
+        excludedRuleKeys: ["google:google"],
       })
     ).toEqual([]);
-    // 已删除的分组 id 同样不产生候选
-    expect(buildLocalCnRuleCandidates({ moduleIds: ["google", "apple"] })).toEqual([]);
   });
 });

@@ -15,7 +15,7 @@ import type { DNSConfig, DnsMode, RuleMode } from "@subboost/core/types/config";
 export type { DnsMode, RuleMode };
 
 export const RULE_MODES: RuleMode[] = ["generic", "clash-meta"];
-export const DEFAULT_RULE_MODE: RuleMode = "generic";
+export const DEFAULT_RULE_MODE: RuleMode = "clash-meta";
 
 export function isRuleMode(value: unknown): value is RuleMode {
   return value === "generic" || value === "clash-meta";

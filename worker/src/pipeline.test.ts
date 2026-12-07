@@ -291,7 +291,7 @@ describe("generateSubscription", () => {
     });
     await h.store.putConfig({
       enabledGroups: ["select", "auto"],
-      // 按源过滤节点成员：挂到含节点全集的内置组「节点选择」上
+      // 按源过滤节点成员：挂到启用中的「⚡ 自动选择」上
       proxyGroupAdvanced: { auto: { sourceIds: [sources[0].id] } },
     });
 
@@ -307,9 +307,9 @@ describe("generateSubscription", () => {
     const parsed = yaml.load(result.cache.yaml) as {
       "proxy-groups": Array<{ name: string; proxies: string[] }>;
     };
-    const finalGroup = parsed["proxy-groups"].find((group) => group.name === "节点选择");
-    expect(finalGroup?.proxies).toContain("a");
-    expect(finalGroup?.proxies).not.toContain("b");
+    const autoGroup = parsed["proxy-groups"].find((group) => group.name === "⚡ 自动选择");
+    expect(autoGroup?.proxies).toContain("a");
+    expect(autoGroup?.proxies).not.toContain("b");
   });
 
   it("returns no-nodes when no snapshot has nodes", async () => {
@@ -397,17 +397,8 @@ describe("previewConfig", () => {
         proxyGroupCount: 2,
         ruleProviderCount: 0,
         rules: [
-          // 本地回环与进程直连接始终生成
-          "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
-          "IP-CIDR,::1/128,DIRECT,no-resolve",
-          "PROCESS-PATH-REGEX,(?i)leigod,DIRECT",
-          "PROCESS-NAME,r5apex_dx12.exe,DIRECT",
-          "PROCESS-NAME,start_protected_game.exe,DIRECT",
-          "PROCESS-NAME,EasyAntiCheat_EOS.exe,DIRECT",
           "DOMAIN-SUFFIX,example.org,DIRECT",
-          "GEOSITE,geolocation-!cn,节点选择",
-          "GEOIP,telegram,节点选择",
-          "MATCH,默认分流",
+          "MATCH,🚀 节点选择",
         ],
         chains: [],
       },
@@ -980,32 +971,31 @@ describe("default config base sections", () => {
     await h.store.saveSources([{ name: "m", kind: "manual", manualText: ssNode("m", 8388) }]);
   });
 
-  it("默认通用规则不输出 dns 段，但基础段仍在", async () => {
+  it("默认 clash-meta 模式输出内置防泄露 DNS，基础段仍在", async () => {
     const { token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
     const { config } = await h.store.getConfig();
     expect(config.dnsYaml).toBe("");
-    expect(config.dnsMode).toBe("generic");
+    expect(config.dnsMode).toBe("clash-meta");
 
     const result = await getOrGenerateSubscription(h.deps, token);
     expect(result.kind).toBe("ok");
     if (result.kind !== "ok") return;
     const parsed = yaml.load(result.cache.yaml) as Record<string, unknown>;
     expect(parsed["mixed-port"]).toBe(7897);
-    // generic 模式：整段 dns 不输出，交给内核默认 DNS
-    expect(parsed.dns).toBeUndefined();
+    expect(parsed.dns).toMatchObject({ "respect-rules": true, "enhanced-mode": "fake-ip" });
   });
 
-  it("打开 clash-meta 模式后输出内置防泄露 DNS", async () => {
+  it("切换到 generic 模式后不输出 dns 段", async () => {
     const { token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
     const { config } = await h.store.getConfig();
-    // ruleMode 是唯一事实来源：默认配置里已带 ruleMode: generic，只改 dnsMode 不会生效
-    await h.store.putConfig({ ...config, ruleMode: "clash-meta" });
+    await h.store.putConfig({ ...config, ruleMode: "generic" });
 
     const result = await getOrGenerateSubscription(h.deps, token);
     expect(result.kind).toBe("ok");
     if (result.kind !== "ok") return;
     const parsed = yaml.load(result.cache.yaml) as Record<string, unknown>;
-    expect(parsed.dns).toMatchObject({ "respect-rules": true, "enhanced-mode": "fake-ip" });
+    expect(parsed["mixed-port"]).toBe(7897);
+    expect(parsed.dns).toBeUndefined();
   });
 
   it("applies mixedPort edits made on the full default config", async () => {

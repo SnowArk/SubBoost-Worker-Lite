@@ -1,45 +1,20 @@
 /**
- * 内置分流分组与内置规则（静态定义）
- *
- * 这一版内置规则由一份手写覆写脚本等价转换而来，规则是**字面量**的
- * （DOMAIN-SUFFIX / GEOSITE / GEOIP / PROCESS-* / RULE-SET），不再从
- * mrs 规则集动态生成。分组也固定为 5 个。
+ * 分流代理组预设（静态定义）
  *
  * 注意：该文件只包含静态数据与类型定义。
  */
 
 import type { ProxyGroupGroupType } from "@subboost/core/types/config";
 
-/** 内置分组里可用的成员引用：节点全集、其它内置分组、内置策略 */
-export type ProxyGroupModuleMember =
-  | { nodes: true }
-  | { module: string }
-  | "DIRECT"
-  | "REJECT";
-
 /**
- * 分组规则
- *
- * - `text`：字面量规则的前半段（到目标之前），如 `DOMAIN-SUFFIX,steamcommunity.com`
- * - 目标默认是所属分组；需要固定策略时用 `policyTarget` 指定 DIRECT / REJECT
- * - `behavior` / `path` 保留给历史配置与自定义规则集，内置规则不再使用
- * - `mihomoOnly`：该规则依赖 mihomo 扩展语法（PROCESS-* / GEOSITE / RULE-SET），
- *   通用规则模式下不生成，否则其他内核会因为不认识的规则类型拒绝整份配置
+ * 分流代理组规则
  */
 export interface ProxyGroupRule {
   id: string;
   name: string;
-  behavior?: "domain" | "ipcidr";
-  path?: string;
+  behavior: "domain" | "ipcidr" | "classical";
+  path: string;
   noResolve?: boolean;
-  text?: string;
-  policyTarget?: "DIRECT" | "REJECT";
-  /** Steam 下载 CDN：目标随「下载 CDN 也走代理」开关变化 */
-  downloadCdn?: boolean;
-  /** 该规则不受分组开关影响，始终生成（本地回环、进程直连） */
-  always?: boolean;
-  /** 依赖 mihomo 扩展语法，通用规则模式下跳过 */
-  mihomoOnly?: boolean;
 }
 
 /**
@@ -53,202 +28,476 @@ export interface ProxyGroupModule {
   description: string;
   groupType: ProxyGroupGroupType;
   rules: ProxyGroupRule[];
-  /** 固定成员表：给了它就不再按默认策略铺开成员 */
-  members?: ProxyGroupModuleMember[];
 }
 
-export const BUILTIN_RULE_PROVIDER_ID = "广告集合_rules";
-export const BUILTIN_RULE_PROVIDER_URL =
-  "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/AdvertisingLite/AdvertisingLite_Domain_For_Clash.txt";
-
 export const PROXY_GROUP_MODULES: ProxyGroupModule[] = [
-  {
-    id: "auto",
-    name: "节点选择",
-    emoji: "⚡",
-    category: "core",
-    description: "全部节点，手动挑一个即可",
-    groupType: "select",
-    // 脚本版：proxies = 全部节点名
-    members: [{ nodes: true }],
-    rules: [],
-  },
+  // ==================== 核心组 ====================
   {
     id: "select",
-    name: "默认分流",
+    name: "🚀 节点选择",
     emoji: "🚀",
     category: "core",
-    description: "未匹配规则的流量走向（MATCH 兜底）",
+    description: "手动选择代理节点",
     groupType: "select",
-    members: [{ module: "auto" }, "DIRECT"],
     rules: [],
   },
   {
-    id: "cn",
-    name: "国内直连",
-    emoji: "🔒",
+    id: "auto",
+    name: "⚡ 自动选择",
+    emoji: "⚡",
     category: "core",
-    description: "国内域名 / 私有网络 / 本地回环直连",
-    groupType: "select",
-    members: ["DIRECT"],
-    rules: [
-      { id: "loopback-v4", name: "本地回环 IPv4", text: "IP-CIDR,127.0.0.0/8", policyTarget: "DIRECT", noResolve: true, always: true },
-      { id: "loopback-v6", name: "本地回环 IPv6", text: "IP-CIDR,::1/128", policyTarget: "DIRECT", noResolve: true, always: true },
-      // 进程匹配是 mihomo 独有能力：通用规则模式下跳过
-      { id: "proc-leigod", name: "雷神加速器（按路径）", text: "PROCESS-PATH-REGEX,(?i)leigod", policyTarget: "DIRECT", always: true, mihomoOnly: true },
-      { id: "proc-apex", name: "APEX 本体", text: "PROCESS-NAME,r5apex_dx12.exe", policyTarget: "DIRECT", always: true, mihomoOnly: true },
-      { id: "proc-apex-eac", name: "EAC 启动器", text: "PROCESS-NAME,start_protected_game.exe", policyTarget: "DIRECT", always: true, mihomoOnly: true },
-      { id: "proc-apex-eac-svc", name: "EAC 服务", text: "PROCESS-NAME,EasyAntiCheat_EOS.exe", policyTarget: "DIRECT", always: true, mihomoOnly: true },
-      // GEOSITE / GEOIP 依赖 geosite.dat / geoip.dat 数据源，非 mihomo 内核没有等价物
-      { id: "geo-private", name: "私有网络域名", text: "GEOSITE,private", mihomoOnly: true },
-      { id: "geo-onedrive", name: "OneDrive", text: "GEOSITE,onedrive", mihomoOnly: true },
-      { id: "geo-microsoft-cn", name: "微软中国", text: "GEOSITE,microsoft@cn", mihomoOnly: true },
-      { id: "geo-games-cn", name: "国内游戏平台", text: "GEOSITE,category-games@cn", mihomoOnly: true },
-      { id: "geo-cn", name: "国内域名", text: "GEOSITE,cn", mihomoOnly: true },
-      { id: "geoip-private", name: "私有网段", text: "GEOIP,private", noResolve: true, mihomoOnly: true },
-      { id: "geoip-cn", name: "国内 IP", text: "GEOIP,cn", mihomoOnly: true },
-    ],
+    description: "自动选择最快节点",
+    groupType: "url-test",
+    rules: [],
   },
   {
     id: "ad",
-    name: "广告拦截",
+    name: "🛑 广告拦截",
     emoji: "🛑",
     category: "core",
-    description: "广告域名规则集拦截",
-    groupType: "select",
-    members: ["REJECT"],
+    description: "拦截广告和追踪器",
+    groupType: "reject-first",
     rules: [
-      {
-        id: "ad-set",
-        name: "广告域名集合（blackmatrix7 AdvertisingLite）",
-        text: `RULE-SET,${BUILTIN_RULE_PROVIDER_ID}`,
-        // RULE-SET + 远程 .txt 规则集在非 mihomo 内核里没有等价实现
-        mihomoOnly: true,
-      },
+      { id: "category-ads-all", name: "广告域名", behavior: "domain", path: "geosite/category-ads-all.mrs" },
     ],
   },
   {
+    id: "private",
+    name: "🏠 私有网络",
+    emoji: "🏠",
+    category: "core",
+    description: "局域网和私有IP直连",
+    groupType: "direct-first",
+    rules: [
+      { id: "private", name: "私有网络", behavior: "domain", path: "geosite/private.mrs" },
+      { id: "private-ip", name: "私有IP", behavior: "ipcidr", path: "geoip/private.mrs", noResolve: true },
+    ],
+  },
+  {
+    id: "cn",
+    name: "🔒 国内服务",
+    emoji: "🔒",
+    category: "core",
+    description: "国内网站和服务直连",
+    groupType: "direct-first",
+    rules: [
+      { id: "geolocation-cn", name: "国内域名 (精简)", behavior: "domain", path: "geosite/geolocation-cn.mrs" },
+      { id: "cn-ip", name: "国内IP", behavior: "ipcidr", path: "geoip/cn.mrs", noResolve: true },
+    ],
+  },
+  {
+    id: "global",
+    name: "🌍 非中国",
+    emoji: "🌍",
+    category: "core",
+    description: "非中国域名走代理",
+    groupType: "select",
+    rules: [
+      { id: "geolocation-!cn", name: "非中国域名", behavior: "domain", path: "geosite/geolocation-!cn.mrs" },
+    ],
+  },
+  {
+    id: "final",
+    name: "🐟 漏网之鱼",
+    emoji: "🐟",
+    category: "core",
+    description: "未匹配到任何规则的流量",
+    groupType: "select",
+    rules: [],
+  },
+
+  // ==================== 常用服务 ====================
+  {
+    id: "ai",
+    name: "🤖 AI 服务",
+    emoji: "🤖",
+    category: "service",
+    description: "ChatGPT、Claude、Copilot 等",
+    groupType: "select",
+    rules: [
+      { id: "openai", name: "OpenAI", behavior: "domain", path: "geosite/openai.mrs" },
+      { id: "anthropic", name: "Anthropic (Claude)", behavior: "domain", path: "geosite/anthropic.mrs" },
+      { id: "category-ai-chat-!cn", name: "AI服务合集", behavior: "domain", path: "geosite/category-ai-chat-!cn.mrs" },
+    ],
+  },
+  {
+    id: "gemini",
+    name: "✨ Gemini",
+    emoji: "✨",
+    category: "service",
+    description: "Google Gemini (Bard) 等",
+    groupType: "select",
+    rules: [{ id: "google-gemini", name: "Google Gemini", behavior: "domain", path: "geosite/google-gemini.mrs" }],
+  },
+  {
+    id: "youtube",
+    name: "📹 油管视频",
+    emoji: "📹",
+    category: "service",
+    description: "YouTube 视频、YouTube Music",
+    groupType: "select",
+    rules: [
+      { id: "youtube", name: "YouTube", behavior: "domain", path: "geosite/youtube.mrs" },
+    ],
+  },
+  {
+    id: "google",
+    name: "🔍 谷歌服务",
+    emoji: "🔍",
+    category: "service",
+    description: "Google 搜索、Gmail、Drive",
+    groupType: "select",
+    rules: [
+      { id: "google", name: "Google", behavior: "domain", path: "geosite/google.mrs" },
+      { id: "google-ip", name: "Google IP", behavior: "ipcidr", path: "geoip/google.mrs", noResolve: true },
+    ],
+  },
+  {
+    id: "microsoft",
+    name: "Ⓜ️ 微软服务",
+    emoji: "Ⓜ️",
+    category: "service",
+    description: "Microsoft 365、OneDrive、Bing",
+    groupType: "select",
+    rules: [
+      { id: "microsoft", name: "Microsoft", behavior: "domain", path: "geosite/microsoft.mrs" },
+      { id: "onedrive", name: "OneDrive", behavior: "domain", path: "geosite/onedrive.mrs" },
+    ],
+  },
+  {
+    id: "apple",
+    name: "🍏 苹果服务",
+    emoji: "🍏",
+    category: "service",
+    description: "iCloud、App Store",
+    groupType: "select",
+    rules: [
+      { id: "apple", name: "Apple", behavior: "domain", path: "geosite/apple.mrs" },
+      { id: "icloud", name: "iCloud", behavior: "domain", path: "geosite/icloud.mrs" },
+    ],
+  },
+
+  // ==================== 社交通讯 ====================
+  {
+    id: "telegram",
+    name: "📲 电报消息",
+    emoji: "📲",
+    category: "social",
+    description: "Telegram 消息和通话",
+    groupType: "select",
+    rules: [
+      { id: "telegram", name: "Telegram", behavior: "domain", path: "geosite/telegram.mrs" },
+      { id: "telegram-ip", name: "Telegram IP", behavior: "ipcidr", path: "geoip/telegram.mrs", noResolve: true },
+    ],
+  },
+  {
+    id: "twitter",
+    name: "🐦 推特/X",
+    emoji: "🐦",
+    category: "social",
+    description: "Twitter/X 社交平台",
+    groupType: "select",
+    rules: [
+      { id: "twitter", name: "Twitter/X", behavior: "domain", path: "geosite/twitter.mrs" },
+      { id: "twitter-ip", name: "Twitter IP", behavior: "ipcidr", path: "geoip/twitter.mrs", noResolve: true },
+    ],
+  },
+  {
+    id: "meta",
+    name: "📘 Meta 系",
+    emoji: "📘",
+    category: "social",
+    description: "Facebook、Instagram",
+    groupType: "select",
+    rules: [
+      { id: "facebook", name: "Facebook", behavior: "domain", path: "geosite/facebook.mrs" },
+      { id: "instagram", name: "Instagram", behavior: "domain", path: "geosite/instagram.mrs" },
+      { id: "whatsapp", name: "WhatsApp", behavior: "domain", path: "geosite/whatsapp.mrs" },
+      { id: "facebook-ip", name: "Facebook IP", behavior: "ipcidr", path: "geoip/facebook.mrs", noResolve: true },
+    ],
+  },
+  {
+    id: "discord",
+    name: "🎙️ Discord",
+    emoji: "🎙️",
+    category: "social",
+    description: "Discord 语音聊天",
+    groupType: "select",
+    rules: [
+      { id: "discord", name: "Discord", behavior: "domain", path: "geosite/discord.mrs" },
+    ],
+  },
+  {
+    id: "social-other",
+    name: "💬 其他社交",
+    emoji: "💬",
+    category: "social",
+    description: "TikTok、Line、Reddit",
+    groupType: "select",
+    rules: [
+      { id: "tiktok", name: "TikTok", behavior: "domain", path: "geosite/tiktok.mrs" },
+      { id: "line", name: "Line", behavior: "domain", path: "geosite/line.mrs" },
+      { id: "reddit", name: "Reddit", behavior: "domain", path: "geosite/reddit.mrs" },
+      { id: "linkedin", name: "LinkedIn", behavior: "domain", path: "geosite/linkedin.mrs" },
+      { id: "snap", name: "Snapchat", behavior: "domain", path: "geosite/snap.mrs" },
+      { id: "pinterest", name: "Pinterest", behavior: "domain", path: "geosite/pinterest.mrs" },
+      { id: "tumblr", name: "Tumblr", behavior: "domain", path: "geosite/tumblr.mrs" },
+    ],
+  },
+
+  // ==================== 流媒体 ====================
+  {
+    id: "netflix",
+    name: "🎬 奈飞",
+    emoji: "🎬",
+    category: "media",
+    description: "Netflix 视频",
+    groupType: "select",
+    rules: [
+      { id: "netflix", name: "Netflix", behavior: "domain", path: "geosite/netflix.mrs" },
+      { id: "netflix-ip", name: "Netflix IP", behavior: "ipcidr", path: "geoip/netflix.mrs", noResolve: true },
+    ],
+  },
+  {
+    id: "disney",
+    name: "🏰 迪士尼+",
+    emoji: "🏰",
+    category: "media",
+    description: "Disney+ 视频",
+    groupType: "select",
+    rules: [
+      { id: "disney", name: "Disney+", behavior: "domain", path: "geosite/disney.mrs" },
+    ],
+  },
+  {
+    id: "streaming-west",
+    name: "📺 欧美流媒体",
+    emoji: "📺",
+    category: "media",
+    description: "HBO、Hulu、Prime Video",
+    groupType: "select",
+    rules: [
+      { id: "hbo", name: "HBO", behavior: "domain", path: "geosite/hbo.mrs" },
+      { id: "hulu", name: "Hulu", behavior: "domain", path: "geosite/hulu.mrs" },
+      { id: "primevideo", name: "Prime Video", behavior: "domain", path: "geosite/primevideo.mrs" },
+      { id: "apple-tvplus", name: "Apple TV+", behavior: "domain", path: "geosite/apple-tvplus.mrs" },
+      { id: "spotify", name: "Spotify", behavior: "domain", path: "geosite/spotify.mrs" },
+      { id: "twitch", name: "Twitch", behavior: "domain", path: "geosite/twitch.mrs" },
+      { id: "dazn", name: "DAZN", behavior: "domain", path: "geosite/dazn.mrs" },
+    ],
+  },
+  {
+    id: "streaming-asia",
+    name: "🎌 亚洲流媒体",
+    emoji: "🎌",
+    category: "media",
+    description: "巴哈姆特、Abema、Viu、KKTV 等",
+    groupType: "select",
+    rules: [
+      { id: "bahamut", name: "巴哈姆特", behavior: "domain", path: "geosite/bahamut.mrs" },
+      { id: "biliintl", name: "哔哩哔哩国际版", behavior: "domain", path: "geosite/biliintl.mrs" },
+      { id: "niconico", name: "Niconico", behavior: "domain", path: "geosite/niconico.mrs" },
+      { id: "abema", name: "Abema", behavior: "domain", path: "geosite/abema.mrs" },
+      { id: "viu", name: "Viu", behavior: "domain", path: "geosite/viu.mrs" },
+      { id: "kktv", name: "KKTV", behavior: "domain", path: "geosite/kktv.mrs" },
+    ],
+  },
+
+  // ==================== 游戏平台 ====================
+  {
     id: "steam",
-    name: "Steam 代理",
+    name: "🎮 Steam",
     emoji: "🎮",
     category: "game",
-    description: "Steam 客户端与服务走代理；下载 CDN 单独直连",
+    description: "Steam 游戏平台",
     groupType: "select",
-    members: [{ module: "auto" }, { module: "select" }, "DIRECT"],
     rules: [
-      { id: "proc-steam", name: "Steam 主程序", text: "PROCESS-NAME,steam.exe", mihomoOnly: true },
-      { id: "proc-steam-web", name: "Steam 内嵌浏览器", text: "PROCESS-NAME,steamwebhelper.exe", mihomoOnly: true },
-      { id: "proc-steam-svc", name: "Steam 后台服务", text: "PROCESS-NAME,steamservice.exe", mihomoOnly: true },
-      { id: "cdn-akamaihd", name: "Steam CDN (Akamai)", text: "DOMAIN,steamcdn-a.akamaihd.net", downloadCdn: true },
-      { id: "cdn-steampipe", name: "Steam CDN (SteamPipe)", text: "DOMAIN,steampipe.akamaized.net", downloadCdn: true },
-      { id: "cdn-steampipe-kr", name: "Steam CDN (韩国)", text: "DOMAIN,steampipe-kr.akamaized.net", downloadCdn: true },
-      { id: "cdn-steampipe-partner", name: "Steam CDN (合作方)", text: "DOMAIN,steampipe-partner.akamaized.net", downloadCdn: true },
-      { id: "cdn-on-net", name: "Steam CDN (on.net)", text: "DOMAIN-SUFFIX,steam.cdn.on.net", downloadCdn: true },
-      { id: "cdn-qtlglb-apac", name: "Steam CDN (QTL APAC)", text: "DOMAIN-SUFFIX,steam.apac.qtlglb.com", downloadCdn: true },
-      { id: "cdn-qtlglb-eca", name: "Steam CDN (QTL ECA)", text: "DOMAIN-SUFFIX,steam.eca.qtlglb.com", downloadCdn: true },
-      { id: "cdn-qtlglb-naeu", name: "Steam CDN (QTL NAEU)", text: "DOMAIN-SUFFIX,steam.naeu.qtlglb.com", downloadCdn: true },
-      { id: "cdn-qtlglb-ru", name: "Steam CDN (QTL RU)", text: "DOMAIN-SUFFIX,steam.ru.qtlglb.com", downloadCdn: true },
-      { id: "cdn-webra", name: "Steam CDN (Webra)", text: "DOMAIN-SUFFIX,steam.cdn.webra.ru", downloadCdn: true },
-      { id: "cdn-orcon", name: "Steam CDN (Orcon)", text: "DOMAIN-SUFFIX,steam.cdn.orcon.net.nz", downloadCdn: true },
-      { id: "cdn-slingshot", name: "Steam CDN (Slingshot)", text: "DOMAIN-SUFFIX,steam.cdn.slingshot.co.nz", downloadCdn: true },
-      { id: "cdn-queniuqe", name: "Steam CDN (client-update)", text: "DOMAIN-SUFFIX,client-update.queniuqe.com", downloadCdn: true },
-      { id: "cdn-clngaa", name: "Steam CDN (clngaa)", text: "DOMAIN-SUFFIX,dl.steam.clngaa.com", downloadCdn: true },
-      { id: "cdn-bscstorage", name: "Steam CDN (bscstorage)", text: "DOMAIN-SUFFIX,st.dl.bscstorage.net", downloadCdn: true },
-      { id: "cdn-eccdnx", name: "Steam CDN (eccdnx)", text: "DOMAIN-SUFFIX,st.dl.eccdnx.com", downloadCdn: true },
-      { id: "cdn-pinyuncloud", name: "Steam CDN (pinyuncloud)", text: "DOMAIN-SUFFIX,st.dl.pinyuncloud.com", downloadCdn: true },
-      { id: "cdn-8686c-powered", name: "Steam CDN (8686c / steampowered)", text: "DOMAIN-SUFFIX,steampowered.com.8686c.com", downloadCdn: true },
-      { id: "cdn-8686c-static", name: "Steam CDN (8686c / steamstatic)", text: "DOMAIN-SUFFIX,steamstatic.com.8686c.com", downloadCdn: true },
-      { id: "cdn-queniujq", name: "Steam CDN (queniujq)", text: "DOMAIN,lv.queniujq.cn", downloadCdn: true },
-      { id: "cdn-pphimalayanrt", name: "Steam CDN (pphimalayanrt)", text: "DOMAIN,xz.pphimalayanrt.com", downloadCdn: true },
-      { id: "domain-steam-chat", name: "Steam 聊天", text: "DOMAIN-SUFFIX,steam-chat.com" },
-      { id: "domain-steamcommunity", name: "Steam 社区", text: "DOMAIN-SUFFIX,steamcommunity.com" },
-      { id: "domain-steamcontent", name: "Steam 内容", text: "DOMAIN-SUFFIX,steamcontent.com" },
-      { id: "domain-steamgames", name: "Steam 游戏", text: "DOMAIN-SUFFIX,steamgames.com" },
-      { id: "domain-steampowered", name: "Steam 官网", text: "DOMAIN-SUFFIX,steampowered.com" },
-      { id: "domain-steamserver", name: "Steam 服务器", text: "DOMAIN-SUFFIX,steamserver.net" },
-      { id: "domain-steamstatic", name: "Steam 静态资源", text: "DOMAIN-SUFFIX,steamstatic.com" },
-      { id: "domain-steamusercontent", name: "Steam 用户内容", text: "DOMAIN-SUFFIX,steamusercontent.com" },
-      { id: "domain-valve-net", name: "Valve 网络", text: "DOMAIN-SUFFIX,valve.net" },
-      { id: "domain-valvesoftware", name: "Valve 官网", text: "DOMAIN-SUFFIX,valvesoftware.com" },
-      { id: "domain-s-team", name: "s.team", text: "DOMAIN-SUFFIX,s.team" },
-      { id: "geosite-steam", name: "Steam 域名合集", text: "GEOSITE,steam", mihomoOnly: true },
+      { id: "steam", name: "Steam", behavior: "domain", path: "geosite/steam.mrs" },
+    ],
+  },
+  {
+    id: "gaming-pc",
+    name: "🖥️ PC 游戏",
+    emoji: "🖥️",
+    category: "game",
+    description: "Epic、EA、Ubisoft、GOG",
+    groupType: "select",
+    rules: [
+      { id: "epicgames", name: "Epic Games", behavior: "domain", path: "geosite/epicgames.mrs" },
+      { id: "ea", name: "EA", behavior: "domain", path: "geosite/ea.mrs" },
+      { id: "ubisoft", name: "Ubisoft", behavior: "domain", path: "geosite/ubisoft.mrs" },
+      { id: "blizzard", name: "Blizzard", behavior: "domain", path: "geosite/blizzard.mrs" },
+      { id: "gog", name: "GOG", behavior: "domain", path: "geosite/gog.mrs" },
+      { id: "riot", name: "Riot Games", behavior: "domain", path: "geosite/riot.mrs" },
+    ],
+  },
+  {
+    id: "gaming-console",
+    name: "🎯 主机游戏",
+    emoji: "🎯",
+    category: "game",
+    description: "PlayStation、Xbox",
+    groupType: "select",
+    rules: [
+      { id: "playstation", name: "PlayStation", behavior: "domain", path: "geosite/playstation.mrs" },
+      { id: "xbox", name: "Xbox", behavior: "domain", path: "geosite/xbox.mrs" },
+      { id: "nintendo", name: "Nintendo", behavior: "domain", path: "geosite/nintendo.mrs" },
+    ],
+  },
+
+  // ==================== 技术服务 ====================
+  {
+    id: "github",
+    name: "🐱 代码托管",
+    emoji: "🐱",
+    category: "tech",
+    description: "GitHub、GitLab、Bitbucket",
+    groupType: "select",
+    rules: [
+      { id: "github", name: "GitHub", behavior: "domain", path: "geosite/github.mrs" },
+      { id: "gitlab", name: "GitLab", behavior: "domain", path: "geosite/gitlab.mrs" },
+      { id: "atlassian", name: "Atlassian / Bitbucket", behavior: "domain", path: "geosite/atlassian.mrs" },
+    ],
+  },
+  {
+    id: "cloud",
+    name: "☁️ 云服务",
+    emoji: "☁️",
+    category: "tech",
+    description: "AWS、Azure、Cloudflare 等",
+    groupType: "select",
+    rules: [
+      { id: "aws", name: "AWS", behavior: "domain", path: "geosite/aws.mrs" },
+      { id: "azure", name: "Azure", behavior: "domain", path: "geosite/azure.mrs" },
+      { id: "cloudflare", name: "Cloudflare", behavior: "domain", path: "geosite/cloudflare.mrs" },
+      { id: "digitalocean", name: "DigitalOcean", behavior: "domain", path: "geosite/digitalocean.mrs" },
+      { id: "vercel", name: "Vercel", behavior: "domain", path: "geosite/vercel.mrs" },
+      { id: "netlify", name: "Netlify", behavior: "domain", path: "geosite/netlify.mrs" },
+      { id: "cloudflare-ip", name: "Cloudflare IP", behavior: "ipcidr", path: "geoip/cloudflare.mrs", noResolve: true },
+    ],
+  },
+  {
+    id: "dev-tools",
+    name: "🛠️ 开发工具",
+    emoji: "🛠️",
+    category: "tech",
+    description: "Docker、npm、JetBrains",
+    groupType: "select",
+    rules: [
+      { id: "docker", name: "Docker", behavior: "domain", path: "geosite/docker.mrs" },
+      { id: "npmjs", name: "npmjs", behavior: "domain", path: "geosite/npmjs.mrs" },
+      { id: "jetbrains", name: "JetBrains", behavior: "domain", path: "geosite/jetbrains.mrs" },
+      { id: "stackexchange", name: "Stack Exchange", behavior: "domain", path: "geosite/stackexchange.mrs" },
+    ],
+  },
+  {
+    id: "storage",
+    name: "💾 网盘存储",
+    emoji: "💾",
+    category: "tech",
+    description: "Dropbox、Notion",
+    groupType: "select",
+    rules: [
+      { id: "dropbox", name: "Dropbox", behavior: "domain", path: "geosite/dropbox.mrs" },
+      { id: "notion", name: "Notion", behavior: "domain", path: "geosite/notion.mrs" },
+    ],
+  },
+
+  // ==================== 金融服务 ====================
+  {
+    id: "payment",
+    name: "💳 支付平台",
+    emoji: "💳",
+    category: "finance",
+    description: "PayPal、Stripe、Wise 等",
+    groupType: "select",
+    rules: [
+      { id: "paypal", name: "PayPal", behavior: "domain", path: "geosite/paypal.mrs" },
+      { id: "stripe", name: "Stripe", behavior: "domain", path: "geosite/stripe.mrs" },
+      { id: "wise", name: "Wise", behavior: "domain", path: "geosite/wise.mrs" },
+    ],
+  },
+  {
+    id: "crypto",
+    name: "₿ 加密货币",
+    emoji: "₿",
+    category: "finance",
+    description: "Binance 等",
+    groupType: "select",
+    rules: [
+      { id: "binance", name: "Binance", behavior: "domain", path: "geosite/binance.mrs" },
+    ],
+  },
+
+  // ==================== 其他服务 ====================
+  {
+    id: "google-scholar",
+    name: "🎓 谷歌学术",
+    emoji: "🎓",
+    category: "other",
+    description: "Google Scholar 学术搜索",
+    groupType: "select",
+    rules: [
+      { id: "google-scholar", name: "Google Scholar", behavior: "domain", path: "geosite/google-scholar.mrs" },
+    ],
+  },
+  {
+    id: "education",
+    name: "📚 教育学术",
+    emoji: "📚",
+    category: "other",
+    description: "Coursera、Udemy、学术资源等",
+    groupType: "select",
+    rules: [
+      { id: "category-scholar-!cn", name: "学术资源", behavior: "domain", path: "geosite/category-scholar-!cn.mrs" },
+      { id: "coursera", name: "Coursera", behavior: "domain", path: "geosite/coursera.mrs" },
+      { id: "udemy", name: "Udemy", behavior: "domain", path: "geosite/udemy.mrs" },
+      { id: "edx", name: "edX", behavior: "domain", path: "geosite/edx.mrs" },
+      { id: "khanacademy", name: "Khan Academy", behavior: "domain", path: "geosite/khanacademy.mrs" },
+      { id: "wikimedia", name: "Wikimedia / Wikipedia", behavior: "domain", path: "geosite/wikimedia.mrs" },
+    ],
+  },
+  {
+    id: "news",
+    name: "📰 新闻资讯",
+    emoji: "📰",
+    category: "other",
+    description: "BBC、CNN、NYT、Bloomberg 等",
+    groupType: "select",
+    rules: [
+      { id: "bbc", name: "BBC", behavior: "domain", path: "geosite/bbc.mrs" },
+      { id: "cnn", name: "CNN", behavior: "domain", path: "geosite/cnn.mrs" },
+      { id: "nytimes", name: "NYT", behavior: "domain", path: "geosite/nytimes.mrs" },
+      { id: "wsj", name: "WSJ", behavior: "domain", path: "geosite/wsj.mrs" },
+      { id: "bloomberg", name: "Bloomberg", behavior: "domain", path: "geosite/bloomberg.mrs" },
+    ],
+  },
+  {
+    id: "shopping",
+    name: "🛒 海淘购物",
+    emoji: "🛒",
+    category: "other",
+    description: "Amazon、eBay",
+    groupType: "select",
+    rules: [
+      { id: "amazon", name: "Amazon", behavior: "domain", path: "geosite/amazon.mrs" },
+      { id: "ebay", name: "eBay", behavior: "domain", path: "geosite/ebay.mrs" },
+    ],
+  },
+  {
+    id: "adult",
+    name: "🔞 成人内容",
+    emoji: "🔞",
+    category: "other",
+    description: "成人网站（默认关闭）",
+    groupType: "select",
+    rules: [
+      { id: "category-porn", name: "成人网站", behavior: "domain", path: "geosite/category-porn.mrs" },
     ],
   },
 ];
 
-/**
- * 内置规则的规范生成顺序（自上而下、命中即停）。
- *
- * 顺序照搬覆写脚本：本地回环 → Steam 进程 → 下载 CDN（直连）→ Steam 服务域名
- * → 进程直连 → 自定义规则插入点 → 广告规则集 → GEO 兜底。下载 CDN 必须早于
- * `GEOSITE,steam`，否则会被上游 GEOSITE 抢走而无法单独直连。
- */
-export const BUILTIN_RULE_ORDER: string[] = [
-  "cn:loopback-v4",
-  "cn:loopback-v6",
-  "steam:proc-steam",
-  "steam:proc-steam-web",
-  "steam:proc-steam-svc",
-  "steam:cdn-akamaihd",
-  "steam:cdn-steampipe",
-  "steam:cdn-steampipe-kr",
-  "steam:cdn-steampipe-partner",
-  "steam:cdn-on-net",
-  "steam:cdn-qtlglb-apac",
-  "steam:cdn-qtlglb-eca",
-  "steam:cdn-qtlglb-naeu",
-  "steam:cdn-qtlglb-ru",
-  "steam:cdn-webra",
-  "steam:cdn-orcon",
-  "steam:cdn-slingshot",
-  "steam:cdn-queniuqe",
-  "steam:cdn-clngaa",
-  "steam:cdn-bscstorage",
-  "steam:cdn-eccdnx",
-  "steam:cdn-pinyuncloud",
-  "steam:cdn-8686c-powered",
-  "steam:cdn-8686c-static",
-  "steam:cdn-queniujq",
-  "steam:cdn-pphimalayanrt",
-  "steam:domain-steam-chat",
-  "steam:domain-steamcommunity",
-  "steam:domain-steamcontent",
-  "steam:domain-steamgames",
-  "steam:domain-steampowered",
-  "steam:domain-steamserver",
-  "steam:domain-steamstatic",
-  "steam:domain-steamusercontent",
-  "steam:domain-valve-net",
-  "steam:domain-valvesoftware",
-  "steam:domain-s-team",
-  "steam:geosite-steam",
-  "cn:proc-leigod",
-  "cn:proc-apex",
-  "cn:proc-apex-eac",
-  "cn:proc-apex-eac-svc",
-  "ad:ad-set",
-  "cn:geo-private",
-  "cn:geo-onedrive",
-  "cn:geo-microsoft-cn",
-  "cn:geo-games-cn",
-  "auto:geo-non-cn",
-  "cn:geo-cn",
-  "auto:geoip-telegram",
-  "cn:geoip-private",
-  "cn:geoip-cn",
-];
-
-/**
- * GEO 兜底段的补充规则：不在分组对象里（分组只能挂自己的规则），
- * 但同样属于内置规则，键格式与 `BUILTIN_RULE_ORDER` 一致。
- */
-export const BUILTIN_EXTRA_RULES: Array<{ key: string; name: string; text: string; noResolve?: boolean; mihomoOnly?: boolean }> = [
-  { key: "auto:geo-non-cn", name: "非中国域名", text: "GEOSITE,geolocation-!cn", mihomoOnly: true },
-  { key: "auto:geoip-telegram", name: "Telegram IP", text: "GEOIP,telegram", mihomoOnly: true },
-];
-
-/** 全部内置规则键（`module:<分组id>:<规则id>`），配置校验与 UI 保留名都基于它 */
-export const BUILTIN_RULE_KEYS: string[] = BUILTIN_RULE_ORDER.map((key) => `module:${key}`);
-
-/** 自定义规则/规则集插入位置：紧跟在它之前，对应脚本里的「手动域名规则」段 */
-export const BUILTIN_CUSTOM_RULE_ANCHOR = "ad:ad-set";
+/** 全部内置规则键（`module:<分组id>:<规则id>`），供配置校验与保留名检查使用 */
+export const BUILTIN_RULE_KEYS: string[] = PROXY_GROUP_MODULES.flatMap((module) =>
+  module.rules.map((rule) => `module:${module.id}:${rule.id}`)
+);

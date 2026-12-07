@@ -19,7 +19,7 @@ describe("default config builders", () => {
       ruleProviderBaseUrl: DEFAULT_SUBBOOST_CONFIG.ruleProviderBaseUrl,
       cnIpNoResolve: true,
       experimentalCnUseCnRuleSet: true,
-      dnsMode: "generic",
+      dnsMode: "clash-meta",
       dnsYaml: "",
       mixedPort: 7897,
       allowLan: true,
@@ -34,6 +34,7 @@ describe("default config builders", () => {
     const patch = buildDefaultBaseConfigPatch({
       mixedPort: 12345,
       allowLan: false,
+      dnsMode: "generic",
     });
 
     expect(patch).toMatchObject({

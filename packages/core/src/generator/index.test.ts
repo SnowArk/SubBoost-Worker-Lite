@@ -396,8 +396,8 @@ describe("generateClashConfig", () => {
     expect(config["proxy-groups"]?.slice(0, 4).map((group) => group.name)).toEqual([
       "Custom",
       "Chain",
-      "节点选择",
-      "默认分流",
+      "⚡ 自动选择",
+      "🚀 节点选择",
     ]);
   });
 
@@ -489,7 +489,7 @@ describe("generateClashConfig", () => {
     });
 
     expect(config).toHaveProperty("mixed-port");
-    expect(config["proxy-groups"]?.[0]).toMatchObject({ name: "节点选择" });
+    expect(config["proxy-groups"]?.[0]).toMatchObject({ name: "⚡ 自动选择" });
     expect(config["proxy-groups"]?.some((group) => Object.is((group as { name: unknown }).name, 123))).toBe(false);
   });
 
@@ -639,7 +639,7 @@ describe("generateClashConfig", () => {
     });
     expect(config["proxy-groups"]?.slice(0, 2).map((group) => group.name)).toEqual([
       "Messy Chain",
-      "节点选择",
+      "⚡ 自动选择",
     ]);
   });
 

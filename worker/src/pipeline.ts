@@ -69,8 +69,9 @@ export type GetOrGenerateResult =
  * 输出的配置没变」。生成结果有任何可见变化都把这个版本 +1。
  * 4：缓存记录里多了 `shareLinks`（`?format=b64` 的正文），旧记录缺这个字段必须重算。
  * 5：多了 `v2raynLinks`（`?format=v2rayn` 的正文），同样必须重算。
+ * 6：恢复原版 subboost 多分流代理组与 .mrs 规则集，默认开启 Clash 专用模式，必须重算。
  */
-export const GENERATOR_CACHE_VERSION = 5;
+export const GENERATOR_CACHE_VERSION = 6;
 
 export async function computeConfigHash(config: Record<string, unknown>): Promise<string> {
   return sha256Hex(stableJsonStringify({ generator: GENERATOR_CACHE_VERSION, config }));

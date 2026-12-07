@@ -29,7 +29,7 @@ const PREVIEW: ConfigPreview = {
   proxyGroupCount: 5,
   ruleProviderCount: 1,
   chains: [],
-  rules: ["MATCH,默认分流"],
+  rules: ["MATCH,🐟 漏网之鱼"],
 };
 
 /** 与吸顶工具条同一套约束：常驻覆盖层不许位移、缩放与过渡 */
@@ -58,13 +58,13 @@ function saveBar(container: HTMLElement): HTMLElement | null {
   return container.querySelector("[data-config-save-bar]");
 }
 
-/** 让草稿变脏的开关：Steam 路由的第一个开关（默认开启） */
-function steamSwitch(): HTMLElement {
-  return screen.getByRole("switch", { name: "Steam 流量走 Steam 代理" });
+/** 让草稿变脏的开关：国内 IP 跳过 DNS 解析（默认开启） */
+function cnIpSwitch(): HTMLElement {
+  return screen.getByRole("switch", { name: "国内 IP 规则跳过 DNS 解析（no-resolve）" });
 }
 
-function toggleSteam() {
-  fireEvent.click(steamSwitch());
+function toggleCnIp() {
+  fireEvent.click(cnIpSwitch());
 }
 
 async function confirmInDialog(name: string) {
@@ -91,7 +91,7 @@ describe("生成配置草稿", () => {
     expect(saveBar(container)).toBeNull();
     expect(onDirtyChange).toHaveBeenLastCalledWith(false);
 
-    toggleSteam();
+    toggleCnIp();
     const bar = saveBar(container);
     expect(bar).not.toBeNull();
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
@@ -112,14 +112,14 @@ describe("生成配置草稿", () => {
     await waitFor(() => expect(saveBar(container)).toBeNull());
     // 放弃后 draft 回到基线、saveBar 先消失，脏标记回调是副产物，慢机（CI）上可能晚一拍
     await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false));
-    expect(steamSwitch().getAttribute("aria-checked")).toBe("true");
+    expect(cnIpSwitch().getAttribute("aria-checked")).toBe("true");
   });
 
   it("开关改回原样就不算未保存", () => {
     const { container } = renderPanel();
-    toggleSteam();
+    toggleCnIp();
     expect(saveBar(container)).not.toBeNull();
-    toggleSteam();
+    toggleCnIp();
     expect(saveBar(container)).toBeNull();
   });
 
@@ -129,11 +129,11 @@ describe("生成配置草稿", () => {
     const [headerSave] = screen.getAllByRole("button", { name: "保存" });
     expect((headerSave as HTMLButtonElement).disabled).toBe(true);
 
-    toggleSteam();
+    toggleCnIp();
     fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     const saved = onSave.mock.calls[0][0] as Record<string, unknown>;
-    expect(saved.steamViaProxy).toBe(false);
+    expect(saved.cnIpNoResolve).toBe(false);
     expect(saved.futureField).toEqual({ keep: true });
     // 只开关、没动顺序：ruleOrder 保持原来的写法，不制造等价的大段 diff
     expect(saved.ruleOrder).toEqual([]);
@@ -152,8 +152,8 @@ describe("生成配置草稿", () => {
     const saved = onSave.mock.calls[0][0] as Record<string, unknown>;
     const order = saved.ruleOrder as string[];
     // 完整顺序覆盖全部内置规则，自定义条目排在 MATCH 之前
-    expect(order.filter((key) => key.startsWith("module:"))).toHaveLength(52);
-    expect(order).toContain("module:ad:ad-set");
+    expect(order.filter((key) => key.startsWith("module:"))).toHaveLength(94);
+    expect(order).toContain("module:ad:category-ads-all");
     expect(order.filter((key) => key.startsWith("custom-rule:"))).toHaveLength(1);
     expect(saved.customRules).toEqual([
       { id: expect.any(String), type: "DOMAIN-SUFFIX", value: "example.com", target: "DIRECT" },
@@ -163,7 +163,7 @@ describe("生成配置草稿", () => {
   it("恢复默认前要确认", async () => {
     const onReset = vi.fn(async () => {});
     renderPanel({ onReset, state: { ...STATE, configIsDefault: false } });
-    fireEvent.click(screen.getByRole("button", { name: "恢复默认" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "恢复默认" })[0]);
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("恢复默认配置？")).toBeTruthy();
     expect(onReset).not.toHaveBeenCalled();
@@ -173,29 +173,23 @@ describe("生成配置草稿", () => {
 });
 
 describe("规则子页的草稿", () => {
-  it("添加直连域名后出现保存条，保存时带上 manualDomains", async () => {
+  it("开关内置分流组后出现保存条，改回后消失，保存时写回 enabledGroups", async () => {
     const onSave = vi.fn(async (_config: Record<string, unknown>) => {});
     const { container } = renderPanel({ onSave });
     expect(saveBar(container)).toBeNull();
 
-    const input = screen.getByLabelText("输入直连域名");
-    fireEvent.change(input, { target: { value: "example.com" } });
-    fireEvent.submit(input.closest("form")!);
+    const youtubeSwitch = screen.getByRole("switch", { name: "启用 📹 油管视频" });
+    fireEvent.click(youtubeSwitch);
     expect(saveBar(container)).not.toBeNull();
 
-    // 加完又删掉：草稿回到与已保存配置等价的状态，保存条随之消失
-    fireEvent.click(screen.getByRole("button", { name: "删除 直连域名 example.com" }));
+    // 再点一次回到原状态，保存条随之消失
+    fireEvent.click(youtubeSwitch);
     expect(saveBar(container)).toBeNull();
 
-    fireEvent.change(input, { target: { value: "example.org" } });
-    fireEvent.submit(input.closest("form")!);
+    fireEvent.click(youtubeSwitch);
     fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-    expect((onSave.mock.calls[0][0] as Record<string, unknown>).manualDomains).toEqual({
-      direct: ["example.org"],
-      proxy: [],
-      reject: [],
-    });
+    expect((onSave.mock.calls[0][0] as Record<string, unknown>).enabledGroups).not.toContain("youtube");
   });
 });
 
@@ -237,11 +231,11 @@ describe("服务端试生成", () => {
     expect(screen.getByRole("status").textContent).toContain("1/2 个源");
 
     // 连续修改只在停下来之后发一次
-    toggleSteam();
+    toggleCnIp();
     await act(async () => {
       vi.advanceTimersByTime(300);
     });
-    toggleSteam();
+    toggleCnIp();
     await act(async () => {
       vi.advanceTimersByTime(600);
     });
@@ -255,7 +249,7 @@ describe("服务端试生成", () => {
       throw new Error("基础和 DNS 配置 YAML 解析失败：示例");
     });
     renderPanel({ onPreview, onSave });
-    toggleSteam();
+    toggleCnIp();
     await act(async () => {
       vi.advanceTimersByTime(600);
     });
@@ -303,7 +297,7 @@ describe("页面布局与折叠", () => {
     const rows = within(body as HTMLElement).getAllByRole("listitem");
     expect(rows.length).toBeGreaterThan(10);
     expect(rows[0]!.textContent).toMatch(/^1/u);
-    expect(rows[rows.length - 1]!.textContent).toContain("MATCH,默认分流");
+    expect(rows[rows.length - 1]!.textContent).toContain("MATCH,🐟 漏网之鱼");
 
     fireEvent.click(screen.getByRole("button", { name: "收起预览" }));
     await waitFor(() => expect(document.getElementById("config-rule-preview")).toBeNull());

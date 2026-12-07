@@ -87,7 +87,7 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.11.3" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.12.0" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(body.statusStaleAfterMs).toBe(24 * 60 * 60 * 1000);
@@ -380,16 +380,8 @@ describe("router config", () => {
     expect(await response.json()).toMatchObject({
       nodeCount: 0,
       rules: [
-        "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
-        "IP-CIDR,::1/128,DIRECT,no-resolve",
-        "PROCESS-PATH-REGEX,(?i)leigod,DIRECT",
-        "PROCESS-NAME,r5apex_dx12.exe,DIRECT",
-        "PROCESS-NAME,start_protected_game.exe,DIRECT",
-        "PROCESS-NAME,EasyAntiCheat_EOS.exe,DIRECT",
         "DOMAIN-SUFFIX,example.org,DIRECT",
-        "GEOSITE,geolocation-!cn,节点选择",
-        "GEOIP,telegram,节点选择",
-        "MATCH,默认分流",
+        "MATCH,🚀 节点选择",
       ],
     });
 

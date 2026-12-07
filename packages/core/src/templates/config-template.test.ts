@@ -118,7 +118,7 @@ describe("validateSubBoostTemplateConfig", () => {
           },
         ],
         builtinRuleEdits: {
-          [`module:${moduleId}:geosite-steam`]: { enabled: false, target: { kind: "custom", id: "custom" } },
+          "module:steam:steam": { enabled: false, target: { kind: "custom", id: "custom" } },
         },
         proxyGroupNameOverrides: {
           [moduleId]: " Renamed ",
@@ -171,7 +171,7 @@ describe("validateSubBoostTemplateConfig", () => {
       targetNodes: ["Target A"],
       enabled: false,
     });
-    expect(result.config.builtinRuleEdits?.[`module:${moduleId}:geosite-steam`]).toEqual({
+    expect(result.config.builtinRuleEdits?.["module:steam:steam"]).toEqual({
       enabled: false,
       target: { kind: "custom", id: "custom" },
     });

@@ -19,6 +19,8 @@ import {
   type RulesGenerateOptions,
 } from "@subboost/core/generator/rules";
 import { stableJsonStringify } from "@subboost/core/node-identity";
+import { normalizeProxyGroupAdvancedConfig } from "@subboost/core/proxy-group-advanced";
+import { normalizeGroupNameWithDefaultEmoji } from "@subboost/core/proxy-group-name";
 import { normalizeProxyGroupTargetRef } from "@subboost/core/proxy-group-targets";
 import { resolveRuleMode } from "@subboost/core/generator/dns";
 import { chainRelayGroupName } from "@subboost/core/subscription/chain-nodes";
@@ -42,8 +44,8 @@ import type {
 
 export type ConfigRecord = Record<string, unknown>;
 
-/** 默认分流承载 MATCH 兜底，关掉会让整份配置失去兜底出口 */
-export const LOCKED_MODULE_IDS: ReadonlySet<string> = new Set(["select"]);
+/** 节点选择与漏网之鱼为必需策略组，关闭会让订阅缺少默认出口 */
+export const LOCKED_MODULE_IDS: ReadonlySet<string> = new Set(["select", "final"]);
 
 const MODULE_BY_ID = new Map(PROXY_GROUP_MODULES.map((module) => [module.id, module]));
 const BUILTIN_POLICIES = ["DIRECT", "REJECT"] as const;
@@ -231,8 +233,8 @@ function buildTargetContext(config: ConfigRecord, enabledModules: string[]): Tar
   const leading = customGroups
     .find((group) => group.enabled !== false && group.memberSource === "filtered-nodes")
     ?.name.trim();
-  // 生成器回退到第一个代理组：先是按节点筛选的自定义分组，其次是 🚀 节点选择
-  const firstModule = ["select", "auto", ...PROXY_GROUP_MODULES.map((module) => module.id)].find((id) =>
+  // 生成器回退目标优先是「漏网之鱼」，其次是「节点选择」等已启用分组
+  const firstModule = ["final", "select", "auto", ...PROXY_GROUP_MODULES.map((module) => module.id)].find((id) =>
     enabledSet.has(id)
   );
   return {
@@ -250,7 +252,7 @@ function buildTargetContext(config: ConfigRecord, enabledModules: string[]): Tar
  *
  * 可用策略目标里放的是「生成后一定存在的组名」+ DIRECT/REJECT，让指向未开启分组的目标
  * 在预览里也显示回退结果；写成字符串、又认不出来的目标可能是节点名，界面拿不到节点，
- * 只能原样保留，由行内提示与服务端预览兜底。
+ * 只能原样保留，由行内提示与服务端预览补充说明。
  */
 export function buildRuleOptions(config: ConfigRecord): RulesGenerateOptions {
   const model = normalizeRuleModelFromConfig(config);
@@ -278,21 +280,37 @@ export function buildRuleOptions(config: ConfigRecord): RulesGenerateOptions {
     ...Object.values(model.builtinRuleEdits).map((edit) => edit.target),
   ].filter((target): target is string => typeof target === "string" && !known.has(target.trim()));
 
+  const enabledGroups = getEnabledModuleIds(config);
+  const overrides = readNameOverrides(config);
+  const ruleModel = normalizeRuleModelFromConfig(config);
+  const chains = readChainGroupRefs(config).map((chain) => ({ ...chain, enabled: true }));
+  const disabledCustomIds = new Set(
+    ruleModel.customProxyGroups.filter((group) => group.enabled === false).map((group) => group.id)
+  );
+  const rawRuleSets = readRawList(config, "customRuleSets");
+  const validRuleSets = ruleModel.customRuleSets.filter((ruleSet) => {
+    const ref = normalizeProxyGroupTargetRef(ruleSet.target);
+    return !(ref?.kind === "custom" && disabledCustomIds.has(ref.id));
+  });
   return {
-    enabledModules,
+    enabledModules: enabledGroups,
     customRules,
-    customRuleSets: model.customRuleSets,
-    customProxyGroups: model.customProxyGroups,
-    // 链目标只在启用时才有出口组；停用的链由 resolveProxyGroupTargetName 回退到兜底组
-    chainGroups: ctx.chains.filter((chain) => chain.enabled).map(({ id, name }) => ({ id, name })),
-    builtinRuleEdits: model.builtinRuleEdits,
-    proxyGroupNameOverrides: ctx.overrides,
+    customRuleSets: validRuleSets,
+    customProxyGroups: ruleModel.customProxyGroups,
+    // 链目标只在启用时才有出口组；停用的链由 resolveProxyGroupTargetName 回退到默认出口组
+    chainGroups: chains,
+    builtinRuleEdits: ruleModel.builtinRuleEdits,
+    proxyGroupNameOverrides: overrides,
+    experimentalCnUseCnRuleSet: readBoolean(config.experimentalCnUseCnRuleSet, DEFAULT_SUBBOOST_CONFIG.experimentalCnUseCnRuleSet),
+    cnIpNoResolve: readBoolean(config.cnIpNoResolve, DEFAULT_SUBBOOST_CONFIG.cnIpNoResolve),
     manualDomains: readManualDomains(config),
     manualProcessRules: readStringList(config.manualProcessRules),
-    steamViaProxy: readBoolean(config.steamViaProxy, true),
-    steamDownloadViaProxy: readBoolean(config.steamDownloadViaProxy, false),
     ruleOrder: readStringList(config.ruleOrder),
     ruleMode: resolveRuleMode(config),
+    ruleProviderBaseUrl:
+      typeof config.ruleProviderBaseUrl === "string" && config.ruleProviderBaseUrl.trim().startsWith("http")
+        ? config.ruleProviderBaseUrl.trim()
+        : DEFAULT_RULE_PROVIDER_BASE_URL,
     availablePolicyTargets: [...new Set([...groupNames, ...BUILTIN_POLICIES, ...passthrough])],
     fallbackPolicyTarget: ctx.fallback,
   };
@@ -374,12 +392,14 @@ function describeTarget(value: RuleTargetValue, ctx: TargetContext): { label: st
 export function listRuleTargetOptions(config: ConfigRecord): RuleTargetOption[] {
   const enabled = new Set(getEnabledModuleIds(config));
   const overrides = readNameOverrides(config);
+  const customGroups = normalizeRuleModelFromConfig(config).customProxyGroups.filter((group) => group.enabled !== false);
   const chains = readChainGroupRefs(config);
   return [
     ...PROXY_GROUP_MODULES.filter((module) => enabled.has(module.id)).map((module) => ({
       value: `module:${module.id}`,
       label: resolveModuleName(module.id, overrides),
     })),
+    ...customGroups.map((group) => ({ value: `custom:${group.id}`, label: group.name })),
     ...readDialerGroupNames(config).map((name) => ({ value: `raw:${name}`, label: name })),
     ...chains.map((chain) => ({ value: `chain:${chain.id}`, label: chain.name })),
     { value: "policy:DIRECT", label: "DIRECT（直连）" },
@@ -472,13 +492,13 @@ export function buildRuleEditorView(config: ConfigRecord): RuleEditorView {
       const target = describeTarget(targetValue, ctx);
       return {
         ...base,
-        detail: rule?.path ?? rule?.text ?? "",
+        detail: rule?.path ?? "",
         moduleId,
         targetValue,
         targetLabel: target.label,
         targetWarning: target.warning,
         defaultTarget: targetValue === `module:${moduleId}`,
-        mihomoOnly: rule?.mihomoOnly === true,
+        mihomoOnly: true,
       };
     }
 
@@ -895,6 +915,7 @@ export function setBuiltinRuleTarget(config: ConfigRecord, key: string, value: R
 // ---------------------------------------------------------------------------
 
 const VISUAL_FIELDS = [
+  "template",
   "enabledGroups",
   "enabledRules",
   "customRules",
@@ -902,11 +923,20 @@ const VISUAL_FIELDS = [
   "builtinRuleEdits",
   "ruleOrder",
   "proxyChains",
+  "customProxyGroups",
+  "proxyGroupNameOverrides",
+  "proxyGroupAdvanced",
+  "ruleProviderBaseUrl",
+  "ruleMode",
+  "cnIpNoResolve",
+  "experimentalCnUseCnRuleSet",
 ] as const;
 type VisualField = (typeof VISUAL_FIELDS)[number];
 
 function semanticValue(config: ConfigRecord, field: VisualField): string {
   switch (field) {
+    case "template":
+      return readTemplate(config);
     case "enabledGroups":
       return stableJsonStringify([...getEnabledModuleIds(config)].sort());
     case "enabledRules":
@@ -920,8 +950,30 @@ function semanticValue(config: ConfigRecord, field: VisualField): string {
     case "ruleOrder":
       return stableJsonStringify(fullOrderOf(config));
     case "proxyChains":
-      // 链页写回时总会补 sourceIds: [] 等默认值，按规范化后的语义比较
       return stableJsonStringify(normalizeProxyChains(config.proxyChains));
+    case "customProxyGroups":
+      return stableJsonStringify(normalizeRuleModelFromConfig(config).customProxyGroups);
+    case "proxyGroupNameOverrides":
+      return stableJsonStringify(readNameOverrides(config));
+    case "proxyGroupAdvanced": {
+      const raw = isRecord(config.proxyGroupAdvanced) ? config.proxyGroupAdvanced : {};
+      const normalized = Object.fromEntries(
+        Object.entries(raw)
+          .map(([id, value]) => [id.trim(), normalizeProxyGroupAdvancedConfig(value)] as const)
+          .filter(([id, value]) => id && Object.keys(value).length > 0)
+      );
+      return stableJsonStringify(normalized);
+    }
+    case "ruleProviderBaseUrl":
+      return typeof config.ruleProviderBaseUrl === "string" && config.ruleProviderBaseUrl.trim()
+        ? config.ruleProviderBaseUrl.trim()
+        : DEFAULT_RULE_PROVIDER_BASE_URL;
+    case "ruleMode":
+      return resolveRuleMode(config);
+    case "cnIpNoResolve":
+      return String(readBoolean(config.cnIpNoResolve, DEFAULT_SUBBOOST_CONFIG.cnIpNoResolve));
+    case "experimentalCnUseCnRuleSet":
+      return String(readBoolean(config.experimentalCnUseCnRuleSet, DEFAULT_SUBBOOST_CONFIG.experimentalCnUseCnRuleSet));
   }
 }
 

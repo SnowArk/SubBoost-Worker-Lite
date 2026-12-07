@@ -334,7 +334,14 @@ export function ConfigPanel({
         aria-label={SECTION_LABELS[activeSection]}
         className="animate-page-in space-y-4 sm:space-y-6"
       >
-        {activeSection === "rules" ? <ConfigRulesSection config={draft} onChange={applyVisual} /> : null}
+        {activeSection === "rules" ? (
+          <ConfigRulesSection
+            config={draft}
+            sources={state.sources}
+            onLoadNodes={onLoadNodes}
+            onChange={applyVisual}
+          />
+        ) : null}
         {activeSection === "nodes" ? (
           <ConfigNodesSection
             config={draft}

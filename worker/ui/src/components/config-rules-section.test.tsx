@@ -1,25 +1,33 @@
 // @vitest-environment jsdom
 import * as React from "react";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildDefaultUserConfig } from "@subboost/core/config/defaults";
 import { ConfigRulesSection } from "./config-rules-section";
-
-/**
- * 「规则」子页的覆写脚本分区：域名/进程 chips、Steam 开关、整段自定义规则、
- * 规则集删除与只读预览都活在事件里，静态渲染跑不到，这里用 jsdom 真跑一遍。
- */
+import type { SourceDto, SourceNodesResponse } from "../lib/types";
 
 const BASE = buildDefaultUserConfig("standard") as unknown as Record<string, unknown>;
 
 type Config = Record<string, unknown>;
 
-/** 受控包装：把 onChange 的结果写回 props，才能连点两次「添加」 */
-function Harness({ initial, onChange }: { initial: Config; onChange: (next: Config) => void }) {
+/** 受控包装：把 onChange 的结果写回 props，支持连续交互 */
+function Harness({
+  initial,
+  sources,
+  onLoadNodes,
+  onChange,
+}: {
+  initial: Config;
+  sources?: SourceDto[];
+  onLoadNodes?: (sourceId: string) => Promise<SourceNodesResponse>;
+  onChange: (next: Config) => void;
+}) {
   const [config, setConfig] = React.useState(initial);
   return (
     <ConfigRulesSection
       config={config}
+      sources={sources}
+      onLoadNodes={onLoadNodes}
       onChange={(next) => {
         setConfig(next);
         onChange(next);
@@ -28,200 +36,263 @@ function Harness({ initial, onChange }: { initial: Config; onChange: (next: Conf
   );
 }
 
-function renderSection(overrides: Config = {}) {
+function renderSection(
+  overrides: Config = {},
+  extras: {
+    sources?: SourceDto[];
+    onLoadNodes?: (sourceId: string) => Promise<SourceNodesResponse>;
+  } = {}
+) {
   const onChange = vi.fn<(next: Config) => void>();
-  const view = render(<Harness initial={{ ...BASE, ...overrides }} onChange={onChange} />);
+  const view = render(
+    <Harness
+      initial={{ ...BASE, ...overrides }}
+      sources={extras.sources}
+      onLoadNodes={extras.onLoadNodes}
+      onChange={onChange}
+    />
+  );
   return { ...view, onChange };
 }
 
-/** 最近一次写回的配置 */
 function lastConfig(onChange: ReturnType<typeof vi.fn>): Config {
   const calls = onChange.mock.calls as Array<[Config]>;
   expect(calls.length).toBeGreaterThan(0);
   return calls[calls.length - 1]![0];
 }
 
-function manualDomains(config: Config): { direct: string[]; proxy: string[]; reject: string[] } {
-  return config.manualDomains as { direct: string[]; proxy: string[]; reject: string[] };
-}
-
-/** jsdom 的 input 会把 value 里的换行吃掉，多行粘贴走真的 paste 事件 + 剪贴板原文 */
-function paste(input: HTMLElement, text: string) {
-  const event = new Event("paste", { bubbles: true, cancelable: true });
-  Object.defineProperty(event, "clipboardData", { value: { getData: () => text } });
-  fireEvent(input, event);
-}
+beforeEach(() => {
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+});
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
 });
 
-describe("手动域名规则", () => {
-  it("添加直连域名写入 manualDomains.direct，其余字段原样保留", () => {
+describe("规则模式与规则集基础设置", () => {
+  it("默认开启 Clash 专用模式，切换到通用规则会更新 ruleMode 并禁用专属开关，同时兼容旧 dnsMode", () => {
     const { onChange } = renderSection();
-    const input = screen.getByLabelText("输入直连域名");
-
-    fireEvent.change(input, { target: { value: "*.Example.com" } });
-    // 即时回显：core 的归一化结果直接写在输入框下面
-    expect(screen.getByText("将生成 DOMAIN-SUFFIX,example.com")).toBeTruthy();
-    fireEvent.submit(input.closest("form")!);
-
-    const saved = lastConfig(onChange);
-    expect(manualDomains(saved).direct).toEqual(["*.Example.com"]);
-    expect(manualDomains(saved).proxy).toEqual([]);
-    expect(saved.mixedPort).toBe(BASE.mixedPort);
-    expect(onChange).toHaveBeenCalledTimes(1);
-  });
-
-  it("删除 chip 后写回剩余条目，并把焦点还给输入框", () => {
-    const { onChange } = renderSection({
-      manualDomains: { direct: ["example.com", "example.org"], proxy: [], reject: [] },
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "删除 直连域名 example.com" }));
-
-    expect(manualDomains(lastConfig(onChange)).direct).toEqual(["example.org"]);
-    expect(document.activeElement).toBe(screen.getByLabelText("输入直连域名"));
-  });
-
-  it("单行输入按空格/逗号拆开，粘贴多行直接落成多条", () => {
-    const { onChange } = renderSection();
-    const input = screen.getByLabelText("输入直连域名");
-
-    fireEvent.change(input, { target: { value: "a.example.com, b.example.com" } });
-    fireEvent.click(screen.getByRole("button", { name: "添加直连域名" }));
-    expect(manualDomains(lastConfig(onChange)).direct).toEqual(["a.example.com", "b.example.com"]);
-
-    // 单行 input 会吞掉换行，所以多行粘贴走剪贴板原文
-    paste(input, "c.example.com\n192.0.2.7");
-    expect(manualDomains(lastConfig(onChange)).direct).toEqual([
-      "a.example.com",
-      "b.example.com",
-      "c.example.com",
-      "192.0.2.7",
-    ]);
-
-    // IP 的即时回显带上 no-resolve
-    fireEvent.change(input, { target: { value: "198.51.100.9" } });
-    expect(screen.getByText("将生成 IP-CIDR,198.51.100.9/32,no-resolve")).toBeTruthy();
-  });
-
-  it("归一化失败的条目不写入，并说明被忽略的值", () => {
-    const { onChange } = renderSection();
-    const input = screen.getByLabelText("输入拦截域名");
-
-    fireEvent.change(input, { target: { value: "a.*.com" } });
-    expect(screen.getByText("无法归一化，添加时会被忽略")).toBeTruthy();
-    fireEvent.submit(input.closest("form")!);
-
-    expect(onChange).not.toHaveBeenCalled();
-    expect(screen.getByText("无法归一化，已忽略：a.*.com")).toBeTruthy();
-  });
-
-  it("三列各自绑定一个分流组，重复条目会提示已在列表中", () => {
-    renderSection({ manualDomains: { direct: ["example.com"], proxy: [], reject: [] } });
-    expect(screen.getByText("→ 国内直连")).toBeTruthy();
-    expect(screen.getByText("→ 节点选择")).toBeTruthy();
-    expect(screen.getByText("→ 广告拦截")).toBeTruthy();
-
-    const input = screen.getByLabelText("输入直连域名");
-    fireEvent.change(input, { target: { value: "*.example.com" } });
-    fireEvent.submit(input.closest("form")!);
-    expect(screen.getByText("已在列表中：*.example.com")).toBeTruthy();
-  });
-});
-
-describe("手动进程规则", () => {
-  it("添加进程名写入 manualProcessRules，含逗号的规则原样透传", () => {
-    const { onChange } = renderSection();
-    const input = screen.getByLabelText("输入进程名");
-
-    fireEvent.change(input, { target: { value: "steam.exe" } });
-    expect(screen.getByText("将生成 PROCESS-NAME,steam.exe,DIRECT")).toBeTruthy();
-    fireEvent.submit(input.closest("form")!);
-    expect(lastConfig(onChange).manualProcessRules).toEqual(["steam.exe"]);
-
-    // 一行一个：多行粘贴走剪贴板原文，含逗号的完整规则原样透传
-    paste(input, "foo.exe\nPROCESS-NAME,bar.exe,节点选择");
-    expect(lastConfig(onChange).manualProcessRules).toEqual(["steam.exe", "foo.exe", "PROCESS-NAME,bar.exe,节点选择"]);
-  });
-
-  it("删除进程规则后写回剩余条目", () => {
-    const { onChange } = renderSection({ manualProcessRules: ["steam.exe", "foo.exe"] });
-    fireEvent.click(screen.getByRole("button", { name: "删除进程规则 steam.exe" }));
-    expect(lastConfig(onChange).manualProcessRules).toEqual(["foo.exe"]);
-  });
-});
-
-describe("Steam 路由", () => {
-  it("两个开关各写各的布尔字段，关掉总开关后下载开关禁用", () => {
-    const { onChange } = renderSection();
-
-    fireEvent.click(screen.getByRole("switch", { name: "下载 CDN 也走代理（默认直连）" }));
-    expect(lastConfig(onChange).steamDownloadViaProxy).toBe(true);
-    expect(lastConfig(onChange).steamViaProxy).toBe(true);
-
-    fireEvent.click(screen.getByRole("switch", { name: "Steam 流量走 Steam 代理" }));
-    expect(lastConfig(onChange).steamViaProxy).toBe(false);
-    expect(screen.getByRole("switch", { name: "下载 CDN 也走代理（默认直连）" })).toHaveProperty("disabled", true);
-  });
-
-  it("说明写明内置清单的规模", () => {
-    renderSection();
-    expect(
-      screen.getByText(/通用模式下生效 11 个 Steam\/Valve 域名与 21 个下载 CDN；另有 3 条进程规则只在 Clash 专用模式生成/u)
-    ).toBeTruthy();
-  });
-});
-
-describe("规则模式", () => {
-  it("默认是通用规则，切换到 Clash 专用写入 ruleMode 并清掉旧 dnsMode", () => {
-    // 只有旧字段时按旧字段回显：先去掉默认值里的 ruleMode
-    const { onChange } = renderSection({ ruleMode: undefined, dnsMode: "clash-meta" });
     const tabs = screen.getByRole("tablist", { name: "规则模式" });
-    const [generic, clash] = within(tabs).getAllByRole("tab");
-    // 旧字段被读取：dnsMode: "clash-meta" 回显成 Clash 专用
+    const [clash, generic] = within(tabs).getAllByRole("tab");
     expect(clash!.getAttribute("aria-selected")).toBe("true");
     expect(screen.getByText(/当前是 Clash 专用/u)).toBeTruthy();
 
     fireEvent.click(generic!);
     expect(lastConfig(onChange).ruleMode).toBe("generic");
-    expect(lastConfig(onChange)).not.toHaveProperty("dnsMode");
     expect(screen.getByText(/当前是通用规则/u)).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "国内 IP 规则跳过 DNS 解析（no-resolve）" })).toHaveProperty(
+      "disabled",
+      true
+    );
+
+    cleanup();
+    const legacy = renderSection({ ruleMode: undefined, dnsMode: "generic" });
+    const legacyTabs = within(screen.getByRole("tablist", { name: "规则模式" })).getAllByRole("tab");
+    expect(legacyTabs[1]!.getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(legacyTabs[0]!);
+    expect(lastConfig(legacy.onChange).ruleMode).toBe("clash-meta");
+    expect(lastConfig(legacy.onChange)).not.toHaveProperty("dnsMode");
   });
 
-  it("已保存为 generic 时默认停在通用规则", () => {
-    const { onChange } = renderSection({ ruleMode: "generic" });
-    const tabs = screen.getByRole("tablist", { name: "规则模式" });
-    const [generic, clash] = within(tabs).getAllByRole("tab");
-    expect(generic!.getAttribute("aria-selected")).toBe("true");
+  it("支持修改并恢复 ruleProviderBaseUrl", () => {
+    const { onChange } = renderSection();
+    const input = screen.getByLabelText("规则集 URL") as HTMLInputElement;
+    const resetBtn = screen.getByRole("button", { name: "恢复默认" }) as HTMLButtonElement;
+    expect(resetBtn.disabled).toBe(true);
 
-    fireEvent.click(clash!);
-    expect(lastConfig(onChange).ruleMode).toBe("clash-meta");
-    expect(lastConfig(onChange)).not.toHaveProperty("dnsMode");
+    fireEvent.change(input, { target: { value: "https://mirror.example.com/rules" } });
+    expect(lastConfig(onChange).ruleProviderBaseUrl).toBe("https://mirror.example.com/rules");
+    expect(resetBtn.disabled).toBe(false);
+
+    fireEvent.click(resetBtn);
+    expect(lastConfig(onChange)).not.toHaveProperty("ruleProviderBaseUrl");
   });
 
-  it("无法识别的历史值按通用规则回显，不误报成 Clash 专用", () => {
-    renderSection({ dnsMode: "legacy-mode" });
-    const tabs = screen.getByRole("tablist", { name: "规则模式" });
-    const [generic] = within(tabs).getAllByRole("tab");
-    expect(generic!.getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByText(/当前是通用规则/u)).toBeTruthy();
+  it("国内规则增强开关可直接写回布尔配置", () => {
+    const { onChange } = renderSection();
+    fireEvent.click(screen.getByRole("switch", { name: "国内 IP 规则跳过 DNS 解析（no-resolve）" }));
+    expect(lastConfig(onChange).cnIpNoResolve).toBe(false);
+
+    fireEvent.click(screen.getByRole("switch", { name: "国内服务追加完整 cn 规则集" }));
+    expect(lastConfig(onChange).experimentalCnUseCnRuleSet).toBe(false);
+  });
+});
+
+describe("36 个分流代理组与模板预设", () => {
+  it("支持套用精简/标准/完整模板、启停分组及查看并修改内置规则", () => {
+    const { onChange } = renderSection();
+    expect(screen.getByText("14/36")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "精简版 (7 组)" }));
+    expect((lastConfig(onChange).enabledGroups as string[])).toHaveLength(7);
+    expect(screen.getByText("7/36")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "完整版 (33 组)" }));
+    expect((lastConfig(onChange).enabledGroups as string[])).toHaveLength(33);
+    expect(screen.getByText("33/36")).toBeTruthy();
+
+    // 锁定节点选择与漏网之鱼
+    expect(screen.getByRole("switch", { name: "启用 🚀 节点选择" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("switch", { name: "启用 🐟 漏网之鱼" })).toHaveProperty("disabled", true);
+
+    // 开关单个业务组
+    fireEvent.click(screen.getByRole("switch", { name: "启用 📹 油管视频" }));
+    expect(lastConfig(onChange).enabledGroups).not.toContain("youtube");
+
+    // 类型徽标使用中文（如「拦截优先」）
+    expect(screen.getByText("拦截优先")).toBeTruthy();
+
+    // 展开 🛑 广告拦截 的规则管理并停用其中一条，确认展示中文类型、完整 RULE-SET 语句，且不提供改派下拉框
+    fireEvent.click(screen.getAllByRole("button", { name: "管理规则" })[0]!);
+    expect(screen.getByText("域名规则")).toBeTruthy();
+    expect(screen.getByText(/RULE-SET,category-ads-all,🛑 广告拦截/u)).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "广告域名 目标分组" })).toBeNull();
+    fireEvent.click(screen.getByRole("switch", { name: "启用规则 广告域名" }));
+    expect(lastConfig(onChange).builtinRuleEdits).toEqual({
+      "module:ad:category-ads-all": { enabled: false },
+    });
   });
 
-  it("通用模式下 Clash 专用分区置灰但配置保留", () => {
-    const { onChange } = renderSection({ manualProcessRules: ["steam.exe"] });
+  it("通过编辑弹窗修改内置分流组名称与筛选正则", async () => {
+    const { onChange } = renderSection();
+    fireEvent.click(screen.getByRole("button", { name: "编辑分流组 🛑 广告拦截" }));
+    const dialog = await screen.findByRole("dialog");
 
-    expect(screen.getByText(/当前未启用 Clash 专用/u)).toBeTruthy();
-    // 进程规则仍显示在清单里（chips 是原始输入），只是不会生成
-    expect(screen.getByRole("button", { name: "删除进程规则 steam.exe" })).toBeTruthy();
-    expect(screen.getByRole("switch", { name: /防 DNS 泄露/u })).toHaveProperty("disabled", true);
+    fireEvent.change(within(dialog).getByLabelText("分组名称"), { target: { value: "广告清理" } });
+    fireEvent.change(within(dialog).getByLabelText("排除节点正则"), { target: { value: "test" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "确定" }));
 
-    // 切到 Clash 专用：不写任何规则相关的改动，只改模式
-    fireEvent.click(within(screen.getByRole("tablist", { name: "规则模式" })).getAllByRole("tab")[1]!);
-    expect(lastConfig(onChange).ruleMode).toBe("clash-meta");
-    expect(lastConfig(onChange).manualProcessRules).toEqual(["steam.exe"]);
+    const saved = lastConfig(onChange);
+    expect(saved.proxyGroupNameOverrides).toEqual({ ad: "广告清理" });
+    expect(saved.proxyGroupAdvanced).toMatchObject({ ad: { excludeRegex: "test" } });
+  });
+
+  it("支持在编辑弹窗中显示已启用成员与未启用成员，并手动排除、添加、排序与限定导入源", async () => {
+    const sources: SourceDto[] = [
+      { id: "src-1", name: "主力机场", kind: "remote", enabled: true, createdAt: "", updatedAt: "" },
+    ];
+    const onLoadNodes = vi.fn(async (sourceId: string): Promise<SourceNodesResponse> => ({
+      source: { id: sourceId, name: "主力机场", kind: "remote", enabled: true, nodeRenames: {} },
+      fetchedAt: null,
+      nodeCount: 2,
+      renamedCount: 0,
+      parseErrors: [],
+      nodes: [
+        { key: "k1", name: "香港 01", originName: "HK 01", type: "ss", renamed: false },
+        { key: "k2", name: "日本 01", originName: "JP 01", type: "ss", renamed: false },
+      ],
+    }));
+
+    const { onChange } = renderSection({}, { sources, onLoadNodes });
+    fireEvent.click(screen.getByRole("button", { name: "编辑分流组 🤖 AI 服务" }));
+    const dialog = await screen.findByRole("dialog");
+
+    await waitFor(() => expect(onLoadNodes).toHaveBeenCalledWith("src-1"));
+    const includedList = within(dialog).getByRole("list", { name: "已启用成员" });
+    await waitFor(() => expect(within(includedList).getByText("香港 01")).toBeTruthy());
+    expect(within(includedList).getByText("日本 01")).toBeTruthy();
+
+    // 勾选导入源限定
+    fireEvent.click(within(dialog).getByLabelText("主力机场"));
+
+    // 排除单个节点后进入未启用成员区，再点 + 加回
+    fireEvent.click(within(dialog).getByRole("button", { name: "排除成员 香港 01" }));
+    expect(within(includedList).queryByText("香港 01")).toBeNull();
+    const excludedContainer = dialog.querySelector('[aria-label="未启用成员"]') as HTMLElement;
+    expect(within(excludedContainer).getByRole("button", { name: "香港 01" })).toBeTruthy();
+
+    fireEvent.click(within(excludedContainer).getByRole("button", { name: "香港 01" }));
+    expect(within(includedList).getByText("香港 01")).toBeTruthy();
+
+    // 排除「日本 01」并保存，确认写入 sourceIds 与 excludedMembers
+    fireEvent.click(within(dialog).getByRole("button", { name: "排除成员 日本 01" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "确定" }));
+
+    const saved = lastConfig(onChange);
+    expect(saved.proxyGroupAdvanced).toMatchObject({
+      ai: {
+        sourceIds: ["src-1"],
+        excludedMembers: [{ kind: "node", name: "日本 01" }],
+      },
+    });
+    expect(screen.getByText("已选成员")).toBeTruthy();
+  });
+});
+
+describe("自定义代理组", () => {
+  it("支持新建、独立节点组自动排除 DIRECT/REJECT、开关与删除", async () => {
+    const { onChange } = renderSection();
+    fireEvent.click(screen.getByRole("button", { name: "新建代理组" }));
+    const dialog = await screen.findByRole("dialog");
+
+    fireEvent.change(within(dialog).getByLabelText("分组名称"), { target: { value: "💰 低倍率" } });
+    fireEvent.change(within(dialog).getByLabelText("包含节点正则"), { target: { value: "0\\.1|0\\.2" } });
+
+    const includedList = within(dialog).getByRole("list", { name: "已启用成员" });
+    expect(within(includedList).getByText("DIRECT")).toBeTruthy();
+    expect(within(includedList).getByText("REJECT")).toBeTruthy();
+
+    // 勾选独立节点组后，已启用成员里自动移除 DIRECT 和 REJECT
+    fireEvent.click(within(dialog).getByRole("switch", { name: /仅包含筛选出的节点/u }));
+    expect(within(dialog).queryByRole("list", { name: "已启用成员" })).toBeNull();
+    const excluded = dialog.querySelector('[aria-label="未启用成员"]') as HTMLElement;
+    expect(within(excluded).getByRole("button", { name: "DIRECT" })).toBeTruthy();
+    expect(within(excluded).getByRole("button", { name: "REJECT" })).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "确定" }));
+
+    const created = lastConfig(onChange).customProxyGroups as Array<{
+      id: string;
+      name: string;
+      memberSource?: string;
+      advanced?: { excludedMembers?: unknown[] };
+      enabled?: boolean;
+    }>;
+    expect(created).toHaveLength(1);
+    expect(created[0]?.name).toBe("💰 低倍率");
+    expect(created[0]?.memberSource).toBe("filtered-nodes");
+    expect(created[0]?.advanced?.excludedMembers).toEqual([{ kind: "direct" }, { kind: "reject" }]);
+
+    fireEvent.click(screen.getByRole("switch", { name: "启用自定义代理组 💰 低倍率" }));
+    expect((lastConfig(onChange).customProxyGroups as Array<{ enabled?: boolean }>)[0]?.enabled).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "删除自定义代理组 💰 低倍率" }));
+    expect(lastConfig(onChange)).not.toHaveProperty("customProxyGroups");
+  });
+});
+
+describe("自定义规则集与精选规则库", () => {
+  it("支持搜索 MetaCubeX 规则库并添加，以及手动添加/校验 .mrs 链接和删除", () => {
+    const { onChange } = renderSection();
+    const searchInput = screen.getByPlaceholderText(/搜索精选规则库/u);
+    fireEvent.change(searchInput, { target: { value: "bilibili" } });
+
+    const results = screen.getByRole("list", { name: "规则库搜索结果" });
+    fireEvent.click(within(results).getAllByRole("button", { name: "添加" })[0]!);
+    const afterCatalog = lastConfig(onChange).customRuleSets as Array<{ id: string; path: string }>;
+    expect(afterCatalog.some((item) => item.id === "bilibili")).toBe(true);
+
+    // 校验错误链接提示
+    const linkInput = screen.getByLabelText("自定义规则集 .mrs 链接");
+    fireEvent.change(linkInput, { target: { value: "not-a-url" } });
+    fireEvent.submit(linkInput.closest("form")!);
+    expect(screen.getByRole("alert")).toBeTruthy();
+
+    // 添加有效 .mrs 链接
+    fireEvent.change(linkInput, { target: { value: "https://example.com/geosite/custom-set.mrs" } });
+    fireEvent.submit(linkInput.closest("form")!);
+    const afterManual = lastConfig(onChange).customRuleSets as Array<{ id: string }>;
+    expect(afterManual.some((item) => item.id === "custom-set")).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "删除规则集 哔哩哔哩" }));
+    expect((lastConfig(onChange).customRuleSets as Array<{ id: string }>).some((item) => item.id === "bilibili")).toBe(
+      false
+    );
   });
 });
 
@@ -232,37 +303,19 @@ describe("自定义完整规则", () => {
     const apply = screen.getByRole("button", { name: "应用规则" }) as HTMLButtonElement;
     expect(apply.disabled).toBe(true);
 
-    fireEvent.change(box, { target: { value: "DOMAIN-SUFFIX,example.net,节点选择\nIP-CIDR,192.0.2.0/24,DIRECT,no-resolve" } });
+    fireEvent.change(box, { target: { value: "DOMAIN-SUFFIX,example.net,🚀 节点选择\nIP-CIDR,192.0.2.0/24,DIRECT,no-resolve" } });
     expect(screen.getByText("可写入 2 条")).toBeTruthy();
     fireEvent.click(apply);
 
     const saved = lastConfig(onChange);
     expect(saved.customRules).toEqual([
-      { id: expect.any(String), type: "DOMAIN-SUFFIX", value: "example.net", target: { kind: "module", id: "auto" } },
+      { id: expect.any(String), type: "DOMAIN-SUFFIX", value: "example.net", target: { kind: "module", id: "select" } },
       { id: expect.any(String), type: "IP-CIDR", value: "192.0.2.0/24", target: "DIRECT", noResolve: true },
     ]);
-    // 文本重新按实际写入的规则排出来
-    expect((screen.getByLabelText("自定义完整规则") as HTMLTextAreaElement).value).toBe(
-      "DOMAIN-SUFFIX,example.net,节点选择\nIP-CIDR,192.0.2.0/24,DIRECT,no-resolve"
-    );
 
     fireEvent.change(box, { target: { value: "DOMAIN-SUFFIX,example.net,不存在的分组" } });
     expect(screen.getByText(/第 1 行：未知目标：不存在的分组/u)).toBeTruthy();
     expect((screen.getByRole("button", { name: "应用规则" }) as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it("整段文本替换掉旧的自定义规则", () => {
-    const { onChange } = renderSection({
-      customRules: [{ id: "old", type: "DOMAIN-SUFFIX", value: "old.example.com", target: "DIRECT" }],
-    });
-    const box = screen.getByLabelText("自定义完整规则");
-    expect((box as HTMLTextAreaElement).value).toBe("DOMAIN-SUFFIX,old.example.com,DIRECT");
-
-    fireEvent.change(box, { target: { value: "DOMAIN-SUFFIX,new.example.com,DIRECT" } });
-    fireEvent.click(screen.getByRole("button", { name: "应用规则" }));
-
-    const rules = lastConfig(onChange).customRules as Array<{ value: string }>;
-    expect(rules.map((rule) => rule.value)).toEqual(["new.example.com"]);
   });
 
   it("已有规则可以逐条删除", () => {
@@ -274,35 +327,11 @@ describe("自定义完整规则", () => {
   });
 });
 
-describe("规则集", () => {
-  it("内置广告集合只读，自定义规则集可以删除", () => {
-    const { onChange } = renderSection({
-      customRuleSets: [
-        {
-          id: "example-set",
-          name: "示例规则集",
-          behavior: "domain",
-          path: "https://example.com/geosite/example.mrs",
-          target: "DIRECT",
-        },
-      ],
-    });
-
-    expect(screen.getByText("RULE-SET,广告集合_rules")).toBeTruthy();
-    expect(screen.getByText("内置 · 只读")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /删除规则集 广告集合_rules/u })).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "删除规则集 示例规则集" }));
-    expect(lastConfig(onChange).customRuleSets).toEqual([]);
-  });
-});
-
 describe("最终规则预览", () => {
-  it("通用模式默认收起，展开后按行号列出规则，MATCH 固定在最后", () => {
+  it("Clash 专用模式默认收起，展开后列出内置 .mrs RULE-SET 与 MATCH", () => {
     renderSection();
     const toggle = screen.getByRole("button", { name: "展开预览" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle.getAttribute("aria-controls")).toBeNull();
     expect(screen.queryByLabelText("最终规则预览")).toBeNull();
 
     fireEvent.click(toggle);
@@ -310,27 +339,22 @@ describe("最终规则预览", () => {
     const rows = within(list)
       .getAllByRole("listitem")
       .map((row) => row.textContent ?? "");
-    expect(rows.length).toBeGreaterThan(10);
-    // 通用模式不出现任何 mihomo 专属语法
-    expect(rows.some((row) => row.includes("RULE-SET"))).toBe(false);
-    expect(rows.some((row) => row.includes("GEOSITE"))).toBe(false);
-    expect(rows.some((row) => row.includes("PROCESS-"))).toBe(false);
-    expect(rows[rows.length - 1]).toContain("MATCH,");
-    // 被跳过的 Clash 专用规则要说明清楚，不是静默丢弃
-    expect(screen.getByText(/另有 \d+ 条 Clash 专用规则不在这个列表里/u)).toBeTruthy();
 
+    expect(rows.some((row) => row.includes("RULE-SET,category-ads-all,🛑 广告拦截"))).toBe(true);
+    expect(rows[rows.length - 1]).toContain("MATCH,🐟 漏网之鱼");
+    expect(screen.queryByText(/另有 \d+ 条 Clash 专用规则不在这个列表里/u)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "收起预览" }));
   });
 
-  it("Clash 专用模式下预览包含 RULE-SET 与进程规则", () => {
-    renderSection({ ruleMode: "clash-meta" });
+  it("通用模式下隐藏 RULE-SET 并提示被跳过的 Clash 专用条数", () => {
+    renderSection({ ruleMode: "generic" });
     fireEvent.click(screen.getByRole("button", { name: "展开预览" }));
     const rows = within(screen.getByRole("list", { name: "最终规则预览" }))
       .getAllByRole("listitem")
       .map((row) => row.textContent ?? "");
 
-    expect(rows.some((row) => row.includes("RULE-SET,广告集合_rules,广告拦截"))).toBe(true);
-    expect(rows.some((row) => row.includes("PROCESS-NAME,steam.exe"))).toBe(true);
-    expect(screen.queryByText(/另有 \d+ 条 Clash 专用规则不在这个列表里/u)).toBeNull();
+    expect(rows.some((row) => row.includes("RULE-SET"))).toBe(false);
+    expect(rows[rows.length - 1]).toContain("MATCH,🐟 漏网之鱼");
+    expect(screen.getByText(/另有 \d+ 条 Clash 专用规则当前不生成/u)).toBeTruthy();
   });
 });

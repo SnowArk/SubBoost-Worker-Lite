@@ -243,7 +243,7 @@ describe("validateSubBoostTemplateConfig field validation", () => {
     expectInvalid(
       {
         builtinRuleEdits: {
-          "module:cn:geoip-cn": "bad",
+          "module:cn:cn-ip": "bad",
         } as never,
       },
       "builtinRuleEdits 的值必须是对象"
@@ -251,7 +251,7 @@ describe("validateSubBoostTemplateConfig field validation", () => {
     expectInvalid(
       {
         builtinRuleEdits: {
-          "module:cn:geoip-cn": { target: 1 },
+          "module:cn:cn-ip": { target: 1 },
         } as never,
       },
       "builtinRuleEdits.target 必须是字符串或有效代理组引用"
@@ -259,7 +259,7 @@ describe("validateSubBoostTemplateConfig field validation", () => {
     expectInvalid(
       {
         builtinRuleEdits: {
-          "module:cn:geoip-cn": { enabled: true },
+          "module:cn:cn-ip": { enabled: true },
         } as never,
       },
       "builtinRuleEdits.enabled 只能是 false"

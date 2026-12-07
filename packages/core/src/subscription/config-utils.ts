@@ -382,6 +382,8 @@ export function buildGenerateOptionsFromConfig(
     customRuleSets,
     builtinRuleEdits,
     proxyGroupNameOverrides,
+    experimentalCnUseCnRuleSet,
+    cnIpNoResolve,
     ruleOrder: normalizeProxyGroupOrder(config.ruleOrder),
   });
 

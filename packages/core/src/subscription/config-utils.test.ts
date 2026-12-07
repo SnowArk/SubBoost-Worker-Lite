@@ -553,13 +553,11 @@ describe("subscription config utils", () => {
   });
 
   it("normalizes a persisted rule order with removed keys using the default template", () => {
-    // 配置没写 enabledGroups / 规则顺序里混着已删除的模块键时，规范化必须按默认模板（全部内置分组）处理：
-    // 未知的内置规则键被丢掉，只剩自定义规则键，生成时它落在广告规则集之前
     const options = buildGenerateOptionsFromConfig(
       {
         ruleMode: "clash-meta",
         customRules: [{ id: "tail", type: "DOMAIN-SUFFIX", value: "example.com", target: "DIRECT" }],
-        ruleOrder: ["module:global:geolocation-!cn", "special:experimental-cn", "custom-rule:tail"],
+        ruleOrder: ["module:missing:rule", "special:experimental-cn", "custom-rule:tail"],
       },
       { nodes: [node()] },
     );
@@ -567,16 +565,14 @@ describe("subscription config utils", () => {
     expect(options.userConfig?.ruleOrder).toEqual(["custom-rule:tail"]);
 
     const rules = generateClashConfig(options).rules as string[];
-    // 默认模板开启全部内置分组：Steam 与广告规则集都生成
-    expect(rules).toContain("PROCESS-NAME,steam.exe,Steam 代理");
-    expect(rules).toContain("RULE-SET,广告集合_rules,广告拦截");
-    const adRuleIndex = rules.indexOf("RULE-SET,广告集合_rules,广告拦截");
-    expect(rules.slice(adRuleIndex - 1, adRuleIndex + 1)).toEqual([
-      "DOMAIN-SUFFIX,example.com,DIRECT",
-      "RULE-SET,广告集合_rules,广告拦截",
-    ]);
-    // 兜底出口固定是「默认分流」
-    expect(rules.at(-1)).toBe("MATCH,默认分流");
+    expect(rules).toContain("RULE-SET,category-ads-all,🛑 广告拦截");
+    const geminiIndex = rules.indexOf("RULE-SET,google-gemini,✨ Gemini");
+    const customIndex = rules.indexOf("DOMAIN-SUFFIX,example.com,DIRECT");
+    expect(customIndex).toBeGreaterThanOrEqual(0);
+    if (geminiIndex >= 0) {
+      expect(customIndex).toBeLessThan(geminiIndex);
+    }
+    expect(rules.at(-1)).toBe("MATCH,🐟 漏网之鱼");
   });
 
   it("restores persisted group listeners with stable targets and drops malformed entries", () => {

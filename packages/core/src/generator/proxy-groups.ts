@@ -8,6 +8,7 @@ import { DEFAULT_LOAD_BALANCE_STRATEGY } from "@subboost/core/types/config";
 import type {
   BuiltinRuleEdits,
   CustomProxyGroup,
+  CustomRule,
   CustomRuleSet,
   LoadBalanceStrategy,
   ProxyGroup,
@@ -20,16 +21,14 @@ import { resolveProxyGroupMembers } from "@subboost/core/proxy-group-advanced";
 import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
 import type { ChainGroupRef } from "@subboost/core/proxy-group-targets";
 
+import { BUILTIN_RULE_KEYS, PROXY_GROUP_MODULES, type ProxyGroupModule, type ProxyGroupRule } from "./proxy-group-modules";
 import {
-  BUILTIN_RULE_KEYS,
-  BUILTIN_RULE_PROVIDER_ID,
-  BUILTIN_RULE_PROVIDER_URL,
-  PROXY_GROUP_MODULES,
-  type ProxyGroupModule,
-  type ProxyGroupModuleMember,
-  type ProxyGroupRule,
-} from "./proxy-group-modules";
-import { generateRules, resolveModuleName, resolveModuleNameFromModule } from "./rules";
+  EXPERIMENTAL_CN_RULE,
+  generateRules,
+  resolveModuleName,
+  resolveModuleNameFromModule,
+} from "./rules";
+import { createRuleTargetActivation } from "./rule-target-activation";
 import { buildRuleSetUrlFromPath } from "@subboost/core/rules/rule-model";
 import { buildTypedProxyGroup } from "./proxy-group-type";
 
@@ -61,15 +60,19 @@ export interface ProxyGroupGenerateOptions {
   testInterval: number;
   customProxyGroups?: CustomProxyGroup[];
   customRuleSets?: CustomRuleSet[];
+  customRules?: CustomRule[];
   proxyGroupAdvanced?: Record<string, ProxyGroupAdvancedConfig>;
   builtinRuleEdits?: BuiltinRuleEdits;
+  cnIpNoResolve?: boolean;
+  experimentalCnUseCnRuleSet?: boolean;
   proxyGroupNameOverrides?: Record<string, string>;
   ruleOrder?: string[];
+  availablePolicyTargets?: string[];
   /** 链式代理：出口组名与其落地节点（成员收敛用） */
   chainMemberPlan?: ChainMemberPlan;
   /** 启用的链：成员引用时把 chain:<id> 认成出口组名 */
   chainGroups?: ChainGroupRef[];
-  /** 生成模式：通用模式不输出 rule-providers（RULE-SET 只有 mihomo 支持） */
+  /** 生成模式：通用模式不输出 rule-providers */
   ruleMode?: RuleMode;
 }
 
@@ -95,27 +98,22 @@ function isIncludedInGroupMembers(group: CustomProxyGroup): boolean {
   return group.includeInGroupMembers === true;
 }
 
-function customTargetIsDisabled(
-  target: CustomRuleSet["target"],
-  customProxyGroups: CustomProxyGroup[]
-): boolean {
-  const disabled = customProxyGroups.filter((group) => group && group.enabled === false);
-  if (disabled.length === 0) return false;
-  if (typeof target === "object" && target?.kind === "custom") {
-    return disabled.some((group) => group.id === target.id);
-  }
-  if (typeof target === "string") {
-    const name = target.trim();
-    return Boolean(name) && disabled.some((group) => group.name.trim() === name);
-  }
-  return false;
-}
-
 /**
- * 代理组显示顺序（在 Clash 客户端中的排列顺序），与脚本里的分组顺序一致：
- * 节点选择 → 默认分流 → 国内直连 → 广告拦截 → Steam 代理
+ * 代理组显示顺序（在 Clash 客户端中的排列顺序）
  */
-const PROXY_GROUP_ORDER: string[] = ["auto", "select", "cn", "ad", "steam"];
+const PROXY_GROUP_ORDER: string[] = [
+  "select", "auto",
+  "ad",
+  "ai", "gemini", "youtube", "google", "microsoft", "apple",
+  "telegram", "twitter", "meta", "discord", "social-other",
+  "netflix", "disney", "streaming-west", "streaming-asia",
+  "steam", "gaming-pc", "gaming-console",
+  "github", "cloud", "dev-tools", "storage",
+  "payment", "crypto",
+  "google-scholar", "education", "news", "shopping", "adult",
+  "private", "cn",
+  "global", "final",
+];
 
 /**
  * 生成代理组配置
@@ -134,10 +132,9 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
   const activeCustomProxyGroups = getEnabledCustomProxyGroups(customProxyGroups);
   const providerUse = proxyProviderNames.length > 0 ? { use: proxyProviderNames } : {};
   const nodeNames = nodes.map((n) => n.name);
-  // 业务组/测速组需要过滤掉“信息节点”，仅在 🚀 节点选择 中保留显示
+  // 业务组/测速组过滤掉信息节点，仅在 🚀 节点选择中保留显示
   const filteredNodeNames = nodeNames.filter((n) => !isSubscriptionInfoNodeName(n));
 
-  // 链式代理：落地节点退出所有组的成员列表，出口组顶替它原来的坑位（解析见 subscription/chain-nodes）
   const chainMemberPlan = options.chainMemberPlan ?? { exitGroups: [] };
   const chainLandingToExit = new Map<string, string>();
   for (const group of chainMemberPlan.exitGroups) {
@@ -157,21 +154,15 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
     }
     return out;
   };
-  /** 只含节点：⚡ 节点选择这类测速组不能把出口组当成员，否则「自动」变成手选 */
-  const nodeOnlyNames = filteredNodeNames.filter((name) => !chainLandingToExit.has(name));
-  /** 链感知的成员列表：落地节点被原地替换成出口组名 */
   const memberNames = chainAwareNames(filteredNodeNames);
-  /** 🚀 节点选择用全量节点名（含信息节点） */
   const allMemberNames = chainAwareNames(nodeNames);
+
   const groups: ProxyGroup[] = [];
   const processedModules = new Set<string>();
   const leadingCustomProxyGroups = activeCustomProxyGroups.filter(usesFilteredNodeMembers);
   const inlineCustomProxyGroups = activeCustomProxyGroups.filter((group) => !usesFilteredNodeMembers(group));
 
   const enabledSet = new Set(enabledModules);
-  // 默认顺序（影响 Clash 初始选中项）：默认分流 → 节点选择 → DIRECT → REJECT → 其它节点
-  // - 大多数业务组默认指向“🚀 节点选择”，便于用户只改一次全局生效
-  // - “默认分流”组本身会默认选择“节点选择”（见下方）
   const enabledModuleTarget = (moduleId: string) =>
     enabledSet.has(moduleId) ? resolveModuleName(moduleId, proxyGroupNameOverrides) : null;
 
@@ -196,21 +187,6 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
     return out;
   };
   const fallbackTargets = (...targets: unknown[]) => policyTargets(...targets, "DIRECT", "REJECT");
-  /** 内置分组的固定成员表 → 组名列表（节点全集按链感知替换） */
-  const resolveModuleMemberNames = (members: ProxyGroupModuleMember[]): string[] => {
-    const out: string[] = [];
-    for (const member of members) {
-      if (typeof member === "string") {
-        out.push(member);
-      } else if ("nodes" in member && member.nodes) {
-        out.push(...memberNames);
-      } else if ("module" in member) {
-        const name = moduleNames[member.module];
-        if (name) out.push(name);
-      }
-    }
-    return policyTargets(...out);
-  };
   const selectTarget = enabledModuleTarget("select");
   const autoTarget = enabledModuleTarget("auto");
   const moduleBaseProxies = selectTarget
@@ -255,6 +231,7 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
       advanced,
       self,
     }).proxyNames;
+
   const createGeneratedProxyGroup = (
     name: string,
     groupType: ProxyGroupGroupType,
@@ -274,104 +251,126 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
       urlTestLazy: false,
     });
 
-  // 辅助函数：生成单个代理组
   const generateGroup = (module: ProxyGroupModule) => {
     const moduleName = resolveModuleNameFromModule(module, proxyGroupNameOverrides);
     const advanced = proxyGroupAdvanced[module.id];
-    // 内置分组默认用固定成员表；高级设置里显式改成测速/负载均衡类型时仍按类型生成
-    if (module.members && (!advanced?.groupType || advanced.groupType === "select")) {
-      groups.push({
-        name: moduleName,
-        type: "select",
-        proxies: resolveGroupProxyNames(
-          resolveModuleMemberNames(module.members).filter((target) => target !== moduleName),
-          advanced,
-          { kind: "module", id: module.id, name: moduleName }
-        ),
-        ...providerUse,
-      });
-      return;
-    }
     const groupType: ProxyGroupGroupType = advanced?.groupType ?? module.groupType;
     switch (groupType) {
-      // select 类型已在上面按固定成员表处理（members），这里只处理高级设置改成的测速/负载均衡类型
-      case "url-test":
-          groups.push(createGeneratedProxyGroup(
-            moduleName,
-            groupType,
-            resolveGroupProxyNames(nodeOnlyNames, advanced, {
+      case "select":
+        if (module.id === "select") {
+          const defaultProxies = fallbackTargets(
+            autoTarget,
+            "DIRECT",
+            "REJECT",
+            ...allMemberNames
+          );
+          groups.push({
+            name: moduleName,
+            type: "select",
+            proxies: resolveGroupProxyNames(defaultProxies, advanced, {
               kind: "module",
               id: module.id,
               name: moduleName,
             }),
-            undefined, providerUse, advanced?.testUrl,
-          ));
+            ...providerUse,
+          });
+        } else {
+          const defaultProxies = moduleBaseProxies.filter((target) => target !== moduleName);
+          groups.push({
+            name: moduleName,
+            type: "select",
+            proxies: resolveGroupProxyNames(defaultProxies, advanced, {
+              kind: "module",
+              id: module.id,
+              name: moduleName,
+            }),
+            ...providerUse,
+          });
+        }
+        break;
+
+      case "url-test":
+        groups.push(
+          createGeneratedProxyGroup(
+            moduleName,
+            groupType,
+            resolveGroupProxyNames(memberNames, advanced, {
+              kind: "module",
+              id: module.id,
+              name: moduleName,
+            }),
+            undefined,
+            providerUse,
+            advanced?.testUrl
+          )
+        );
         break;
 
       case "fallback":
-        groups.push(createGeneratedProxyGroup(
-          moduleName,
-          groupType,
-          resolveGroupProxyNames(nodeOnlyNames, advanced, {
-            kind: "module",
-            id: module.id,
-            name: moduleName,
-          }),
-        ));
+        groups.push(
+          createGeneratedProxyGroup(
+            moduleName,
+            groupType,
+            resolveGroupProxyNames(memberNames, advanced, {
+              kind: "module",
+              id: module.id,
+              name: moduleName,
+            })
+          )
+        );
         break;
 
       case "load-balance":
-        groups.push(createGeneratedProxyGroup(
-          moduleName,
-          groupType,
-          resolveGroupProxyNames(nodeOnlyNames, advanced, {
+        groups.push(
+          createGeneratedProxyGroup(
+            moduleName,
+            groupType,
+            resolveGroupProxyNames(memberNames, advanced, {
+              kind: "module",
+              id: module.id,
+              name: moduleName,
+            }),
+            advanced?.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY
+          )
+        );
+        break;
+
+      case "reject-first": {
+        const defaultProxies = fallbackTargets("REJECT", "DIRECT", selectTarget).filter((target) => target !== moduleName);
+        groups.push({
+          name: moduleName,
+          type: "select",
+          proxies: resolveGroupProxyNames(defaultProxies, advanced, {
             kind: "module",
             id: module.id,
             name: moduleName,
           }),
-          advanced?.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY,
-        ));
+          ...providerUse,
+        });
         break;
+      }
 
-      case "reject-first":
-        {
-          const defaultProxies = fallbackTargets("REJECT", "DIRECT", selectTarget).filter((target) => target !== moduleName);
-          groups.push({
+      case "direct-first": {
+        const defaultProxies = fallbackTargets(
+          "DIRECT",
+          "REJECT",
+          ...customGroupNames,
+          selectTarget,
+          autoTarget,
+          ...memberNames
+        ).filter((target) => target !== moduleName);
+        groups.push({
+          name: moduleName,
+          type: "select",
+          proxies: resolveGroupProxyNames(defaultProxies, advanced, {
+            kind: "module",
+            id: module.id,
             name: moduleName,
-            type: "select",
-            proxies: resolveGroupProxyNames(defaultProxies, advanced, {
-              kind: "module",
-              id: module.id,
-              name: moduleName,
-            }),
-            ...providerUse,
-          });
-        }
+          }),
+          ...providerUse,
+        });
         break;
-
-      case "direct-first":
-        {
-          const defaultProxies = fallbackTargets(
-            "DIRECT",
-            "REJECT",
-            ...customGroupNames,
-            selectTarget,
-            autoTarget,
-            ...memberNames
-          ).filter((target) => target !== moduleName);
-          groups.push({
-            name: moduleName,
-            type: "select",
-            // 私有网络/国内服务：默认 DIRECT，但也提供自动选择
-            proxies: resolveGroupProxyNames(defaultProxies, advanced, {
-              kind: "module",
-              id: module.id,
-              name: moduleName,
-            }),
-            ...providerUse,
-          });
-        }
-        break;
+      }
     }
   };
 
@@ -385,13 +384,20 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
 
     if (usesFilteredNodeMembers(customGroup)) {
       if (customGroup.groupType === "url-test" || customGroup.groupType === "fallback") {
-        return createGeneratedProxyGroup(customGroup.name, customGroup.groupType, resolveCustom(nodeOnlyNames), undefined, {}, customGroup.advanced?.testUrl);
+        return createGeneratedProxyGroup(
+          customGroup.name,
+          customGroup.groupType,
+          resolveCustom(memberNames),
+          undefined,
+          {},
+          customGroup.advanced?.testUrl
+        );
       }
       if (customGroup.groupType === "load-balance") {
         return createGeneratedProxyGroup(
           customGroup.name,
           customGroup.groupType,
-          resolveCustom(nodeOnlyNames),
+          resolveCustom(memberNames),
           customGroup.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY,
           {}
         );
@@ -399,22 +405,30 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
       return {
         name: customGroup.name,
         type: "select",
-        proxies: customGroup.groupType === "reject-first"
-          ? resolveCustom(["REJECT", "DIRECT", ...memberNames])
-          : resolveCustom(["DIRECT", "REJECT", ...memberNames]),
+        proxies:
+          customGroup.groupType === "reject-first"
+            ? resolveCustom(["REJECT", "DIRECT", ...memberNames])
+            : resolveCustom(["DIRECT", "REJECT", ...memberNames]),
       };
     }
     if (customGroup.groupType === "url-test") {
-      return createGeneratedProxyGroup(customGroup.name, customGroup.groupType, resolveCustom(nodeOnlyNames), undefined, providerUse, customGroup.advanced?.testUrl);
+      return createGeneratedProxyGroup(
+        customGroup.name,
+        customGroup.groupType,
+        resolveCustom(memberNames),
+        undefined,
+        providerUse,
+        customGroup.advanced?.testUrl
+      );
     }
     if (customGroup.groupType === "fallback") {
-      return createGeneratedProxyGroup(customGroup.name, customGroup.groupType, resolveCustom(nodeOnlyNames));
+      return createGeneratedProxyGroup(customGroup.name, customGroup.groupType, resolveCustom(memberNames));
     }
     if (customGroup.groupType === "load-balance") {
       return createGeneratedProxyGroup(
         customGroup.name,
         customGroup.groupType,
-        resolveCustom(nodeOnlyNames),
+        resolveCustom(memberNames),
         customGroup.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY
       );
     }
@@ -423,9 +437,7 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
         name: customGroup.name,
         type: "select",
         proxies: resolveCustom(
-          fallbackTargets("DIRECT", "REJECT", ...memberNames).filter(
-            (target) => target !== customGroup.name
-          )
+          fallbackTargets("DIRECT", "REJECT", ...memberNames).filter((target) => target !== customGroup.name)
         ),
         ...providerUse,
       };
@@ -435,9 +447,7 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
         name: customGroup.name,
         type: "select",
         proxies: resolveCustom(
-          fallbackTargets("REJECT", "DIRECT", ...memberNames).filter(
-            (target) => target !== customGroup.name
-          )
+          fallbackTargets("REJECT", "DIRECT", ...memberNames).filter((target) => target !== customGroup.name)
         ),
         ...providerUse,
       };
@@ -454,65 +464,95 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
     groups.push(createCustomProxyGroup(customGroup));
   }
 
-  // 按 PROXY_GROUP_ORDER 顺序生成内置分组
+  let insertedCustom = false;
   for (const moduleId of PROXY_GROUP_ORDER) {
+    if (!insertedCustom && moduleId === "ai" && inlineCustomProxyGroups.length > 0) {
+      insertedCustom = true;
+      for (const customGroup of inlineCustomProxyGroups) {
+        groups.push(createCustomProxyGroup(customGroup));
+      }
+    }
+
     if (!enabledSet.has(moduleId)) continue;
+
     const proxyModule = PROXY_GROUP_MODULES.find((m) => m.id === moduleId);
     if (!proxyModule) continue;
+
+    processedModules.add(moduleId);
     generateGroup(proxyModule);
   }
 
-  // 其余分组（不在固定顺序里的自定义组）追加在末尾
-  for (const customGroup of inlineCustomProxyGroups) {
-    groups.push(createCustomProxyGroup(customGroup));
+  for (const proxyModule of PROXY_GROUP_MODULES) {
+    if (!enabledSet.has(proxyModule.id)) continue;
+    if (processedModules.has(proxyModule.id)) continue;
+
+    generateGroup(proxyModule);
+  }
+
+  if (!insertedCustom && inlineCustomProxyGroups.length > 0) {
+    for (const customGroup of inlineCustomProxyGroups) {
+      groups.push(createCustomProxyGroup(customGroup));
+    }
   }
 
   return groups;
 }
 
 /**
- * 生成规则提供者配置
- *
- * `rule-providers` 只在 Clash 专用模式输出：它服务的 RULE-SET 规则本身就是 mihomo 扩展语法，
- * 通用模式既不生成这些规则，也就不该留下没人引用的规则集配置。
- *
- * 省略 `ruleMode` 时按 `clash-meta` 处理：这个函数在 1.9.0 之前只有 Clash 一种形态，
- * 保留旧默认值能让直接调用它的测试与工具不必逐个补参数。
+ * 生成规则提供者配置（仅 Clash 专用模式输出）
  */
 export function generateRuleProviders(options: ProxyGroupGenerateOptions): Record<string, RuleProvider> {
   const {
     enabledModules,
     ruleProviderBaseUrl,
     customRuleSets = [],
-    customProxyGroups = [],
     ruleMode = "clash-meta",
   } = options;
   const providers: Record<string, RuleProvider> = {};
   if (ruleMode !== "clash-meta") return providers;
   const enabledSet = new Set(enabledModules);
+  const activation = createRuleTargetActivation({
+    ...options,
+    availablePolicyTargets: options.availablePolicyTargets ?? options.nodes.map((node) => node.name),
+  });
 
-  // 内置规则集：只有广告域名集合一个（blackmatrix7 的纯域名列表，behavior: domain）
-  if (enabledSet.has("ad")) {
-    providers[BUILTIN_RULE_PROVIDER_ID] = {
+  for (const proxyModule of PROXY_GROUP_MODULES) {
+    for (const rule of proxyModule.rules) {
+      if (!activation.builtinRuleActive(proxyModule.id, rule.id)) continue;
+      if (providers[rule.id]) continue;
+      providers[rule.id] = {
+        type: "http",
+        behavior: rule.behavior,
+        url: `${ruleProviderBaseUrl}/${rule.path}`,
+        path: `./ruleset/${rule.id}.mrs`,
+        interval: 86400,
+        format: "mrs",
+      };
+    }
+  }
+
+  if (options.experimentalCnUseCnRuleSet && enabledSet.has("cn") && !providers[EXPERIMENTAL_CN_RULE.id]) {
+    providers[EXPERIMENTAL_CN_RULE.id] = {
       type: "http",
-      behavior: "domain",
-      url: BUILTIN_RULE_PROVIDER_URL,
-      path: `./ruleset/${BUILTIN_RULE_PROVIDER_ID}.list`,
+      behavior: EXPERIMENTAL_CN_RULE.behavior,
+      url: `${ruleProviderBaseUrl}/${EXPERIMENTAL_CN_RULE.path}`,
+      path: `./ruleset/${EXPERIMENTAL_CN_RULE.id}.mrs`,
       interval: 86400,
+      format: "mrs",
     };
   }
 
-  // 用户新增规则集统一由 customRuleSets 提供，不再挂在某个分流组对象上。
   for (const ruleSet of customRuleSets) {
-    if (customTargetIsDisabled(ruleSet.target, customProxyGroups)) continue;
+    if (!activation.customTargetActive(ruleSet.target)) continue;
     if (!ruleSet?.id || !ruleSet.path || providers[ruleSet.id]) continue;
+    const format = (ruleSet as CustomRuleSet & { format?: "mrs" | "text" }).format;
     providers[ruleSet.id] = {
       type: "http",
       behavior: ruleSet.behavior,
       url: buildRuleSetUrlFromPath(ruleSet.path, ruleProviderBaseUrl),
-      path: `./ruleset/${ruleSet.id}.mrs`,
+      path: `./ruleset/${ruleSet.id}.${format === "text" ? "txt" : format ?? "mrs"}`,
       interval: 86400,
-      format: "mrs",
+      format: format ?? "mrs",
     };
   }
 
@@ -522,14 +562,38 @@ export function generateRuleProviders(options: ProxyGroupGenerateOptions): Recor
 /**
  * 根据模板获取启用的模块列表
  */
-export function getModulesForTemplate(_template: "minimal" | "standard" | "full"): string[] {
-  // 内置分组固定为 5 个，模板差异只体现在其它默认值上
-  return PROXY_GROUP_MODULES.map((module) => module.id);
+export function getModulesForTemplate(template: "minimal" | "standard" | "full"): string[] {
+  switch (template) {
+    case "minimal":
+      return ["select", "auto", "ad", "private", "cn", "global", "final"];
+    case "standard":
+      return [
+        "select",
+        "auto",
+        "ad",
+        "private",
+        "cn",
+        "global",
+        "ai",
+        "youtube",
+        "google",
+        "microsoft",
+        "apple",
+        "github",
+        "telegram",
+        "final",
+      ];
+    case "full":
+    default:
+      return PROXY_GROUP_MODULES.filter(
+        (m) => m.id !== "adult" && m.id !== "gemini" && m.id !== "google-scholar"
+      ).map((m) => m.id);
+  }
 }
 
 export function getGroupTarget(groupId: string): string {
   const proxyModule = PROXY_GROUP_MODULES.find((m) => m.id === groupId);
-  return proxyModule?.name || "默认分流";
+  return proxyModule?.name || "🚀 节点选择";
 }
 
 /**
@@ -537,13 +601,12 @@ export function getGroupTarget(groupId: string): string {
  */
 export function getAllGroupNames(enabledModules: string[], customProxyGroups: CustomProxyGroup[] = []): string[] {
   const names = PROXY_GROUP_MODULES
-    .filter(m => enabledModules.includes(m.id))
-    .map(m => m.name);
-  
-  // 添加自定义代理组
+    .filter((m) => enabledModules.includes(m.id))
+    .map((m) => m.name);
+
   for (const group of getEnabledCustomProxyGroups(customProxyGroups)) {
     names.push(group.name);
   }
-  
+
   return names;
 }

@@ -126,20 +126,24 @@ describe("node name references", () => {
     ]);
   });
 
-  it("keeps only references to builtin group names, independent of the template", () => {
+  it("keeps only references to builtin group names enabled by the template", () => {
     const dialerProxyGroups = [
       {
-        relayNodes: ["节点选择", "默认分流", "🤖 AI 服务"],
+        relayNodes: ["🚀 节点选择", "⚡ 自动选择", "🤖 AI 服务"],
         targetNodes: [],
       },
     ];
 
-    // 内置分组固定 5 个，模板之间不再有启用集合差异：已删除的 AI 分组名一律被剔除
-    for (const template of ["minimal", "standard", "full"] as const) {
+    expect(
+      reconcileNodeNameReferences({ template: "minimal", dialerProxyGroups }, { nodes: [] })
+        .dialerProxyGroups[0].relayNodes
+    ).toEqual(["🚀 节点选择", "⚡ 自动选择"]);
+
+    for (const template of ["standard", "full"] as const) {
       expect(
         reconcileNodeNameReferences({ template, dialerProxyGroups }, { nodes: [] })
           .dialerProxyGroups[0].relayNodes
-      ).toEqual(["节点选择", "默认分流"]);
+      ).toEqual(["🚀 节点选择", "⚡ 自动选择", "🤖 AI 服务"]);
     }
   });
 

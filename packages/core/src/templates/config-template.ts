@@ -122,6 +122,8 @@ export function validateSubBoostTemplateConfig(value: unknown): ValidationResult
     customRuleSets: ruleModel.customRuleSets,
     builtinRuleEdits: ruleModel.builtinRuleEdits,
     proxyGroupNameOverrides: proxyGroupNameOverrides.value,
+    experimentalCnUseCnRuleSet: experimentalCnUseCnRuleSet.value,
+    cnIpNoResolve: cnIpNoResolve.value,
     ruleOrder: ruleOrder.value,
     // 排序归一化必须按同一模式过滤规则键，否则通用模式会把专属键当成未知键丢掉
     ruleMode: ruleMode.value,

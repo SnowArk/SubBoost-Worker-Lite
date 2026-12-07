@@ -274,7 +274,7 @@ describe("public core branch coverage regressions", () => {
           },
         ],
         builtinRuleEdits: {
-          "module:cn:geo-cn": {
+          "module:cn:cn-ip": {
             target: "Custom Stream",
             enabled: false,
           },
@@ -355,7 +355,7 @@ describe("public core branch coverage regressions", () => {
         { dialerProxyGroups: [{ id: "dialer", name: "Dialer", type: "select", relayNodes: [123], targetNodes: [] }] },
         { builtinRuleEdits: [] },
         { builtinRuleEdits: { "module:missing:rule": { enabled: false } } },
-        { builtinRuleEdits: { "module:cn:geolocation-cn": "bad" } },
+        { builtinRuleEdits: { "module:cn:cn-ip": "bad" } },
         { proxyGroupNameOverrides: { select: 123 } },
         { ruleOrder: [123] },
         { dnsYaml: 123 },
