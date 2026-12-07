@@ -193,6 +193,22 @@ describe("规则子页的草稿", () => {
   });
 });
 
+describe("基础和 DNS 子页", () => {
+  it("修改 YAML 与端口后触发保存条，填入模板后与高级 JSON 共用同一份草稿", async () => {
+    const onSave = vi.fn(async (_config: Record<string, unknown>) => {});
+    const { container } = renderPanel({ section: "base", onSave });
+    expect(saveBar(container)).toBeNull();
+
+    const yamlInput = screen.getByLabelText("基础和 DNS 配置 YAML");
+    fireEvent.change(yamlInput, { target: { value: "mixed-port: 7899\n" } });
+    expect(saveBar(container)).not.toBeNull();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect((onSave.mock.calls[0][0] as Record<string, unknown>).dnsYaml).toBe("mixed-port: 7899\n");
+  });
+});
+
 describe("高级 JSON 子页", () => {
   it("JSON 写坏时不能切回可视化、也不能保存，修好后恢复", () => {
     const onSectionChange = vi.fn();

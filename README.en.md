@@ -13,7 +13,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Cloudflare%20Workers%20%2B%20KV-4B5563?style=flat-square" alt="Platform: Cloudflare Workers + KV">
-  <img src="https://img.shields.io/badge/version-1.12.0-F59E0B?style=flat-square" alt="Version 1.12.0">
+  <img src="https://img.shields.io/badge/version-1.13.0-F59E0B?style=flat-square" alt="Version 1.13.0">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-22C55E?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.23.4-3776AB?style=flat-square" alt="Node version requirement">
 </p>

@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.12.0" },
+  app: { name: "SubBoost Lite", version: "1.13.0" },
   sources: [
     {
       id: "s1",
@@ -92,7 +92,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.12.0");
+    expect(html).toContain("v1.13.0");
     expect(html).toContain("content");
   });
 
@@ -560,6 +560,23 @@ describe("admin UI rendering", () => {
     expect(html).not.toContain("MATCH,🐟 漏网之鱼");
     // 没有修改时不挂载保存条
     expect(html).not.toContain("data-config-save-bar");
+  });
+
+  it("renders the config base & DNS section", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(ConfigPanel, {
+        state: STATE,
+        section: "base",
+        onSectionChange: () => {},
+        onSave: noopAsync,
+        onReset: noopAsync,
+      })
+    );
+    expect(html).toContain("基础运行参数");
+    expect(html).toContain("基础和DNS配置");
+    expect(html).toContain('aria-label="混合端口"');
+    expect(html).toContain('aria-label="基础和 DNS 配置 YAML"');
+    expect(html).not.toContain("分流代理组");
   });
 
   it("renders the config JSON section with the raw text", () => {

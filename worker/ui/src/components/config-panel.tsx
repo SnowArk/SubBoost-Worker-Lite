@@ -12,6 +12,7 @@ import { readChains } from "../lib/chain-editor";
 import { isConfigChanged, reconcileWithBaseline, type ConfigRecord } from "../lib/rule-editor";
 import type { ConfigSection } from "../lib/routes";
 import type { AppState, ConfigPreview, SourceNodesResponse, SubscriptionNodesResponse } from "../lib/types";
+import { ConfigBaseSection } from "./config-base-section";
 import { ConfigChainsSection } from "./config-chains-section";
 import { ConfigNodesSection } from "./config-nodes-section";
 import { ConfigRulesSection } from "./config-rules-section";
@@ -39,6 +40,7 @@ const SECTION_OPTIONS: Array<{ id: ConfigSection; label: string }> = [
   { id: "rules", label: "规则" },
   { id: "nodes", label: "节点排序" },
   { id: "chains", label: "链式代理" },
+  { id: "base", label: "基础和 DNS" },
   { id: "json", label: "高级 JSON" },
 ];
 /** tabpanel 的可访问名与分段控件用同一套文案 */
@@ -46,6 +48,7 @@ const SECTION_LABELS: Record<ConfigSection, string> = {
   rules: "规则",
   nodes: "节点排序",
   chains: "链式代理",
+  base: "基础和 DNS",
   json: "高级 JSON",
 };
 const PREVIEW_DEBOUNCE_MS = 600;
@@ -359,13 +362,20 @@ export function ConfigPanel({
             onChange={applyVisual}
           />
         ) : null}
+        {activeSection === "base" ? (
+          <ConfigBaseSection
+            config={draft}
+            previewError={preview.status === "error" ? preview.message : null}
+            onChange={applyVisual}
+          />
+        ) : null}
         {activeSection === "json" ? (
           <Card>
             <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
               <div className="space-y-1">
                 <CardTitle>高级 JSON</CardTitle>
                 <p className="text-xs leading-relaxed text-fg-45">
-                  与「规则」「链式代理」共用同一份草稿：可视化不认识的字段在这里原样保留。JSON 写坏时不能切回可视化，也不能保存。
+                  与「规则」「节点排序」「链式代理」「基础和 DNS」共用同一份草稿：日常配置无需修改这里，仅用于查看原始 JSON 或调整暂未提供界面的字段。JSON 写坏时不能切回可视化，也不能保存。
                 </p>
               </div>
               <Button

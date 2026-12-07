@@ -37,6 +37,20 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.13.0",
+    date: "2026-12-07",
+    title: "新增「基础和 DNS」配置页面，可视化管理端口、局域网开关与自定义 YAML",
+    sections: [
+      {
+        label: "新增",
+        items: [
+          "「生成配置」新增「基础和 DNS」子页（`#/config/base`）：支持直接修改混合端口（`mixed-port`）与允许局域网连接（`allow-lan`）开关，提供与原版 subboost 一致的「基础和DNS配置」YAML 编辑器（`dnsYaml`），并支持一键填入当前默认配置模板或清空恢复自动生成。",
+          "在编辑基础和 DNS YAML 时提供实时语法与禁用段校验（禁止写入 `proxies`、`proxy-groups`、`rule-providers`、`rules`），无需再手动到「高级 JSON」转义拼接多行 YAML。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.12.0",
     date: "2026-12-07",
     title: "接入原版 36 个分流代理组、.mrs 规则集与自定义代理组管理",

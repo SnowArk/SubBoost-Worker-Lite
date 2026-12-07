@@ -930,6 +930,9 @@ const VISUAL_FIELDS = [
   "ruleMode",
   "cnIpNoResolve",
   "experimentalCnUseCnRuleSet",
+  "mixedPort",
+  "allowLan",
+  "dnsYaml",
 ] as const;
 type VisualField = (typeof VISUAL_FIELDS)[number];
 
@@ -974,6 +977,17 @@ function semanticValue(config: ConfigRecord, field: VisualField): string {
       return String(readBoolean(config.cnIpNoResolve, DEFAULT_SUBBOOST_CONFIG.cnIpNoResolve));
     case "experimentalCnUseCnRuleSet":
       return String(readBoolean(config.experimentalCnUseCnRuleSet, DEFAULT_SUBBOOST_CONFIG.experimentalCnUseCnRuleSet));
+    case "mixedPort": {
+      const raw = config.mixedPort;
+      const valid = typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= 65535;
+      return String(valid ? raw : DEFAULT_SUBBOOST_CONFIG.mixedPort);
+    }
+    case "allowLan":
+      return String(readBoolean(config.allowLan, DEFAULT_SUBBOOST_CONFIG.allowLan));
+    case "dnsYaml": {
+      const text = typeof config.dnsYaml === "string" ? config.dnsYaml : "";
+      return text.trim() === "" ? "" : text;
+    }
   }
 }
 

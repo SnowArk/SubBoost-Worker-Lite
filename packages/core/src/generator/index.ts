@@ -2,7 +2,12 @@
  * Clash 配置生成器 - 浏览器端运行
  */
 
-import yaml from "js-yaml";
+import {
+  BaseConfigYamlError,
+  assertNoGeneratedSectionsInBaseConfig,
+  normalizeBaseConfigPatch,
+  parseBaseConfigYaml,
+} from "@subboost/core/config/base-yaml";
 import {
   buildDefaultBaseConfigPatch,
   buildDefaultUserConfig,
@@ -38,7 +43,7 @@ import type {
   UserConfig,
 } from "@subboost/core/types/config";
 import type { DialerProxyGroup } from "@subboost/core/types/template-config";
-import { collectDnsPolicyEntries, configToYaml } from "./yaml";
+import { configToYaml } from "./yaml";
 import { isMihomoSupportedProxyNode, normalizeMihomoVlessForGeneration } from "../mihomo/proxy-sanitizer";
 import { getValidDialerRelayGroupNames } from "../subscription/dialer-relay-group-names";
 import { activeProxyChains, resolveProxyChains, type ResolvedProxyChain } from "../subscription/chain-nodes";
@@ -61,94 +66,11 @@ export interface GenerateOptions {
   groupListeners?: GroupListenerBinding[];
 }
 
-type BaseConfig = Record<string, unknown>;
-
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-export class BaseConfigYamlError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "BaseConfigYamlError";
-  }
-}
-
-function formatYamlParseError(error: unknown): string {
-  if (error && typeof error === "object") {
-    const record = error as {
-      reason?: unknown;
-      message?: unknown;
-      mark?: { line?: unknown; column?: unknown };
-    };
-    const reason = typeof record.reason === "string"
-      ? record.reason
-      : typeof record.message === "string"
-        ? record.message
-        : String(error);
-    const line = typeof record.mark?.line === "number" ? record.mark.line + 1 : null;
-    const column = typeof record.mark?.column === "number" ? record.mark.column + 1 : null;
-    return line && column ? `${reason}（第 ${line} 行，第 ${column} 列）` : reason;
-  }
-  return String(error);
-}
-
-/**
- * 解析用户自定义的基础和DNS配置 YAML
- */
-function parseBaseConfigYaml(configYaml: string): BaseConfig {
-  try {
-    const parsed = yaml.load(configYaml) as unknown;
-    if (!isPlainObject(parsed)) {
-      throw new BaseConfigYamlError("基础和 DNS 配置必须是 YAML 对象（顶层 key/value 映射），不能是字符串、数组、数字、布尔值或 null。");
-    }
-    return parsed as BaseConfig;
-  } catch (error) {
-    if (error instanceof BaseConfigYamlError) throw error;
-    throw new BaseConfigYamlError(`基础和 DNS 配置 YAML 解析失败：${formatYamlParseError(error)}`);
-  }
-}
-
-const GENERATED_CONFIG_SECTION_KEYS = new Set(["proxies", "proxy-groups", "rule-providers", "rules"]);
-
-function assertNoGeneratedSectionsInBaseConfig(baseConfig: Record<string, unknown>) {
-  const conflicts = [...GENERATED_CONFIG_SECTION_KEYS].filter((key) => baseConfig[key] !== undefined);
-  if (conflicts.length === 0) return;
-  throw new BaseConfigYamlError(
-    `基础和 DNS 配置不能包含 ${conflicts.join(", ")}；这些段由 SubBoost 根据节点、代理组和规则生成。`
-  );
-}
-
-function omitGeneratedSections(baseConfig: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(baseConfig).filter(
-      ([key, value]) => value !== undefined && !GENERATED_CONFIG_SECTION_KEYS.has(key)
-    )
-  );
-}
-
-function normalizeBaseConfigPatch(baseConfig: Record<string, unknown>): Record<string, unknown> {
-  const patch = omitGeneratedSections(baseConfig);
-  const dnsPolicyEntries = collectDnsPolicyEntries(patch["nameserver-policy"]);
-  if (dnsPolicyEntries.length === 0) return patch;
-
-  const { ["nameserver-policy"]: _topLevelPolicy, ...withoutTopLevelPolicy } = patch;
-  const dns = withoutTopLevelPolicy.dns;
-  if (dns !== undefined && !isPlainObject(dns)) {
-    throw new BaseConfigYamlError("基础和 DNS 配置中的 dns 必须是对象，才能合并顶层 nameserver-policy。");
-  }
-  if (isPlainObject(dns) && dns["nameserver-policy"] !== undefined) {
-    return withoutTopLevelPolicy;
-  }
-
-  return {
-    ...withoutTopLevelPolicy,
-    dns: {
-      ...(isPlainObject(dns) ? dns : {}),
-      "nameserver-policy": Object.fromEntries(dnsPolicyEntries),
-    },
-  };
-}
+export { BaseConfigYamlError };
 
 /**
  * Clash 要求 proxies.name 全局唯一，否则会报 duplicate name。
