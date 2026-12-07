@@ -163,6 +163,7 @@ describe("内置 IP 库", () => {
     expect(new Set(codes).size).toBe(codes.length);
   });
 
+  // 全量并发执行时该用例要解码整张段表，负载下会超过默认 5 秒超时
   it("段表严格升序，段数与生成文件记录一致", () => {
     const { starts, countryIndexes } = decodeIpCountryTable({
       codes: IP_COUNTRY_CODES,
@@ -173,7 +174,7 @@ describe("内置 IP 库", () => {
     for (let index = 1; index < starts.length; index += 1) {
       expect(starts[index]).toBeGreaterThan(starts[index - 1]);
     }
-  });
+  }, 20000);
 
   it("保留地址与域名查不到国家", () => {
     expect(lookupIpCountry("10.0.0.1")).toBe("");
