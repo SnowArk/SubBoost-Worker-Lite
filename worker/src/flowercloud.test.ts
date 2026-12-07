@@ -398,7 +398,7 @@ describe("activateFlowerCloudSubscription with flaresolverrUrl", () => {
 
     expect(result).toEqual({
       ok: false,
-      error: "花云激活接口未返回 success，请检查套餐详情页 URL 是否正确",
+      error: "花云激活接口未返回 success，实际响应片段：<html>login page</html>",
     });
   });
 

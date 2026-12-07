@@ -444,8 +444,15 @@ async function activateViaFlareSolverr(
       true,
       deps.fetchImpl
     );
-    if ((activate.solution?.response ?? "").trim() !== "success") {
-      return { ok: false, error: "花云激活接口未返回 success，请检查套餐详情页 URL 是否正确" };
+    const activateBody = (activate.solution?.response ?? "").trim();
+    if (activateBody !== "success") {
+      // 附带脱敏后的响应片段，用于区分未登录、已激活还是套餐参数错误
+      const snippet = activateBody
+        .replace(/\s+/g, " ")
+        .replace(/[0-9a-f]{16,}/gi, "<hex>")
+        .replace(/[\w.+-]+@[\w.-]+\.[\w.-]+/g, "<email>")
+        .slice(0, 160);
+      return { ok: false, error: `花云激活接口未返回 success，实际响应片段：${snippet || "（空）"}` };
     }
     return { ok: true, cachedSession: false };
   } catch (err) {

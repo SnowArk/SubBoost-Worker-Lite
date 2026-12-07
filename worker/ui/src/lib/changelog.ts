@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.17.2",
+    date: "2026-12-07",
+    title: "花云激活失败时附带脱敏响应片段",
+    sections: [
+      {
+        label: "变更",
+        items: [
+          "「激活接口未返回 success」的刷新失败报错现在附带页面实际响应的脱敏片段，便于区分未登录、已激活还是套餐参数错误。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.17.1",
     date: "2026-12-07",
     title: "修复经 FlareSolverr 激活时创建会话被误判失败",
