@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.17.5",
+    date: "2026-12-07",
+    title: "花云登录被限流时立即停止并明确报错",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "登录请求被限流（HTTP 429）或未发生跳转时，不再当作已登录继续调用激活接口，而是立即停止并返回明确的限流提示；此前这类情况会一路走到激活步骤并误报「未返回 success」。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.17.4",
     date: "2026-12-07",
     title: "花云激活返回整页时自动分类失败原因",

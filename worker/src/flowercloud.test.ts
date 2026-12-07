@@ -462,6 +462,31 @@ describe("activateFlowerCloudSubscription with flaresolverrUrl", () => {
     }
   });
 
+  it("reports rate limiting and skips activation when login answers 429 without redirect", async () => {
+    const { fetchImpl, calls } = createFlareSolverrMock((payload) => {
+      if (payload.cmd === "request.post") {
+        return flareSolverrOk({
+          url: "https://panel.example.com/dologin.php",
+          status: 200,
+          response: "<html><head><title>429</title></head><body>error</body></html>",
+        });
+      }
+      if (payload.cmd === "request.get" && payload.url?.endsWith("/clientarea.php")) {
+        return flareSolverrOk({ url: payload.url, status: 200, response: `<input name="token" value="${TOKEN_HEX}">` });
+      }
+      return flareSolverrSessionOk("Session created successfully.");
+    });
+
+    const result = await activateFlowerCloudSubscription(input, { fetchImpl });
+
+    expect(result).toEqual({
+      ok: false,
+      error: "花云登录请求被限流（HTTP 429），已停止本次刷新；请降低手动刷新频率，等限流窗口过后自动恢复",
+    });
+    // 被限流后不得再调用激活接口
+    expect(calls.filter((call) => call.payload.url?.includes("ActivateSublink"))).toHaveLength(0);
+  });
+
   it("surfaces a 403 hint when the endpoint keeps rejecting requests", async () => {
     const { fetchImpl } = createFlareSolverrMock(() => new Response("Access denied", { status: 403 }));
 

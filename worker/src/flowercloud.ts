@@ -459,8 +459,22 @@ async function activateViaFlareSolverr(
       true,
       deps.fetchImpl
     );
-    if ((login.solution?.url ?? "").toLowerCase().includes("incorrect=true")) {
+    const loginLanded = login.solution?.url ?? "";
+    const loginHtml = login.solution?.response ?? "";
+    const loginLower = loginHtml.toLowerCase();
+    if (loginLanded.toLowerCase().includes("incorrect=true")) {
       return { ok: false, error: "花云登录失败：账号或密码错误" };
+    }
+    // 登录成功必然发生 302 跳转离开 dologin.php；落点仍在原地说明请求被
+    // 限流或拦截（如 HTTP 429 页面），此时绝不能当作已登录继续激活
+    if (/dologin\.php/i.test(loginLanded) || loginLower.includes("429") || loginLower.includes("too many requests")) {
+      const rateLimited = loginLower.includes("429") || loginLower.includes("too many requests");
+      return {
+        ok: false,
+        error: rateLimited
+          ? "花云登录请求被限流（HTTP 429），已停止本次刷新；请降低手动刷新频率，等限流窗口过后自动恢复"
+          : "花云登录未生效：登录请求没有发生跳转，已停止本次刷新",
+      };
     }
 
     // 步骤 3：调用订阅激活接口，页面正文去空白后必须恰好是 success。
