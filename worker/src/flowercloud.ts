@@ -298,6 +298,7 @@ async function callFlareSolverr(
   payload: Record<string, unknown>,
   access: FlareSolverrAccessCredentials | undefined,
   timeoutMs: number,
+  requireSolution: boolean,
   fetchImpl: typeof fetch
 ): Promise<FlareSolverrResponseBody> {
   const response = await fetchImpl(endpointUrl, {
@@ -332,8 +333,13 @@ async function callFlareSolverr(
   } catch {
     throw new FlareSolverrCallError("FlareSolverr 返回了无法解析的响应");
   }
-  if (parsed.status !== "ok" || !parsed.solution) {
+  if (parsed.status !== "ok") {
     throw new FlareSolverrCallError(`FlareSolverr 执行失败：${parsed.message ?? "未知错误"}`);
+  }
+  // 只有 request.get / request.post 会携带页面结果；sessions.create 与
+  // sessions.destroy 的成功响应没有 solution 字段，不能据此判定失败。
+  if (requireSolution && !parsed.solution) {
+    throw new FlareSolverrCallError("FlareSolverr 未返回页面结果（solution），无法继续激活流程");
   }
   return parsed;
 }
@@ -374,6 +380,7 @@ async function activateViaFlareSolverr(
       { cmd: "sessions.create", session },
       access,
       httpBudget(),
+      false,
       deps.fetchImpl
     );
     sessionCreated = true;
@@ -391,6 +398,7 @@ async function activateViaFlareSolverr(
         },
         access,
         httpBudget(),
+        true,
         deps.fetchImpl
       );
       token = extractFlowerCloudCsrfToken(page.solution?.response ?? "");
@@ -415,6 +423,7 @@ async function activateViaFlareSolverr(
       },
       access,
       httpBudget(),
+      true,
       deps.fetchImpl
     );
     if ((login.solution?.url ?? "").toLowerCase().includes("incorrect=true")) {
@@ -432,6 +441,7 @@ async function activateViaFlareSolverr(
       },
       access,
       httpBudget(),
+      true,
       deps.fetchImpl
     );
     if ((activate.solution?.response ?? "").trim() !== "success") {
@@ -454,6 +464,7 @@ async function activateViaFlareSolverr(
         { cmd: "sessions.destroy", session },
         access,
         FLARESOLVERR_HTTP_TIMEOUT_MS,
+        false,
         deps.fetchImpl
       ).catch(() => undefined);
     }

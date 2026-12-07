@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.17.1",
+    date: "2026-12-07",
+    title: "修复经 FlareSolverr 激活时创建会话被误判失败",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "修复经 FlareSolverr 激活时报「FlareSolverr 执行失败：Session created successfully.」的问题：会话创建与销毁指令的成功响应不含页面结果字段，现仅在实际打开页面与提交表单的步骤要求该字段。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.17.0",
     date: "2026-12-07",
     title: "花云自动激活支持经 FlareSolverr 过人机认证",

@@ -245,6 +245,14 @@ function flareSolverrOk(solution: Record<string, unknown>): Response {
   });
 }
 
+/** sessions.create / sessions.destroy 的真实成功响应不含 solution 字段。 */
+function flareSolverrSessionOk(message: string): Response {
+  return new Response(JSON.stringify({ status: "ok", message }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
 /** 按 cmd 分发 FlareSolverr 响应，并记录每次调用的请求体与请求头。 */
 function createFlareSolverrMock(
   handler: (payload: RecordedFlareSolverrCall["payload"]) => Response
@@ -271,7 +279,7 @@ describe("activateFlowerCloudSubscription with flaresolverrUrl", () => {
   it("runs create → get → post → get → destroy with one session and sends browser UA plus Access headers", async () => {
     const store = createMemorySessionStore();
     const { fetchImpl, calls } = createFlareSolverrMock((payload) => {
-      if (payload.cmd === "sessions.create") return flareSolverrOk({});
+      if (payload.cmd === "sessions.create") return flareSolverrSessionOk("Session created successfully.");
       if (payload.cmd === "request.get" && payload.url?.endsWith("/clientarea.php")) {
         return flareSolverrOk({
           url: "https://panel.example.com/clientarea.php",
@@ -289,7 +297,7 @@ describe("activateFlowerCloudSubscription with flaresolverrUrl", () => {
       if (payload.cmd === "request.get" && payload.url?.includes("ActivateSublink")) {
         return flareSolverrOk({ url: payload.url, status: 200, response: "success" });
       }
-      if (payload.cmd === "sessions.destroy") return flareSolverrOk({});
+      if (payload.cmd === "sessions.destroy") return flareSolverrSessionOk("Session destroyed successfully.");
       return new Response("unexpected", { status: 404 });
     });
 
@@ -328,7 +336,7 @@ describe("activateFlowerCloudSubscription with flaresolverrUrl", () => {
     let loginPageRequests = 0;
     const { fetchImpl, calls } = createFlareSolverrMock((payload) => {
       if (payload.cmd === "sessions.create" || payload.cmd === "sessions.destroy") {
-        return flareSolverrOk({});
+        return flareSolverrSessionOk("Session created successfully.");
       }
       if (payload.cmd === "request.get" && payload.url?.endsWith("/clientarea.php")) {
         loginPageRequests += 1;
@@ -363,7 +371,7 @@ describe("activateFlowerCloudSubscription with flaresolverrUrl", () => {
       if (payload.cmd === "request.get" && payload.url?.endsWith("/clientarea.php")) {
         return flareSolverrOk({ url: payload.url, status: 200, response: `<input name="token" value="${TOKEN_HEX}">` });
       }
-      return flareSolverrOk({});
+      return flareSolverrSessionOk("Session created successfully.");
     });
 
     const result = await activateFlowerCloudSubscription(input, { fetchImpl });
@@ -380,7 +388,10 @@ describe("activateFlowerCloudSubscription with flaresolverrUrl", () => {
       if (payload.cmd === "request.get") {
         return flareSolverrOk({ url: payload.url, status: 200, response: `<input name="token" value="${TOKEN_HEX}">` });
       }
-      return flareSolverrOk({});
+      if (payload.cmd === "request.post") {
+        return flareSolverrOk({ url: "https://panel.example.com/clientarea.php", status: 200, response: "" });
+      }
+      return flareSolverrSessionOk("Session created successfully.");
     });
 
     const result = await activateFlowerCloudSubscription(input, { fetchImpl });
