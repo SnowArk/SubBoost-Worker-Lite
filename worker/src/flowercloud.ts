@@ -446,13 +446,24 @@ async function activateViaFlareSolverr(
     );
     const activateBody = (activate.solution?.response ?? "").trim();
     if (activateBody !== "success") {
-      // 附带脱敏后的响应片段，用于区分未登录、已激活还是套餐参数错误
-      const snippet = activateBody
+      // 附带落点地址与页面标题，用于区分未登录、已激活还是套餐参数错误；
+      // 落点不含协议与域名，避免被刷新状态的报错脱敏规则整段剔除
+      const landedPath = (activate.solution?.url ?? "").replace(/^https?:\/\/[^/]+/i, "");
+      const pageTitle =
+        activateBody.match(/<title[^>]*>([\s\S]{0,150}?)<\/title>/i)?.[1]?.trim().slice(0, 80) ?? "";
+      const fallback = activateBody
         .replace(/\s+/g, " ")
         .replace(/[0-9a-f]{16,}/gi, "<hex>")
         .replace(/[\w.+-]+@[\w.-]+\.[\w.-]+/g, "<email>")
-        .slice(0, 160);
-      return { ok: false, error: `花云激活接口未返回 success，实际响应片段：${snippet || "（空）"}` };
+        .slice(0, 100);
+      const detail = [
+        landedPath ? `落点 ${landedPath}` : "",
+        pageTitle ? `标题「${pageTitle}」` : "",
+        !pageTitle && fallback ? `片段 ${fallback}` : "",
+      ]
+        .filter(Boolean)
+        .join("，");
+      return { ok: false, error: `花云激活接口未返回 success（${detail || "响应为空"}）` };
     }
     return { ok: true, cachedSession: false };
   } catch (err) {

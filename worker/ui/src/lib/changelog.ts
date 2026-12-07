@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.17.3",
+    date: "2026-12-07",
+    title: "花云激活失败报错附带落点地址与页面标题",
+    sections: [
+      {
+        label: "变更",
+        items: [
+          "「激活接口未返回 success」的报错改为附带激活请求的落点地址与页面标题，便于一眼区分登录会话未保持、已激活或套餐参数问题。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.17.2",
     date: "2026-12-07",
     title: "花云激活失败时附带脱敏响应片段",

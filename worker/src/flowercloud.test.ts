@@ -383,7 +383,11 @@ describe("activateFlowerCloudSubscription with flaresolverrUrl", () => {
   it("fails when the activate endpoint does not return success", async () => {
     const { fetchImpl } = createFlareSolverrMock((payload) => {
       if (payload.cmd === "request.get" && payload.url?.includes("ActivateSublink")) {
-        return flareSolverrOk({ url: payload.url, status: 200, response: "<html>login page</html>" });
+        return flareSolverrOk({
+          url: "https://panel.example.com/clientarea.php",
+          status: 200,
+          response: "<html><head><title>Login - 客户中心</title></head><body>form</body></html>",
+        });
       }
       if (payload.cmd === "request.get") {
         return flareSolverrOk({ url: payload.url, status: 200, response: `<input name="token" value="${TOKEN_HEX}">` });
@@ -398,7 +402,7 @@ describe("activateFlowerCloudSubscription with flaresolverrUrl", () => {
 
     expect(result).toEqual({
       ok: false,
-      error: "花云激活接口未返回 success，实际响应片段：<html>login page</html>",
+      error: "花云激活接口未返回 success（落点 /clientarea.php，标题「Login - 客户中心」）",
     });
   });
 
