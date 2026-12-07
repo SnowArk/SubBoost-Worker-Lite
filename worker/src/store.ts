@@ -149,6 +149,7 @@ export function createStore(env: Env) {
       name: item.name,
       kind: item.kind,
       enabled: item.enabled,
+      ...(typeof item.refreshEnabled === "boolean" ? { refreshEnabled: item.refreshEnabled } : {}),
       ...(item.nodeRenames && Object.keys(item.nodeRenames).length > 0
         ? { nodeRenames: item.nodeRenames }
         : {}),
@@ -177,6 +178,7 @@ export function createStore(env: Env) {
       kind: stored.kind,
       ...(stored.kind === "remote" ? { url: payload } : { manualText: payload }),
       enabled: stored.enabled,
+      refreshEnabled: stored.refreshEnabled ?? stored.enabled,
       ...(stored.userAgent ? { userAgent: stored.userAgent } : {}),
       ...(stored.nodeRenames && Object.keys(stored.nodeRenames).length > 0
         ? { nodeRenames: stored.nodeRenames }
@@ -215,12 +217,15 @@ export function createStore(env: Env) {
       const nodeNameTemplate =
         input.nodeNameTemplate && input.nodeNameTemplate.length > 0 ? input.nodeNameTemplate : undefined;
       const nodeNameFilter = input.nodeNameFilter;
+      const enabled = input.enabled ?? true;
+      const refreshEnabled = typeof input.refreshEnabled === "boolean" ? input.refreshEnabled : undefined;
       stored.push({
         id,
         name: input.name,
         kind: input.kind,
         payloadEnc: await encryptString(payload, keys[0]),
-        enabled: input.enabled ?? true,
+        enabled,
+        ...(refreshEnabled !== undefined ? { refreshEnabled } : {}),
         ...(input.userAgent ? { userAgent: input.userAgent } : {}),
         ...(nodeRenames ? { nodeRenames } : {}),
         ...(nodeNameTemplate ? { nodeNameTemplate } : {}),

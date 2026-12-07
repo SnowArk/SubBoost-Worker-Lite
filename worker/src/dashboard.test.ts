@@ -114,8 +114,29 @@ describe("buildDashboardStats", () => {
     expect(stats.sources.enabled).toBe(1);
     expect(stats.nodes.total).toBe(1);
     expect(stats.nodes.protocols).toEqual([{ type: "ss", count: 1 }]);
-    expect(stats.sourceStats[1]).toMatchObject({ enabled: false, nodeCount: 2 });
+    expect(stats.sourceStats[1]).toMatchObject({ enabled: false, refreshEnabled: false, nodeCount: 2 });
     expect(stats.lastRun).toBeNull();
+  });
+
+  it("preserves independent refreshEnabled while excluding unsubscribed source from node totals", () => {
+    const enabled = source();
+    const refreshOnly = source({ id: "s2", name: "仅刷新源", enabled: false, refreshEnabled: true });
+    const snapshots = new Map<string, SnapshotRecord | null>([
+      ["s1", snapshot("s1", [node("a", "ss", 8001)])],
+      ["s2", snapshot("s2", [node("b", "trojan", 8443)])],
+    ]);
+
+    const stats = buildDashboardStats({
+      sources: [enabled, refreshOnly],
+      subscriptions: [],
+      status: null,
+      snapshots,
+      generatedAt: "2026-10-12T00:00:00.000Z",
+    });
+
+    expect(stats.sources.enabled).toBe(1);
+    expect(stats.nodes.total).toBe(1);
+    expect(stats.sourceStats[1]).toMatchObject({ enabled: false, refreshEnabled: true, nodeCount: 1 });
   });
 
   it("counts renamed nodes per source", () => {

@@ -616,3 +616,36 @@ describe("source nodeNameFilter API", () => {
     expect(rawBody.nodes.map((n) => n.name)).toEqual(["NodeA", "NodeB"]);
   });
 });
+
+describe("源刷新与订阅开关校验", () => {
+  it("rejects non-boolean refreshEnabled with 400 and persists independent flags", async () => {
+    const h = createHarness();
+    const invalidRes = await saveSources(h, [
+      { name: "Bad", kind: "manual", manualText: SS, enabled: true, refreshEnabled: "yes" },
+    ]);
+    expect(invalidRes.status).toBe(400);
+
+    const validRes = await saveSources(h, [
+      {
+        name: "SplitFlags",
+        kind: "remote",
+        url: "https://example.com/sub",
+        enabled: false,
+        refreshEnabled: true,
+      },
+    ]);
+    expect(validRes.status).toBe(200);
+    const saved = (await validRes.json()) as { sources: Array<{ id: string; enabled: boolean; refreshEnabled?: boolean }> };
+    expect(saved.sources[0]).toMatchObject({ enabled: false, refreshEnabled: true });
+
+    const stateRes = await route(apiRequest("/api/state"), h.env, h.deps);
+    expect(stateRes.status).toBe(200);
+    const stateBody = (await stateRes.json()) as { sources: Array<{ enabled: boolean; refreshEnabled?: boolean }> };
+    expect(stateBody.sources[0]).toMatchObject({ enabled: false, refreshEnabled: true });
+
+    const nodesRes = await route(apiRequest(`/api/sources/${saved.sources[0].id}/nodes`), h.env, h.deps);
+    expect(nodesRes.status).toBe(200);
+    const nodesBody = (await nodesRes.json()) as { source: { enabled: boolean; refreshEnabled?: boolean } };
+    expect(nodesBody.source).toMatchObject({ enabled: false, refreshEnabled: true });
+  });
+});

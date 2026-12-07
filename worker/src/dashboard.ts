@@ -1,4 +1,4 @@
-import type { SnapshotRecord, SourceDto, StatusRecord, SubscriptionDto } from "./types";
+import { isSourceRefreshEnabled, type SnapshotRecord, type SourceDto, type StatusRecord, type SubscriptionDto } from "./types";
 import { normalizeNodeNameFilterConfig, resolveNodeNameFilter } from "@subboost/core/subscription/node-name-filter";
 import { countRenamedNodes, protocolBreakdown } from "./node-renames";
 
@@ -9,6 +9,7 @@ export type DashboardSourceStat = {
   name: string;
   kind: SourceDto["kind"];
   enabled: boolean;
+  refreshEnabled?: boolean;
   nodeCount: number;
   renamedCount: number;
   fetchedAt: string | null;
@@ -66,6 +67,7 @@ function summarizeSource(
     name: source.name,
     kind: source.kind,
     enabled: source.enabled,
+    refreshEnabled: isSourceRefreshEnabled(source),
     nodeCount: nodes.length,
     renamedCount: countRenamedNodes(nodes, source.nodeRenames, source.nodeNameTemplate, source.name),
     fetchedAt: snapshot?.fetchedAt ?? null,

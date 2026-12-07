@@ -602,7 +602,7 @@ export function SubscriptionsPanel({
               />
               {bindAllSources ? (
                 <p className="text-xs text-fg-45">
-                  当前 {state.sources.length} 个源，其中 {state.sources.filter((source) => source.enabled).length} 个已启用。
+                  当前 {state.sources.length} 个源，其中 {state.sources.filter((source) => source.enabled).length} 个参与订阅。
                 </p>
               ) : (
                 <>
@@ -647,7 +647,7 @@ export function SubscriptionsPanel({
                             </span>
                             <span className="text-xs text-fg-45">
                               {source.kind === "remote" ? "远程" : "手动"}
-                              {source.enabled ? "" : " · 已停用"}
+                              {source.enabled ? "" : " · 不进订阅"}
                             </span>
                           </button>
                         </MotionItem>

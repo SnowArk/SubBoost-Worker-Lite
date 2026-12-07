@@ -191,6 +191,13 @@ async function validateSources(input: unknown): Promise<SourceInput[]> {
       );
     }
 
+    if (item.refreshEnabled !== undefined && typeof item.refreshEnabled !== "boolean") {
+      throw new ApiError(400, "VALIDATION_ERROR", `${prefix}refreshEnabled 必须是布尔值`);
+    }
+
+    const enabled = item.enabled !== false;
+    const refreshEnabled = typeof item.refreshEnabled === "boolean" ? item.refreshEnabled : undefined;
+
     const nodeRenames = sanitizeNodeRenames(item.nodeRenames);
     const nodeNameTemplate = readNodeNameTemplate(item.nodeNameTemplate, prefix);
     const nodeNameFilter = readSourceNodeNameFilter(item.nodeNameFilter, prefix);
@@ -205,7 +212,8 @@ async function validateSources(input: unknown): Promise<SourceInput[]> {
         name,
         kind,
         url,
-        enabled: item.enabled !== false,
+        enabled,
+        ...(refreshEnabled !== undefined ? { refreshEnabled } : {}),
         ...(userAgent ? { userAgent } : {}),
         ...(nodeRenames ? { nodeRenames } : {}),
         ...(nodeNameTemplate ? { nodeNameTemplate } : {}),
@@ -249,7 +257,8 @@ async function validateSources(input: unknown): Promise<SourceInput[]> {
       name,
       kind,
       manualText,
-      enabled: item.enabled !== false,
+      enabled,
+      ...(refreshEnabled !== undefined ? { refreshEnabled } : {}),
       ...(userAgent ? { userAgent } : {}),
       ...(nodeRenames ? { nodeRenames } : {}),
       ...(nodeNameTemplate ? { nodeNameTemplate } : {}),
@@ -548,6 +557,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
         name: source.name,
         kind: source.kind,
         enabled: source.enabled,
+        refreshEnabled: source.refreshEnabled ?? source.enabled,
         nodeRenames: source.nodeRenames ?? {},
         nodeNameTemplate: source.nodeNameTemplate ?? "",
         ...(source.nodeNameFilter ? { nodeNameFilter: source.nodeNameFilter } : {}),

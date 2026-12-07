@@ -1,0 +1,135 @@
+// @vitest-environment jsdom
+import * as React from "react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ConfirmDialogHost } from "@subboost/ui/components/ui/confirm-dialog";
+import type { AppState, ParseNodesResponse, SourceInput, SourceNodesResponse } from "../lib/types";
+import { SourcesPanel } from "./sources-panel";
+
+class ResizeObserverStub {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  cleanup();
+});
+
+function buildState(): AppState {
+  return {
+    app: { name: "SubBoost Lite", version: "0.0.0" },
+    sources: [
+      {
+        id: "s1",
+        name: "主机场",
+        kind: "remote",
+        url: "https://example.com/sub?token=<token>",
+        enabled: true,
+        refreshEnabled: false,
+        createdAt: "2026-10-01T00:00:00.000Z",
+        updatedAt: "2026-10-01T00:00:00.000Z",
+      },
+      {
+        id: "s2",
+        name: "备份机场",
+        kind: "remote",
+        url: "https://example.org/sub?token=<token>",
+        enabled: false,
+        refreshEnabled: true,
+        createdAt: "2026-10-01T00:00:00.000Z",
+        updatedAt: "2026-10-01T00:00:00.000Z",
+      },
+    ],
+    subscriptions: [],
+    config: {},
+    configIsDefault: true,
+    status: null,
+  };
+}
+
+const noopParse = async (): Promise<ParseNodesResponse> => ({
+  nodes: [],
+  totalParsed: 0,
+  totalFailed: 0,
+  errors: [],
+});
+
+const noopLoad = async (sourceId: string): Promise<SourceNodesResponse> => ({
+  source: { id: sourceId, name: "主机场", kind: "remote", enabled: true, refreshEnabled: false, nodeRenames: {} },
+  fetchedAt: null,
+  nodeCount: 0,
+  renamedCount: 0,
+  nodes: [],
+  parseErrors: [],
+});
+
+describe("SourcesPanel 刷新与订阅双开关", () => {
+  it("displays separate refresh and subscription badges on source cards", () => {
+    render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(ConfirmDialogHost),
+        React.createElement(SourcesPanel, {
+          state: buildState(),
+          onSave: async () => {},
+          onReorder: async () => {},
+          onParseNodes: noopParse,
+          onLoadNodes: noopLoad,
+        })
+      )
+    );
+
+    expect(screen.getAllByText("跳过刷新").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("参与订阅").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("参与刷新").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("不进订阅").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("allows toggling refreshEnabled and enabled independently in edit dialog", async () => {
+    const onSave = vi.fn(async (_sources: SourceInput[]) => {});
+    render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(ConfirmDialogHost),
+        React.createElement(SourcesPanel, {
+          state: buildState(),
+          onSave,
+          onReorder: async () => {},
+          onParseNodes: noopParse,
+          onLoadNodes: noopLoad,
+        })
+      )
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑 主机场" }));
+
+    const refreshSwitch = await screen.findByRole("switch", { name: "参与刷新" });
+    const subSwitch = screen.getByRole("switch", { name: "参与订阅" });
+    expect(refreshSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(subSwitch.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(refreshSwitch);
+    fireEvent.click(subSwitch);
+
+    expect(refreshSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(subSwitch.getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+
+    const saved = onSave.mock.calls[0][0];
+    expect(saved[0]).toMatchObject({
+      id: "s1",
+      refreshEnabled: true,
+      enabled: false,
+    });
+  });
+});

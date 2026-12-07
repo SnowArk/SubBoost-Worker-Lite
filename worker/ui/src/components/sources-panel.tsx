@@ -59,6 +59,7 @@ type Draft = {
   manualText: string;
   userAgent: string;
   enabled: boolean;
+  refreshEnabled: boolean;
   nodeRenames: NodeRenames;
   nodeNameTemplate: string;
   nodeNameFilter: NodeNameFilterConfig;
@@ -82,6 +83,7 @@ function emptyDraft(): Draft {
     manualText: "",
     userAgent: "",
     enabled: true,
+    refreshEnabled: true,
     nodeRenames: {},
     nodeNameTemplate: "",
     nodeNameFilter: normalizeSourceFilterDraft(DEFAULT_NODE_NAME_FILTER_CONFIG),
@@ -97,6 +99,7 @@ function toDraft(source: SourceDto): Draft {
     manualText: source.manualText ?? "",
     userAgent: source.userAgent ?? "",
     enabled: source.enabled,
+    refreshEnabled: source.refreshEnabled ?? source.enabled,
     nodeRenames: { ...(source.nodeRenames ?? {}) },
     nodeNameTemplate: source.nodeNameTemplate ?? "",
     nodeNameFilter: normalizeSourceFilterDraft(source.nodeNameFilter),
@@ -110,6 +113,7 @@ function toInput(source: SourceDto): SourceInput {
     kind: source.kind,
     ...(source.kind === "remote" ? { url: source.url } : { manualText: source.manualText }),
     enabled: source.enabled,
+    ...(typeof source.refreshEnabled === "boolean" ? { refreshEnabled: source.refreshEnabled } : {}),
     ...(source.userAgent ? { userAgent: source.userAgent } : {}),
     ...(source.nodeRenames && Object.keys(source.nodeRenames).length > 0
       ? { nodeRenames: source.nodeRenames }
@@ -258,6 +262,7 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
       name: draft.name.trim(),
       kind: draft.kind,
       enabled: draft.enabled,
+      refreshEnabled: draft.refreshEnabled,
       ...(draft.userAgent.trim() ? { userAgent: draft.userAgent.trim() } : {}),
       ...(renames ? { nodeRenames: renames } : {}),
       ...(draft.nodeNameTemplate.trim() ? { nodeNameTemplate: draft.nodeNameTemplate.trim() } : {}),
@@ -427,9 +432,19 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
                         <Badge variant="secondary">
                           {source.kind === "remote" ? "远程" : "手动"}
                         </Badge>
-                        <Badge variant={source.enabled ? "success" : "outline"}>
-                          {source.enabled ? "启用" : "停用"}
-                        </Badge>
+                        {(() => {
+                          const refreshOn = source.refreshEnabled ?? source.enabled;
+                          return (
+                            <>
+                              <Badge variant={refreshOn ? "success" : "outline"}>
+                                {refreshOn ? "参与刷新" : "跳过刷新"}
+                              </Badge>
+                              <Badge variant={source.enabled ? "success" : "outline"}>
+                                {source.enabled ? "参与订阅" : "不进订阅"}
+                              </Badge>
+                            </>
+                          );
+                        })()}
                         {source.nodeNameFilter?.enabled ? <Badge variant="secondary">已筛选</Badge> : null}
                         {status?.ok === false ? <Badge variant="destructive">失败</Badge> : null}
                       </div>
@@ -561,12 +576,20 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
               />
             </FormField>
 
-            <SwitchField
-              label="启用该源"
-              description="停用后刷新与订阅生成都会跳过它。"
-              checked={draft.enabled}
-              onCheckedChange={(checked) => setDraft({ ...draft, enabled: checked })}
-            />
+            <div className="space-y-2">
+              <SwitchField
+                label="参与刷新"
+                description="开启后定时与手动刷新会更新该源的节点快照。"
+                checked={draft.refreshEnabled}
+                onCheckedChange={(checked) => setDraft({ ...draft, refreshEnabled: checked })}
+              />
+              <SwitchField
+                label="参与订阅"
+                description="开启后生成订阅时会自动包含该源的节点。"
+                checked={draft.enabled}
+                onCheckedChange={(checked) => setDraft({ ...draft, enabled: checked })}
+              />
+            </div>
 
             <SourceNodeFilterEditor
               value={draft.nodeNameFilter}

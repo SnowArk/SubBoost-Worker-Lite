@@ -14,6 +14,8 @@ export type SourceDto = {
   url?: string;
   manualText?: string;
   enabled: boolean;
+  /** 是否参与定时/手动刷新（缺省跟随 enabled） */
+  refreshEnabled?: boolean;
   userAgent?: string;
   nodeRenames?: NodeRenames;
   /** 批量改名规则（源级）：生成时求值，优先级低于 nodeRenames */
@@ -117,6 +119,7 @@ export type SourceInput = {
   url?: string;
   manualText?: string;
   enabled?: boolean;
+  refreshEnabled?: boolean;
   userAgent?: string;
   nodeRenames?: NodeRenames;
   nodeNameTemplate?: string;
@@ -151,6 +154,7 @@ export type SourceNodesResponse = {
     name: string;
     kind: SourceKind;
     enabled: boolean;
+    refreshEnabled?: boolean;
     nodeRenames: NodeRenames;
     nodeNameTemplate?: string;
     nodeNameFilter?: NodeNameFilterConfig;
@@ -194,6 +198,7 @@ export type DashboardSourceStat = {
   name: string;
   kind: SourceKind;
   enabled: boolean;
+  refreshEnabled?: boolean;
   nodeCount: number;
   renamedCount: number;
   fetchedAt: string | null;

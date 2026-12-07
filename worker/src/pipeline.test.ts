@@ -1337,3 +1337,93 @@ describe("绑定源被删光之后的订阅输出", () => {
     expect(proxiesFrom(after.cache.yaml).map((node) => node.name)).toEqual(["b"]);
   });
 });
+
+describe("源刷新与订阅开关拆分", () => {
+  let h: Harness;
+
+  beforeEach(async () => {
+    h = await createHarness();
+  });
+
+  it("开启参与刷新但关闭参与订阅时：定时刷新更新快照，订阅输出不包含该源节点", async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.includes("refresh-only")) {
+        return okResponse(base64Subscription([ssNode("refresh-only-node", 8388)]));
+      }
+      return okResponse(base64Subscription([ssNode("sub-node", 8389)]));
+    });
+    h.deps.fetchText = fetchImpl as unknown as PipelineDeps["fetchText"];
+
+    const sources = await h.store.saveSources([
+      {
+        name: "只刷新不进订阅",
+        kind: "remote",
+        url: "https://refresh-only.example.com/sub",
+        enabled: false,
+        refreshEnabled: true,
+      },
+      {
+        name: "正常源",
+        kind: "remote",
+        url: "https://sub.example.com/sub",
+        enabled: true,
+        refreshEnabled: true,
+      },
+    ]);
+
+    const refreshed = await refreshAll(h.deps, { trigger: "cron" });
+    expect("status" in refreshed).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const snapshot = await h.store.getSnapshot(sources[0].id);
+    expect(snapshot?.nodeCount).toBe(1);
+    expect(snapshot?.nodes[0].name).toBe("refresh-only-node");
+
+    const { token } = await h.store.createSubscription({ name: "默认订阅", sourceIds: [] });
+    const generated = await getOrGenerateSubscription(h.deps, token);
+    expect(generated.kind).toBe("ok");
+    if (generated.kind !== "ok") return;
+    expect(proxiesFrom(generated.cache.yaml).map((node) => node.name)).toEqual(["sub-node"]);
+  });
+
+  it("关闭参与刷新但开启参与订阅时：跳过刷新且不触发按需拉取，仍使用既有快照生成订阅", async () => {
+    const fetchImpl = vi.fn(async () => okResponse(base64Subscription([ssNode("updated", 8399)])));
+    h.deps.fetchText = fetchImpl as unknown as PipelineDeps["fetchText"];
+
+    const [source] = await h.store.saveSources([
+      {
+        name: "冻结快照源",
+        kind: "remote",
+        url: "https://frozen.example.com/sub",
+        enabled: true,
+        refreshEnabled: false,
+      },
+    ]);
+
+    const { token } = await h.store.createSubscription({ name: "默认订阅", sourceIds: [source.id] });
+
+    // 无快照时也不应触发按需远程拉取
+    const withoutSnapshot = await getOrGenerateSubscription(h.deps, token);
+    expect(withoutSnapshot.kind).toBe("no-nodes");
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    // 写入已有快照后，refreshAll 应跳过远程请求并保留原快照，订阅照常使用该快照
+    await h.store.putSnapshot({
+      sourceId: source.id,
+      nodes: [
+        { name: "frozen-node", type: "ss", server: "192.0.2.10", port: 8388, cipher: "aes-256-gcm", password: "x" },
+      ] as unknown as ParsedNode[],
+      nodeCount: 1,
+      fetchedAt: "2026-10-01T00:00:00.000Z",
+      parseErrors: [],
+    });
+
+    const refreshed = await refreshAll(h.deps, { trigger: "manual" });
+    expect("status" in refreshed).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const generated = await getOrGenerateSubscription(h.deps, token);
+    expect(generated.kind).toBe("ok");
+    if (generated.kind !== "ok") return;
+    expect(proxiesFrom(generated.cache.yaml).map((node) => node.name)).toEqual(["frozen-node"]);
+  });
+});

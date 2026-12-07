@@ -86,7 +86,10 @@ export type SourceInput = {
   kind: SourceKind;
   url?: string;
   manualText?: string;
+  /** 是否参与订阅生成（缺省 true）；与 refreshEnabled 独立 */
   enabled?: boolean;
+  /** 是否参与定时/手动刷新（缺省跟随 enabled） */
+  refreshEnabled?: boolean;
   userAgent?: string;
   // 节点显示名覆盖表（key 见 nodeRenameKey）
   nodeRenames?: NodeRenames;
@@ -103,6 +106,7 @@ export type SourceDto = {
   url?: string;
   manualText?: string;
   enabled: boolean;
+  refreshEnabled?: boolean;
   userAgent?: string;
   nodeRenames?: NodeRenames;
   nodeNameTemplate?: string;
@@ -121,6 +125,7 @@ export type SourceSummary = {
   name: string;
   kind: SourceKind;
   enabled: boolean;
+  refreshEnabled?: boolean;
   nodeRenames?: NodeRenames;
   nodeNameTemplate?: string;
   nodeNameFilter?: NodeNameFilterConfig;
@@ -136,6 +141,7 @@ export type StoredSource = {
   kind: SourceKind;
   payloadEnc: string;
   enabled: boolean;
+  refreshEnabled?: boolean;
   userAgent?: string;
   nodeRenames?: NodeRenames;
   nodeNameTemplate?: string;
@@ -143,6 +149,14 @@ export type StoredSource = {
   createdAt: string;
   updatedAt: string;
 };
+
+export function isSourceSubscriptionEnabled(source: { enabled?: boolean }): boolean {
+  return source.enabled !== false;
+}
+
+export function isSourceRefreshEnabled(source: { enabled?: boolean; refreshEnabled?: boolean }): boolean {
+  return typeof source.refreshEnabled === "boolean" ? source.refreshEnabled : source.enabled !== false;
+}
 
 /**
  * 订阅的源绑定方式。

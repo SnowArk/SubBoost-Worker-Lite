@@ -23,6 +23,8 @@ import { getResolvedNodeName, resolveNodeNames, toCanvasNodeSummary } from "./no
 import type { fetchText } from "./safe-fetch";
 import type { Store } from "./store";
 import {
+  isSourceRefreshEnabled,
+  isSourceSubscriptionEnabled,
   MAX_CANVAS_NODES,
   ON_DEMAND_CONCURRENCY,
   ON_DEMAND_SOFT_DEADLINE_MS,
@@ -157,10 +159,10 @@ export function selectSubscriptionChains(
   return normalizeProxyChains(config.proxyChains).filter((chain) => wanted.has(chain.id));
 }
 
-type SourceLike = { id: string; enabled: boolean; nodeRenames?: NodeRenames };
+type SourceLike = { id: string; enabled: boolean; refreshEnabled?: boolean; nodeRenames?: NodeRenames };
 
 /**
- * 订阅实际用到的源：`all` = 全部已启用源，`explicit` = 只取点名的源。
+ * 订阅实际用到的源：`all` = 全部启用订阅的源，`explicit` = 只取点名的源。
  * `extraIds` 是链引用节点所在的源，订阅没勾也要一起进快照，否则链的组引用会悬空。
  */
 function targetSources<T extends SourceLike>(
@@ -168,7 +170,7 @@ function targetSources<T extends SourceLike>(
   sources: T[],
   extraIds: string[]
 ): T[] {
-  const enabled = sources.filter((source) => source.enabled);
+  const enabled = sources.filter((source) => isSourceSubscriptionEnabled(source));
   const byId = new Map(enabled.map((source) => [source.id, source]));
   const picked =
     resolveSourceMode(sub) === "all"
@@ -344,7 +346,9 @@ export async function generateSubscription(
     targets.map((source, index) => ({ source, index })),
     async ({ source, index }): Promise<SnapshotRecord | null> => {
       const snapshot = existing[index];
-      if (snapshot || !opts.onDemand) return snapshot;
+      if (snapshot || !opts.onDemand || (source.kind === "remote" && !isSourceRefreshEnabled(source))) {
+        return snapshot;
+      }
       // 剩余预算同时是单次抓取的超时上限：预算耗尽就完全不发起抓取，
       // 否则一个完整的 15s × 3 次尝试会远越过客户端自己的超时，用户只看到「拉取失败」。
       const remainingMs = deadline - deps.now().getTime();
@@ -672,7 +676,7 @@ export async function refreshAll(
     previous = await store.getStatus();
     const sources = await store.listSources();
     const subs = await store.listStoredSubscriptions();
-    const enabled = sources.filter((source) => source.enabled);
+    const enabled = sources.filter((source) => isSourceRefreshEnabled(source));
 
     const sourceResults = await runWithConcurrency(
       REFRESH_CONCURRENCY,

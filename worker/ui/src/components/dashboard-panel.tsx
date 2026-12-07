@@ -120,6 +120,7 @@ function buildFallbackSourceStats(state: AppState): DashboardSourceStat[] {
       name: source.name,
       kind: source.kind,
       enabled: source.enabled,
+      refreshEnabled: source.refreshEnabled ?? source.enabled,
       nodeCount: status?.nodeCount ?? 0,
       renamedCount: Object.keys(source.nodeRenames ?? {}).length,
       fetchedAt: null,
@@ -418,7 +419,13 @@ export function DashboardPanel({
                           <span className="block truncate text-sm text-fg-80">{item.name}</span>
                           <span className="block text-2xs text-fg-45">
                             {item.kind === "remote" ? "远程" : "手动"}
-                            {item.enabled ? "" : " · 已停用"}
+                            {item.enabled && item.refreshEnabled !== false
+                              ? ""
+                              : item.enabled
+                                ? " · 跳过刷新"
+                                : item.refreshEnabled
+                                  ? " · 仅刷新"
+                                  : " · 已停用"}
                             {item.renamedCount > 0 ? ` · 改名 ${item.renamedCount}` : ""}
                           </span>
                         </span>
