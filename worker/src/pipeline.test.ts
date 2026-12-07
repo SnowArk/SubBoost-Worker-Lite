@@ -1430,3 +1430,90 @@ describe("源刷新与订阅开关拆分", () => {
     expect(proxiesFrom(generated.cache.yaml).map((node) => node.name)).toEqual(["frozen-node"]);
   });
 });
+
+describe("花云刷新前自动激活流水线", () => {
+  let h: Harness;
+
+  beforeEach(async () => {
+    h = await createHarness();
+  });
+
+  it("activates before fetching subscription and aborts with snapshot preserved on Cloudflare block", async () => {
+    const productUrl = "https://panel.example.com/clientarea.php?action=productdetails&id=123456";
+    const tokenHex = "0123456789abcdef0123456789abcdef01234567";
+    const events: string[] = [];
+
+    const [source] = await h.store.saveSources([
+      {
+        name: "花云",
+        kind: "remote",
+        url: "https://sub.example.com/sub",
+        activation: {
+          enabled: true,
+          productUrl,
+          username: "user@example.com",
+          password: "localtest-password",
+        },
+      },
+    ]);
+
+    h.deps.activationFetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/clientarea.php")) {
+        events.push("activate-step1");
+        return new Response(`<input name="token" value="${tokenHex}">`, {
+          status: 200,
+          headers: [["set-cookie", "WHMCSs1=tok1; path=/"]],
+        });
+      }
+      if (url.endsWith("/dologin.php")) {
+        events.push("activate-step2");
+        return new Response(null, {
+          status: 302,
+          headers: [["location", "/clientarea.php"], ["set-cookie", "WHMCSs1=tok2; path=/"]],
+        });
+      }
+      events.push("activate-step3");
+      return new Response("success", { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const subFetch = vi.fn(async () => {
+      events.push("fetch-sub");
+      return okResponse(base64Subscription([ssNode("fc-hk-1", 8388)]));
+    });
+    h.deps.fetchText = subFetch as unknown as PipelineDeps["fetchText"];
+
+    const firstRefresh = await refreshAll(h.deps, { trigger: "manual" });
+    expect("status" in firstRefresh).toBe(true);
+    if ("status" in firstRefresh) {
+      expect(firstRefresh.status.ok).toBe(true);
+      expect(firstRefresh.status.sources[0]).toEqual({ sourceId: source.id, ok: true, nodeCount: 1 });
+    }
+    expect(events).toEqual(["activate-step1", "activate-step2", "activate-step3", "fetch-sub"]);
+
+    // 下一轮遇到 Cloudflare 质询时：主动停止且不请求订阅地址，旧快照保持完好
+    events.length = 0;
+    subFetch.mockClear();
+    h.deps.activationFetchImpl = vi.fn(async () => {
+      events.push("cf-challenge");
+      return new Response("<html><title>Just a moment...</title></html>", {
+        status: 403,
+        headers: { server: "cloudflare", "cf-mitigated": "challenge" },
+      });
+    }) as unknown as typeof fetch;
+
+    const blockedRefresh = await refreshAll(h.deps, { trigger: "cron" });
+    expect("status" in blockedRefresh).toBe(true);
+    if ("status" in blockedRefresh) {
+      expect(blockedRefresh.status.ok).toBe(false);
+      expect(blockedRefresh.status.sources[0].ok).toBe(false);
+      expect(blockedRefresh.status.sources[0].error).toContain("Cloudflare");
+    }
+    expect(subFetch).not.toHaveBeenCalled();
+    expect(events).toEqual(["cf-challenge"]);
+
+    const preserved = await h.store.getSnapshot(source.id);
+    expect(preserved?.nodeCount).toBe(1);
+    expect(preserved?.nodes[0].name).toBe("fc-hk-1");
+  });
+});

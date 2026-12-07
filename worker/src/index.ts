@@ -8,6 +8,7 @@ import { createStore } from "./store";
 
 export type WorkerDeps = RouterDeps & {
   fetchText?: PipelineDeps["fetchText"];
+  activationFetchImpl?: PipelineDeps["activationFetchImpl"];
 };
 
 export function buildWorkerDeps(env: Env, overrides: WorkerDeps = {}): RouterDeps {
@@ -16,6 +17,7 @@ export function buildWorkerDeps(env: Env, overrides: WorkerDeps = {}): RouterDep
   const pipeline: PipelineDeps = {
     store: createStore(env),
     fetchText: overrides.fetchText ?? fetchText,
+    ...(overrides.activationFetchImpl ? { activationFetchImpl: overrides.activationFetchImpl } : {}),
     now: overrides.now ?? (() => new Date()),
     defaultUserAgent: resolveDefaultUserAgent(env),
   };

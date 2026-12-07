@@ -16,7 +16,8 @@ import type { SubscriptionResponseInfo } from "@subboost/core/subscription/subsc
 import type { ProxyChain } from "@subboost/core/types/config";
 import type { ParsedNode } from "@subboost/core/types/node";
 import { sha256Hex } from "./crypto";
-import { refreshSource, sanitizeErrorMessage, type RefreshSourceResult } from "./sources";
+import { activateFlowerCloudSubscription } from "./flowercloud";
+import { refreshSource, sanitizeErrorMessage, type RefreshSourceDeps, type RefreshSourceResult } from "./sources";
 import { nodeRenameKey } from "@subboost/core/node-rename-key";
 import { createEmptySubscriptionNode } from "@subboost/core/subscription/empty-subscription-node";
 import { getResolvedNodeName, resolveNodeNames, toCanvasNodeSummary } from "./node-renames";
@@ -47,9 +48,44 @@ import {
 export type PipelineDeps = {
   store: Store;
   fetchText: typeof fetchText;
+  activationFetchImpl?: typeof fetch;
   now: () => Date;
   defaultUserAgent: string;
 };
+
+function createRefreshSourceDeps(deps: PipelineDeps): RefreshSourceDeps {
+  return {
+    fetchText: deps.fetchText,
+    defaultUserAgent: deps.defaultUserAgent,
+    now: deps.now,
+    beforeRemoteFetch: async (source, options) => {
+      if (!source.activation?.enabled) return { ok: true };
+      const credentials = await deps.store.getSourceActivationCredentials(source.id);
+      if (!credentials) {
+        return { ok: false, error: "花云自动激活配置或密码缺失，请在源管理中重新保存" };
+      }
+      const result = await activateFlowerCloudSubscription(
+        {
+          sourceId: source.id,
+          productUrl: credentials.productUrl,
+          username: credentials.username,
+          password: credentials.password,
+        },
+        {
+          ...(deps.activationFetchImpl ? { fetchImpl: deps.activationFetchImpl } : {}),
+          now: deps.now,
+          ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+          sessionStore: {
+            get: (id) => deps.store.getActivationSession(id),
+            put: (id, record) => deps.store.putActivationSession(id, record),
+            delete: (id) => deps.store.deleteActivationSession(id),
+          },
+        }
+      );
+      return result.ok ? { ok: true } : { ok: false, error: result.error };
+    },
+  };
+}
 
 export type GenerateSubscriptionResult =
   | { kind: "ok"; cache: CacheRecord; info: SubscriptionResponseInfo | null }
@@ -355,11 +391,7 @@ export async function generateSubscription(
       if (remainingMs <= 0) return null;
       const refreshed = await refreshSource(
         source,
-        {
-          fetchText: deps.fetchText,
-          defaultUserAgent: deps.defaultUserAgent,
-          now: deps.now,
-        },
+        createRefreshSourceDeps(deps),
         // 重试会成倍消耗预算，按需路径只允许一次尝试：总量上限由剩余预算直接推出
         { timeoutMs: remainingMs, maxRetries: 0 }
       );
@@ -685,11 +717,7 @@ export async function refreshAll(
         if (deps.now().getTime() > deadline) {
           return { ok: false, error: "deadline-exceeded" };
         }
-        const result = await refreshSource(source, {
-          fetchText: deps.fetchText,
-          defaultUserAgent: deps.defaultUserAgent,
-          now: deps.now,
-        });
+        const result = await refreshSource(source, createRefreshSourceDeps(deps));
         if (result.ok) {
           try {
             await store.putSnapshot(result.snapshot);
