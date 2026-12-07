@@ -344,6 +344,16 @@ async function callFlareSolverr(
   return parsed;
 }
 
+/** FlareSolverr 以浏览器 DOM 序列化返回页面，纯文本响应会被包上 HTML 骨架，判定前先取可见文字。 */
+function visibleText(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /**
  * 激活接口返回整页 HTML 而非 success 时，按页面特征分类给出可行动的报错。
  *
@@ -461,13 +471,13 @@ async function activateViaFlareSolverr(
     );
     const loginLanded = login.solution?.url ?? "";
     const loginHtml = login.solution?.response ?? "";
-    const loginLower = loginHtml.toLowerCase();
     if (loginLanded.toLowerCase().includes("incorrect=true")) {
       return { ok: false, error: "花云登录失败：账号或密码错误" };
     }
     // 登录成功必然发生 302 跳转离开 dologin.php；落点仍在原地说明请求被
     // 限流或拦截（如 HTTP 429 页面），此时绝不能当作已登录继续激活
-    if (/dologin\.php/i.test(loginLanded) || loginLower.includes("429") || loginLower.includes("too many requests")) {
+    if (/dologin\.php/i.test(loginLanded)) {
+      const loginLower = loginHtml.toLowerCase();
       const rateLimited = loginLower.includes("429") || loginLower.includes("too many requests");
       return {
         ok: false,
@@ -492,7 +502,7 @@ async function activateViaFlareSolverr(
       deps.fetchImpl
     );
     const activateHtml = activate.solution?.response ?? "";
-    if (activateHtml.trim() !== "success") {
+    if (visibleText(activateHtml) !== "success") {
       return { ok: false, error: classifyActivatePage(activateHtml, activate.solution?.url ?? "") };
     }
     return { ok: true, cachedSession: false };

@@ -332,6 +332,30 @@ describe("activateFlowerCloudSubscription with flaresolverrUrl", () => {
     expect(store.put).not.toHaveBeenCalled();
   });
 
+  it("treats an HTML-wrapped success body as activated", async () => {
+    // FlareSolverr 对纯文本响应按浏览器 DOM 序列化，实测返回 <body>success</body> 形态
+    const { fetchImpl, calls } = createFlareSolverrMock((payload) => {
+      if (payload.cmd === "sessions.create" || payload.cmd === "sessions.destroy") {
+        return flareSolverrSessionOk("Session created successfully.");
+      }
+      if (payload.cmd === "request.get" && payload.url?.endsWith("/clientarea.php")) {
+        return flareSolverrOk({ url: payload.url, status: 200, response: `<input name="token" value="${TOKEN_HEX}">` });
+      }
+      if (payload.cmd === "request.post") {
+        return flareSolverrOk({ url: "https://panel.example.com/clientarea.php", status: 200, response: "" });
+      }
+      if (payload.cmd === "request.get" && payload.url?.includes("ActivateSublink")) {
+        return flareSolverrOk({ url: payload.url, status: 200, response: "<html><head></head><body>success</body></html>" });
+      }
+      return new Response("unexpected", { status: 404 });
+    });
+
+    const result = await activateFlowerCloudSubscription(input, { fetchImpl });
+
+    expect(result).toEqual({ ok: true, cachedSession: false });
+    expect(calls.at(-1)?.payload.cmd).toBe("sessions.destroy");
+  });
+
   it("retries the login page once when the first response has no CSRF token", async () => {
     let loginPageRequests = 0;
     const { fetchImpl, calls } = createFlareSolverrMock((payload) => {

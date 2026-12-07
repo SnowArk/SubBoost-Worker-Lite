@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.17.6",
+    date: "2026-12-07",
+    title: "修复 FlareSolverr 返回的 HTML 包裹形态 success 被误判失败",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "激活动作实际返回 success 时不再误报失败：FlareSolverr 以浏览器 DOM 序列化页面，纯文本响应会被包成 HTML 骨架（如 body 内的 success），现按页面可见文字判定。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.17.5",
     date: "2026-12-07",
     title: "花云登录被限流时立即停止并明确报错",
