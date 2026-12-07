@@ -37,21 +37,6 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
-    version: "1.16.0",
-    date: "2026-12-07",
-    title: "新增花云（FlowerCloud）刷新前自动激活订阅开关",
-    sections: [
-      {
-        label: "新增",
-        items: [
-          "远程源编辑页面支持开启「刷新前自动激活（FlowerCloud）」：直接填写花云套餐详情页 URL（程序自动提取面板域名与服务 ID）、登录邮箱与密码，刷新前会自动登录并开启订阅更新开关。",
-          "凭据通过 `ENCRYPTION_KEY` 在 KV 加密存储，接口回传脱敏且支持留空保持原密码，并默认复用 30 分钟有效期的加密会话 Cookie 以减少重复登录。",
-          "若任意步骤触发 Cloudflare 人机认证或访问拦截（403/429/503 或质询页面），将主动立即停止并把本次刷新记为失败，同时保留原有节点快照。",
-        ],
-      },
-    ],
-  },
-  {
     version: "1.15.1",
     date: "2026-12-07",
     title: "刷新状态展示已跳过刷新的源",

@@ -14,10 +14,6 @@ export type RefreshSourceDeps = {
   fetchText: typeof fetchText;
   defaultUserAgent: string;
   now: () => Date;
-  beforeRemoteFetch?: (
-    source: SourceDto,
-    options: RefreshSourceOptions
-  ) => Promise<{ ok: true } | { ok: false; error: string }>;
 };
 
 /**
@@ -73,12 +69,6 @@ export async function refreshSource(
   options: RefreshSourceOptions = {}
 ): Promise<RefreshSourceResult> {
   if (source.kind === "remote") {
-    if (deps.beforeRemoteFetch) {
-      const preflight = await deps.beforeRemoteFetch(source, options);
-      if (!preflight.ok) {
-        return { ok: false, error: sanitizeErrorMessage(preflight.error, "激活失败") };
-      }
-    }
     let result: Awaited<ReturnType<typeof fetchText>>;
     try {
       result = await deps.fetchText(source.url ?? "", {

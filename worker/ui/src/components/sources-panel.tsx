@@ -27,7 +27,6 @@ import {
   validateNodeNameFilterConfig,
   type NodeNameFilterConfig,
 } from "@subboost/core/subscription/node-name-filter";
-import { previewFlowerCloudProductUrl } from "../lib/flowercloud";
 import { NodeNameTemplateEditor } from "./node-name-template-editor";
 import { NodeRenameEditor } from "./node-rename-editor";
 import { SourceNodeFilterEditor, normalizeSourceFilterDraft } from "./source-node-filter-editor";
@@ -61,13 +60,6 @@ type Draft = {
   userAgent: string;
   enabled: boolean;
   refreshEnabled: boolean;
-  activation: {
-    enabled: boolean;
-    productUrl: string;
-    username: string;
-    password: string;
-    hasPassword: boolean;
-  };
   nodeRenames: NodeRenames;
   nodeNameTemplate: string;
   nodeNameFilter: NodeNameFilterConfig;
@@ -92,13 +84,6 @@ function emptyDraft(): Draft {
     userAgent: "",
     enabled: true,
     refreshEnabled: true,
-    activation: {
-      enabled: false,
-      productUrl: "",
-      username: "",
-      password: "",
-      hasPassword: false,
-    },
     nodeRenames: {},
     nodeNameTemplate: "",
     nodeNameFilter: normalizeSourceFilterDraft(DEFAULT_NODE_NAME_FILTER_CONFIG),
@@ -115,13 +100,6 @@ function toDraft(source: SourceDto): Draft {
     userAgent: source.userAgent ?? "",
     enabled: source.enabled,
     refreshEnabled: source.refreshEnabled ?? source.enabled,
-    activation: {
-      enabled: source.activation?.enabled ?? false,
-      productUrl: source.activation?.productUrl ?? "",
-      username: source.activation?.username ?? "",
-      password: "",
-      hasPassword: source.activation?.hasPassword ?? false,
-    },
     nodeRenames: { ...(source.nodeRenames ?? {}) },
     nodeNameTemplate: source.nodeNameTemplate ?? "",
     nodeNameFilter: normalizeSourceFilterDraft(source.nodeNameFilter),
@@ -137,15 +115,6 @@ function toInput(source: SourceDto): SourceInput {
     enabled: source.enabled,
     ...(typeof source.refreshEnabled === "boolean" ? { refreshEnabled: source.refreshEnabled } : {}),
     ...(source.userAgent ? { userAgent: source.userAgent } : {}),
-    ...(source.kind === "remote" && source.activation
-      ? {
-          activation: {
-            enabled: source.activation.enabled,
-            productUrl: source.activation.productUrl,
-            username: source.activation.username,
-          },
-        }
-      : {}),
     ...(source.nodeRenames && Object.keys(source.nodeRenames).length > 0
       ? { nodeRenames: source.nodeRenames }
       : {}),
@@ -281,37 +250,6 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
       setError(`节点筛选正则有误：${first?.message ?? "请检查格式"}`);
       return;
     }
-
-    let activation: SourceInput["activation"];
-    if (draft.kind === "remote") {
-      const act = draft.activation;
-      const hasAnyValue =
-        act.enabled || act.productUrl.trim().length > 0 || act.username.trim().length > 0 || act.password.length > 0;
-      if (act.enabled) {
-        const parsedProduct = previewFlowerCloudProductUrl(act.productUrl);
-        if (!parsedProduct.ok) {
-          setError(parsedProduct.reason);
-          return;
-        }
-        if (!act.username.trim()) {
-          setError("请填写花云登录邮箱");
-          return;
-        }
-        if (!act.password && !act.hasPassword) {
-          setError("首次启用花云自动激活必须填写登录密码");
-          return;
-        }
-      }
-      if (hasAnyValue) {
-        activation = {
-          enabled: act.enabled,
-          productUrl: act.productUrl.trim(),
-          username: act.username.trim(),
-          ...(act.password ? { password: act.password } : {}),
-        };
-      }
-    }
-
     const hasFilterRules =
       filterValidation.config.excludeRegexes.length > 0 ||
       (filterValidation.config.includeRegexes?.length ?? 0) > 0;
@@ -326,7 +264,6 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
       enabled: draft.enabled,
       refreshEnabled: draft.refreshEnabled,
       ...(draft.userAgent.trim() ? { userAgent: draft.userAgent.trim() } : {}),
-      ...(activation ? { activation } : {}),
       ...(renames ? { nodeRenames: renames } : {}),
       ...(draft.nodeNameTemplate.trim() ? { nodeNameTemplate: draft.nodeNameTemplate.trim() } : {}),
       ...(nodeNameFilter ? { nodeNameFilter } : {}),
@@ -508,7 +445,6 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
                             </>
                           );
                         })()}
-                        {source.activation?.enabled ? <Badge variant="secondary">自动激活</Badge> : null}
                         {source.nodeNameFilter?.enabled ? <Badge variant="secondary">已筛选</Badge> : null}
                         {status?.ok === false ? <Badge variant="destructive">失败</Badge> : null}
                       </div>
@@ -654,90 +590,6 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
                 onCheckedChange={(checked) => setDraft({ ...draft, enabled: checked })}
               />
             </div>
-
-            {draft.kind === "remote" ? (
-              <div className="space-y-3 rounded-xl border border-ink/10 bg-ink/5 p-3">
-                <SwitchField
-                  label="刷新前自动激活（FlowerCloud）"
-                  description="拉取订阅前自动登录花云客户中心打开更新开关；命中 Cloudflare 认证时立即停止并记为刷新失败。"
-                  checked={draft.activation.enabled}
-                  onCheckedChange={(checked) =>
-                    setDraft({
-                      ...draft,
-                      activation: { ...draft.activation, enabled: checked },
-                    })
-                  }
-                />
-                {draft.activation.enabled ? (
-                  <div className="space-y-3 border-t border-ink/10 pt-3">
-                    <div className="space-y-1.5">
-                      <FormField
-                        label="花云套餐详情页 URL"
-                        required
-                        description="直接复制花云后台套餐页面完整地址，程序会自动解析面板地址与服务 ID。"
-                      >
-                        <Input
-                          value={draft.activation.productUrl}
-                          onChange={(event) =>
-                            setDraft({
-                              ...draft,
-                              activation: { ...draft.activation, productUrl: event.target.value },
-                            })
-                          }
-                          placeholder="https://api-flowercloud.com/clientarea.php?action=productdetails&id=123456"
-                        />
-                      </FormField>
-                      {(() => {
-                        const raw = draft.activation.productUrl.trim();
-                        if (!raw) return null;
-                        const preview = previewFlowerCloudProductUrl(raw);
-                        return (
-                          <p className={preview.ok ? "text-2xs text-success-note-fg" : "text-2xs text-warning-note-fg"}>
-                            {preview.ok
-                              ? `已识别面板：${preview.baseUrl} · 服务 ID：${preview.serviceId}`
-                              : preview.reason}
-                          </p>
-                        );
-                      })()}
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <FormField label="花云登录邮箱" required>
-                        <Input
-                          value={draft.activation.username}
-                          onChange={(event) =>
-                            setDraft({
-                              ...draft,
-                              activation: { ...draft.activation, username: event.target.value },
-                            })
-                          }
-                          placeholder="name@example.com"
-                          autoComplete="username"
-                        />
-                      </FormField>
-                      <FormField
-                        label="花云登录密码"
-                        required={!draft.activation.hasPassword}
-                        description={draft.activation.hasPassword ? "密码已加密保存，留空则沿用原密码。" : undefined}
-                      >
-                        <Input
-                          type="password"
-                          value={draft.activation.password}
-                          onChange={(event) =>
-                            setDraft({
-                              ...draft,
-                              activation: { ...draft.activation, password: event.target.value },
-                            })
-                          }
-                          placeholder={draft.activation.hasPassword ? "留空保持原密码" : "输入花云登录密码"}
-                          autoComplete="current-password"
-                        />
-                      </FormField>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
 
             <SourceNodeFilterEditor
               value={draft.nodeNameFilter}

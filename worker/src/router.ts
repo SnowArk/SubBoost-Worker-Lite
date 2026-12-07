@@ -50,7 +50,6 @@ import {
   type NodeNameFilterConfig,
 } from "@subboost/core/subscription/node-name-filter";
 import { fetchText } from "./safe-fetch";
-import { parseFlowerCloudProductUrl } from "./flowercloud";
 import { resolveDefaultUserAgent } from "./sources";
 import { validatePublicHttpUrl } from "./ssrf";
 import { createStore, type Store } from "./store";
@@ -202,7 +201,6 @@ async function validateSources(input: unknown): Promise<SourceInput[]> {
     const nodeRenames = sanitizeNodeRenames(item.nodeRenames);
     const nodeNameTemplate = readNodeNameTemplate(item.nodeNameTemplate, prefix);
     const nodeNameFilter = readSourceNodeNameFilter(item.nodeNameFilter, prefix);
-    const activation = readSourceActivation(item.activation, kind, prefix);
     if (kind === "remote") {
       const url = stringField(item.url).trim();
       const validation = validatePublicHttpUrl(url);
@@ -217,7 +215,6 @@ async function validateSources(input: unknown): Promise<SourceInput[]> {
         enabled,
         ...(refreshEnabled !== undefined ? { refreshEnabled } : {}),
         ...(userAgent ? { userAgent } : {}),
-        ...(activation ? { activation } : {}),
         ...(nodeRenames ? { nodeRenames } : {}),
         ...(nodeNameTemplate ? { nodeNameTemplate } : {}),
         ...(nodeNameFilter ? { nodeNameFilter } : {}),
@@ -300,61 +297,6 @@ function readSourceNodeNameFilter(input: unknown, prefix: string): NodeNameFilte
     result.config.excludeRegexes.length > 0 || (result.config.includeRegexes?.length ?? 0) > 0;
   if (!result.config.enabled && !hasRules) return undefined;
   return result.config;
-}
-
-function readSourceActivation(
-  input: unknown,
-  kind: SourceInput["kind"],
-  prefix: string
-): SourceInput["activation"] {
-  if (input === undefined) return undefined;
-  if (!isPlainObject(input)) {
-    throw new ApiError(400, "VALIDATION_ERROR", `${prefix}自动激活配置格式不正确`);
-  }
-  if (input.enabled !== undefined && typeof input.enabled !== "boolean") {
-    throw new ApiError(400, "VALIDATION_ERROR", `${prefix}自动激活开关必须是布尔值`);
-  }
-  const enabled = input.enabled === true;
-  if (kind !== "remote") {
-    if (enabled) {
-      throw new ApiError(400, "VALIDATION_ERROR", `${prefix}仅远程订阅源支持自动激活`);
-    }
-    return undefined;
-  }
-
-  const productUrl = stringField(input.productUrl).trim();
-  const username = stringField(input.username).trim();
-  if (input.password !== undefined && typeof input.password !== "string") {
-    throw new ApiError(400, "VALIDATION_ERROR", `${prefix}登录密码格式不正确`);
-  }
-  const password = typeof input.password === "string" ? input.password : "";
-
-  if (!enabled && !productUrl && !username && !password) {
-    return undefined;
-  }
-
-  if (productUrl || enabled) {
-    const parsed = parseFlowerCloudProductUrl(productUrl);
-    if (!parsed.ok) {
-      throw new ApiError(400, "VALIDATION_ERROR", `${prefix}${parsed.reason}`);
-    }
-  }
-  if (enabled && (!username || username.length > 200)) {
-    throw new ApiError(400, "VALIDATION_ERROR", `${prefix}请填写有效的花云登录邮箱（不超过 200 字符）`);
-  }
-  if (username.length > 200) {
-    throw new ApiError(400, "VALIDATION_ERROR", `${prefix}花云登录邮箱不能超过 200 字符`);
-  }
-  if (password.length > 500) {
-    throw new ApiError(400, "VALIDATION_ERROR", `${prefix}花云登录密码不能超过 500 字符`);
-  }
-
-  return {
-    enabled,
-    productUrl,
-    username,
-    ...(password ? { password } : {}),
-  };
 }
 
 function requireObjectBody(body: unknown): Record<string, unknown> {

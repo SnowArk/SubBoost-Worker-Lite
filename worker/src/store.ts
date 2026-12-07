@@ -16,19 +16,16 @@ import {
   KEY_SUBS,
   KEY_UPDATE_CHECK,
   SHORT_CODE_PATTERN,
-  TTL_ACTIVATION_SESSION,
   TTL_CACHE,
   TTL_LOCK,
   TTL_SNAPSHOT,
   TTL_UPDATE_CHECK,
   type CacheRecord,
-  type FlowerCloudSessionRecord,
   type SnapshotRecord,
   type SourceDto,
   type SourceInput,
   type SourceSummary,
   type StatusRecord,
-  type StoredFlowerCloudActivation,
   type StoredSource,
   type StoredSubscription,
   type SubscriptionDto,
@@ -51,10 +48,6 @@ export function shortCodeKey(code: string): string {
 
 export function snapshotKey(sourceId: string): string {
   return `nodes:${sourceId}`;
-}
-
-export function activationSessionKey(sourceId: string): string {
-  return `fc_session:${sourceId}`;
 }
 
 export function cacheKey(subscriptionId: string): string {
@@ -187,16 +180,6 @@ export function createStore(env: Env) {
       enabled: stored.enabled,
       refreshEnabled: stored.refreshEnabled ?? stored.enabled,
       ...(stored.userAgent ? { userAgent: stored.userAgent } : {}),
-      ...(stored.activation
-        ? {
-            activation: {
-              enabled: stored.activation.enabled,
-              productUrl: stored.activation.productUrl,
-              username: stored.activation.username,
-              hasPassword: Boolean(stored.activation.passwordEnc),
-            },
-          }
-        : {}),
       ...(stored.nodeRenames && Object.keys(stored.nodeRenames).length > 0
         ? { nodeRenames: stored.nodeRenames }
         : {}),
@@ -224,9 +207,7 @@ export function createStore(env: Env) {
     const nextIds = new Set<string>();
 
     const stored: StoredSource[] = [];
-    const sessionInvalidationIds: string[] = [];
-    for (let index = 0; index < inputs.length; index += 1) {
-      const input = inputs[index];
+    for (const input of inputs) {
       const previous = existingById.get(input.id ?? "");
       const id = previous?.id ?? randomId();
       nextIds.add(id);
@@ -238,41 +219,6 @@ export function createStore(env: Env) {
       const nodeNameFilter = input.nodeNameFilter;
       const enabled = input.enabled ?? true;
       const refreshEnabled = typeof input.refreshEnabled === "boolean" ? input.refreshEnabled : undefined;
-
-      let activation: StoredFlowerCloudActivation | undefined;
-      if (input.kind === "remote" && input.activation) {
-        const hasNewPassword =
-          typeof input.activation.password === "string" && input.activation.password.length > 0;
-        const previousPasswordEnc = previous?.activation?.passwordEnc ?? "";
-        if (input.activation.enabled && !hasNewPassword && !previousPasswordEnc) {
-          throw new ApiError(
-            400,
-            "VALIDATION_ERROR",
-            `第 ${index + 1} 个源：首次启用花云自动激活必须填写登录密码`
-          );
-        }
-        const passwordEnc = hasNewPassword
-          ? await encryptString(input.activation.password!, keys[0])
-          : previousPasswordEnc;
-        activation = {
-          enabled: input.activation.enabled,
-          productUrl: input.activation.productUrl.trim(),
-          username: input.activation.username.trim(),
-          passwordEnc,
-        };
-        if (
-          previous?.activation &&
-          (hasNewPassword ||
-            !activation.enabled ||
-            previous.activation.productUrl !== activation.productUrl ||
-            previous.activation.username !== activation.username)
-        ) {
-          sessionInvalidationIds.push(id);
-        }
-      } else if (previous?.activation) {
-        sessionInvalidationIds.push(id);
-      }
-
       stored.push({
         id,
         name: input.name,
@@ -281,7 +227,6 @@ export function createStore(env: Env) {
         enabled,
         ...(refreshEnabled !== undefined ? { refreshEnabled } : {}),
         ...(input.userAgent ? { userAgent: input.userAgent } : {}),
-        ...(activation ? { activation } : {}),
         ...(nodeRenames ? { nodeRenames } : {}),
         ...(nodeNameTemplate ? { nodeNameTemplate } : {}),
         ...(nodeNameFilter ? { nodeNameFilter } : {}),
@@ -292,23 +237,11 @@ export function createStore(env: Env) {
 
     await kv.put(KEY_SOURCES, JSON.stringify(stored));
 
-    // 删除已移除源的快照与会话缓存，以及激活配置变更后的旧会话缓存
+    // 删除已移除源的快照（尽力而为，失败不影响保存结果）
     for (const item of existing) {
       if (nextIds.has(item.id)) continue;
       try {
         await kv.delete(snapshotKey(item.id));
-      } catch {
-        // ignore
-      }
-      try {
-        await kv.delete(activationSessionKey(item.id));
-      } catch {
-        // ignore
-      }
-    }
-    for (const id of sessionInvalidationIds) {
-      try {
-        await kv.delete(activationSessionKey(id));
       } catch {
         // ignore
       }
@@ -739,46 +672,6 @@ export function createStore(env: Env) {
     if (existing === owner) await kv.delete(KEY_LOCK);
   }
 
-  /** 读取单条源解密后的激活凭据，仅在后台刷新链路使用，禁止通过管理接口返回。 */
-  async function getSourceActivationCredentials(sourceId: string): Promise<{
-    productUrl: string;
-    username: string;
-    password: string;
-  } | null> {
-    const keys = requireEncryptionKeys(env);
-    const stored = await listStoredSources();
-    const target = stored.find((item) => item.id === sourceId);
-    if (!target?.activation?.enabled || !target.activation.passwordEnc) return null;
-    try {
-      const password = await decryptString(target.activation.passwordEnc, keys);
-      if (!password) return null;
-      return {
-        productUrl: target.activation.productUrl,
-        username: target.activation.username,
-        password,
-      };
-    } catch {
-      return null;
-    }
-  }
-
-  async function getActivationSession(sourceId: string): Promise<FlowerCloudSessionRecord | null> {
-    const keys = requireEncryptionKeys(env);
-    const raw = await kv.get(activationSessionKey(sourceId), "text");
-    return decryptJson<FlowerCloudSessionRecord>(activationSessionKey(sourceId), raw, keys);
-  }
-
-  async function putActivationSession(sourceId: string, record: FlowerCloudSessionRecord): Promise<void> {
-    const keys = requireEncryptionKeys(env);
-    await kv.put(activationSessionKey(sourceId), await encryptJson(record, keys), {
-      expirationTtl: TTL_ACTIVATION_SESSION,
-    });
-  }
-
-  async function deleteActivationSession(sourceId: string): Promise<void> {
-    await kv.delete(activationSessionKey(sourceId));
-  }
-
   return {
     listSources,
     listSourceSummaries,
@@ -786,10 +679,6 @@ export function createStore(env: Env) {
     listStoredSubscriptions,
     saveSources,
     reorderSources,
-    getSourceActivationCredentials,
-    getActivationSession,
-    putActivationSession,
-    deleteActivationSession,
     listSubscriptions,
     reorderSubscriptions,
     createSubscription,

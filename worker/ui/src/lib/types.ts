@@ -7,20 +7,6 @@ export type NodeRenames = Record<string, string>;
 
 export type SourceKind = "remote" | "manual";
 
-export type FlowerCloudActivationDto = {
-  enabled: boolean;
-  productUrl: string;
-  username: string;
-  hasPassword: boolean;
-};
-
-export type FlowerCloudActivationInput = {
-  enabled: boolean;
-  productUrl: string;
-  username: string;
-  password?: string;
-};
-
 export type SourceDto = {
   id: string;
   name: string;
@@ -31,7 +17,6 @@ export type SourceDto = {
   /** 是否参与定时/手动刷新（缺省跟随 enabled） */
   refreshEnabled?: boolean;
   userAgent?: string;
-  activation?: FlowerCloudActivationDto;
   nodeRenames?: NodeRenames;
   /** 批量改名规则（源级）：生成时求值，优先级低于 nodeRenames */
   nodeNameTemplate?: string;
@@ -137,7 +122,6 @@ export type SourceInput = {
   enabled?: boolean;
   refreshEnabled?: boolean;
   userAgent?: string;
-  activation?: FlowerCloudActivationInput;
   nodeRenames?: NodeRenames;
   nodeNameTemplate?: string;
   nodeNameFilter?: NodeNameFilterConfig;

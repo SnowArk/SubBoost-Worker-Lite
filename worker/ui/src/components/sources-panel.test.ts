@@ -132,48 +132,4 @@ describe("SourcesPanel 刷新与订阅双开关", () => {
       enabled: false,
     });
   });
-
-  it("configures FlowerCloud auto-activation from full package URL and preserves existing password when omitted", async () => {
-    const onSave = vi.fn(async (_sources: SourceInput[]) => {});
-    render(
-      React.createElement(
-        React.Fragment,
-        null,
-        React.createElement(ConfirmDialogHost),
-        React.createElement(SourcesPanel, {
-          state: buildState(),
-          onSave,
-          onReorder: async () => {},
-          onParseNodes: noopParse,
-          onLoadNodes: noopLoad,
-        })
-      )
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "编辑 主机场" }));
-    const activateSwitch = await screen.findByRole("switch", { name: "刷新前自动激活（FlowerCloud）" });
-    fireEvent.click(activateSwitch);
-
-    fireEvent.change(screen.getByPlaceholderText(/clientarea\.php/), {
-      target: { value: "https://panel.example.com/clientarea.php?action=productdetails&id=123456" },
-    });
-    expect(screen.getByText("已识别面板：https://panel.example.com · 服务 ID：123456")).toBeTruthy();
-
-    fireEvent.change(screen.getByPlaceholderText("name@example.com"), {
-      target: { value: "user@example.com" },
-    });
-    fireEvent.change(screen.getByPlaceholderText("输入花云登录密码"), {
-      target: { value: "localtest-password" },
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-
-    expect(onSave.mock.calls[0][0][0].activation).toEqual({
-      enabled: true,
-      productUrl: "https://panel.example.com/clientarea.php?action=productdetails&id=123456",
-      username: "user@example.com",
-      password: "localtest-password",
-    });
-  });
 });
