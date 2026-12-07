@@ -402,8 +402,64 @@ describe("activateFlowerCloudSubscription with flaresolverrUrl", () => {
 
     expect(result).toEqual({
       ok: false,
-      error: "花云激活接口未返回 success（落点 /clientarea.php，标题「Login - 客户中心」）",
+      error:
+        "花云激活接口未返回 success（落点 /clientarea.php，标题「Login - 客户中心」，片段 <html><head><title>Login - 客户中心</title></head><body>form</body></html>）",
     });
+  });
+
+  it("classifies an activate response with a login form as a broken session", async () => {
+    const { fetchImpl } = createFlareSolverrMock((payload) => {
+      if (payload.cmd === "request.get" && payload.url?.includes("ActivateSublink")) {
+        return flareSolverrOk({
+          url: payload.url,
+          status: 200,
+          response: `<html><head><title>客户中心</title></head><body><form action="dologin.php"><input name="token" value="${TOKEN_HEX}"><input name="password"></form></body></html>`,
+        });
+      }
+      if (payload.cmd === "request.get") {
+        return flareSolverrOk({ url: payload.url, status: 200, response: `<input name="token" value="${TOKEN_HEX}">` });
+      }
+      if (payload.cmd === "request.post") {
+        return flareSolverrOk({ url: "https://panel.example.com/clientarea.php", status: 200, response: "" });
+      }
+      return flareSolverrSessionOk("Session created successfully.");
+    });
+
+    const result = await activateFlowerCloudSubscription(input, { fetchImpl });
+
+    expect(result).toEqual({
+      ok: false,
+      error: "花云登录会话未生效：激活接口返回的是登录页。账号密码无误时，可能是站点登录有人机验证拦截",
+    });
+  });
+
+  it("extracts subscription related text when a logged-in page is returned instead of success", async () => {
+    const { fetchImpl } = createFlareSolverrMock((payload) => {
+      if (payload.cmd === "request.get" && payload.url?.includes("ActivateSublink")) {
+        return flareSolverrOk({
+          url: payload.url,
+          status: 200,
+          response:
+            `<html><head><title>套餐详情</title></head><body><a href="logout.php">退出</a>` +
+            `<div>订阅链接已激活，有效期 10 分钟</div></body></html>`,
+        });
+      }
+      if (payload.cmd === "request.get") {
+        return flareSolverrOk({ url: payload.url, status: 200, response: `<input name="token" value="${TOKEN_HEX}">` });
+      }
+      if (payload.cmd === "request.post") {
+        return flareSolverrOk({ url: "https://panel.example.com/clientarea.php", status: 200, response: "" });
+      }
+      return flareSolverrSessionOk("Session created successfully.");
+    });
+
+    const result = await activateFlowerCloudSubscription(input, { fetchImpl });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain("花云登录有效");
+      expect(result.error).toContain("订阅链接已激活，有效期 10 分钟");
+    }
   });
 
   it("surfaces a 403 hint when the endpoint keeps rejecting requests", async () => {

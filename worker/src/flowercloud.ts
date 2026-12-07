@@ -345,6 +345,39 @@ async function callFlareSolverr(
 }
 
 /**
+ * 激活接口返回整页 HTML 而非 success 时，按页面特征分类给出可行动的报错。
+ *
+ * 登录页带 dologin.php 表单；已登录的套餐页带 logout 链接。提取页面标题与
+ * 「订阅/激活」相关的可见文字，用于判断激活动作的实际结果。
+ */
+function classifyActivatePage(html: string, landedUrl: string): string {
+  const lower = html.toLowerCase();
+  const pageTitle = html.match(/<title[^>]*>([\s\S]{0,150}?)<\/title>/i)?.[1]?.trim().slice(0, 40) ?? "";
+  if (lower.includes("dologin.php") || (lower.includes('name="password"') && lower.includes('name="token"'))) {
+    return "花云登录会话未生效：激活接口返回的是登录页。账号密码无误时，可能是站点登录有人机验证拦截";
+  }
+  if (lower.includes("logout")) {
+    const text = html
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ");
+    const hits = text.match(/.{0,50}(订阅链接|V2raySocks|激活).{0,50}/gi)
+      ?.map((line) => line.replace(/[0-9a-f]{16,}/gi, "<hex>"))
+      .slice(0, 3)
+      .join(" | ");
+    return `花云登录有效，激活动作返回整页而非 success（标题「${pageTitle || "无"}」，相关文字：${hits || "未找到"}），已按失败处理`;
+  }
+  const landedPath = (landedUrl || "").replace(/^https?:\/\/[^/]+/i, "").slice(0, 80);
+  const fallback = html
+    .replace(/\s+/g, " ")
+    .replace(/[0-9a-f]{16,}/gi, "<hex>")
+    .replace(/[\w.+-]+@[\w.-]+\.[\w.-]+/g, "<email>")
+    .slice(0, 100);
+  return `花云激活接口未返回 success（落点 ${landedPath || "未知"}，标题「${pageTitle || "无"}」，片段 ${fallback || "空"}）`;
+}
+
+/**
  * 经 FlareSolverr 无头浏览器执行激活流程。
  *
  * 每次执行新建一个 FlareSolverr 会话、用完销毁，跨执行不复用，因此
@@ -444,26 +477,9 @@ async function activateViaFlareSolverr(
       true,
       deps.fetchImpl
     );
-    const activateBody = (activate.solution?.response ?? "").trim();
-    if (activateBody !== "success") {
-      // 附带落点地址与页面标题，用于区分未登录、已激活还是套餐参数错误；
-      // 落点不含协议与域名，避免被刷新状态的报错脱敏规则整段剔除
-      const landedPath = (activate.solution?.url ?? "").replace(/^https?:\/\/[^/]+/i, "");
-      const pageTitle =
-        activateBody.match(/<title[^>]*>([\s\S]{0,150}?)<\/title>/i)?.[1]?.trim().slice(0, 80) ?? "";
-      const fallback = activateBody
-        .replace(/\s+/g, " ")
-        .replace(/[0-9a-f]{16,}/gi, "<hex>")
-        .replace(/[\w.+-]+@[\w.-]+\.[\w.-]+/g, "<email>")
-        .slice(0, 100);
-      const detail = [
-        landedPath ? `落点 ${landedPath}` : "",
-        pageTitle ? `标题「${pageTitle}」` : "",
-        !pageTitle && fallback ? `片段 ${fallback}` : "",
-      ]
-        .filter(Boolean)
-        .join("，");
-      return { ok: false, error: `花云激活接口未返回 success（${detail || "响应为空"}）` };
+    const activateHtml = activate.solution?.response ?? "";
+    if (activateHtml.trim() !== "success") {
+      return { ok: false, error: classifyActivatePage(activateHtml, activate.solution?.url ?? "") };
     }
     return { ok: true, cachedSession: false };
   } catch (err) {

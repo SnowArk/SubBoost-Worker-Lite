@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.17.4",
+    date: "2026-12-07",
+    title: "花云激活返回整页时自动分类失败原因",
+    sections: [
+      {
+        label: "变更",
+        items: [
+          "激活动作返回整页 HTML 而非 success 时，按页面特征自动分类：返回登录页判定为登录会话未生效；已登录页面则提取标题与「订阅/激活」相关文字随报错展示。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.17.3",
     date: "2026-12-07",
     title: "花云激活失败报错附带落点地址与页面标题",
