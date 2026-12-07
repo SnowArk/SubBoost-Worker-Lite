@@ -91,12 +91,17 @@ function appName(env: Env): string {
 
 function buildPipelineDeps(env: Env, overrides: RouterDeps): PipelineDeps {
   const now = overrides.now ?? (() => new Date());
+  const activationFlareSolverrAccess =
+    env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET
+      ? { clientId: env.CF_ACCESS_CLIENT_ID, clientSecret: env.CF_ACCESS_CLIENT_SECRET }
+      : undefined;
   return (
     overrides.pipeline ?? {
       store: createStore(env),
       fetchText,
       now,
       defaultUserAgent: resolveDefaultUserAgent(env),
+      ...(activationFlareSolverrAccess ? { activationFlareSolverrAccess } : {}),
     }
   );
 }
@@ -328,8 +333,9 @@ function readSourceActivation(
     throw new ApiError(400, "VALIDATION_ERROR", `${prefix}登录密码格式不正确`);
   }
   const password = typeof input.password === "string" ? input.password : "";
+  const flaresolverrUrl = stringField(input.flaresolverrUrl).trim();
 
-  if (!enabled && !productUrl && !username && !password) {
+  if (!enabled && !productUrl && !username && !password && !flaresolverrUrl) {
     return undefined;
   }
 
@@ -348,11 +354,21 @@ function readSourceActivation(
   if (password.length > 500) {
     throw new ApiError(400, "VALIDATION_ERROR", `${prefix}花云登录密码不能超过 500 字符`);
   }
+  if (flaresolverrUrl.length > 300) {
+    throw new ApiError(400, "VALIDATION_ERROR", `${prefix}FlareSolverr 地址不能超过 300 字符`);
+  }
+  if (flaresolverrUrl) {
+    const endpointCheck = validatePublicHttpUrl(flaresolverrUrl);
+    if (!endpointCheck.ok) {
+      throw new ApiError(400, "VALIDATION_ERROR", `${prefix}FlareSolverr ${endpointCheck.reason}`);
+    }
+  }
 
   return {
     enabled,
     productUrl,
     username,
+    ...(flaresolverrUrl ? { flaresolverrUrl } : {}),
     ...(password ? { password } : {}),
   };
 }

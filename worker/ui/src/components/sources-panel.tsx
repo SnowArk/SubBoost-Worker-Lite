@@ -27,7 +27,7 @@ import {
   validateNodeNameFilterConfig,
   type NodeNameFilterConfig,
 } from "@subboost/core/subscription/node-name-filter";
-import { previewFlowerCloudProductUrl } from "../lib/flowercloud";
+import { previewFlowerCloudProductUrl, validateFlareSolverrEndpoint } from "../lib/flowercloud";
 import { NodeNameTemplateEditor } from "./node-name-template-editor";
 import { NodeRenameEditor } from "./node-rename-editor";
 import { SourceNodeFilterEditor, normalizeSourceFilterDraft } from "./source-node-filter-editor";
@@ -65,6 +65,7 @@ type Draft = {
     enabled: boolean;
     productUrl: string;
     username: string;
+    flaresolverrUrl: string;
     password: string;
     hasPassword: boolean;
   };
@@ -96,6 +97,7 @@ function emptyDraft(): Draft {
       enabled: false,
       productUrl: "",
       username: "",
+      flaresolverrUrl: "",
       password: "",
       hasPassword: false,
     },
@@ -119,6 +121,7 @@ function toDraft(source: SourceDto): Draft {
       enabled: source.activation?.enabled ?? false,
       productUrl: source.activation?.productUrl ?? "",
       username: source.activation?.username ?? "",
+      flaresolverrUrl: source.activation?.flaresolverrUrl ?? "",
       password: "",
       hasPassword: source.activation?.hasPassword ?? false,
     },
@@ -143,6 +146,9 @@ function toInput(source: SourceDto): SourceInput {
             enabled: source.activation.enabled,
             productUrl: source.activation.productUrl,
             username: source.activation.username,
+            ...(source.activation.flaresolverrUrl
+              ? { flaresolverrUrl: source.activation.flaresolverrUrl }
+              : {}),
           },
         }
       : {}),
@@ -286,7 +292,11 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
     if (draft.kind === "remote") {
       const act = draft.activation;
       const hasAnyValue =
-        act.enabled || act.productUrl.trim().length > 0 || act.username.trim().length > 0 || act.password.length > 0;
+        act.enabled ||
+        act.productUrl.trim().length > 0 ||
+        act.username.trim().length > 0 ||
+        act.flaresolverrUrl.trim().length > 0 ||
+        act.password.length > 0;
       if (act.enabled) {
         const parsedProduct = previewFlowerCloudProductUrl(act.productUrl);
         if (!parsedProduct.ok) {
@@ -301,12 +311,18 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
           setError("首次启用花云自动激活必须填写登录密码");
           return;
         }
+        const endpointCheck = validateFlareSolverrEndpoint(act.flaresolverrUrl);
+        if (!endpointCheck.ok) {
+          setError(endpointCheck.reason);
+          return;
+        }
       }
       if (hasAnyValue) {
         activation = {
           enabled: act.enabled,
           productUrl: act.productUrl.trim(),
           username: act.username.trim(),
+          ...(act.flaresolverrUrl.trim() ? { flaresolverrUrl: act.flaresolverrUrl.trim() } : {}),
           ...(act.password ? { password: act.password } : {}),
         };
       }
@@ -734,6 +750,22 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
                         />
                       </FormField>
                     </div>
+
+                    <FormField
+                      label="FlareSolverr 地址"
+                      description="可选。站点开启 Cloudflare 人机认证导致直连被拦时填写，激活流程改经该无头浏览器端点执行；留空则由 Worker 直连。"
+                    >
+                      <Input
+                        value={draft.activation.flaresolverrUrl}
+                        onChange={(event) =>
+                          setDraft({
+                            ...draft,
+                            activation: { ...draft.activation, flaresolverrUrl: event.target.value },
+                          })
+                        }
+                        placeholder="https://flaresolverr.example.com/v1"
+                      />
+                    </FormField>
                   </div>
                 ) : null}
               </div>

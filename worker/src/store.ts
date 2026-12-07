@@ -193,6 +193,9 @@ export function createStore(env: Env) {
               enabled: stored.activation.enabled,
               productUrl: stored.activation.productUrl,
               username: stored.activation.username,
+              ...(stored.activation.flaresolverrUrl
+                ? { flaresolverrUrl: stored.activation.flaresolverrUrl }
+                : {}),
               hasPassword: Boolean(stored.activation.passwordEnc),
             },
           }
@@ -258,6 +261,9 @@ export function createStore(env: Env) {
           enabled: input.activation.enabled,
           productUrl: input.activation.productUrl.trim(),
           username: input.activation.username.trim(),
+          ...(input.activation.flaresolverrUrl?.trim()
+            ? { flaresolverrUrl: input.activation.flaresolverrUrl.trim() }
+            : {}),
           passwordEnc,
         };
         if (
@@ -744,6 +750,7 @@ export function createStore(env: Env) {
     productUrl: string;
     username: string;
     password: string;
+    flaresolverrUrl?: string;
   } | null> {
     const keys = requireEncryptionKeys(env);
     const stored = await listStoredSources();
@@ -756,6 +763,9 @@ export function createStore(env: Env) {
         productUrl: target.activation.productUrl,
         username: target.activation.username,
         password,
+        ...(target.activation.flaresolverrUrl
+          ? { flaresolverrUrl: target.activation.flaresolverrUrl }
+          : {}),
       };
     } catch {
       return null;

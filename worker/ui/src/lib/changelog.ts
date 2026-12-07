@@ -37,6 +37,27 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.17.0",
+    date: "2026-12-07",
+    title: "花云自动激活支持经 FlareSolverr 过人机认证",
+    sections: [
+      {
+        label: "新增",
+        items: [
+          "远程源的「刷新前自动激活（FlowerCloud）」配置新增可选的「FlareSolverr 地址」：站点开启 Cloudflare 人机认证导致 Worker 直连被拦时，填写自建的 FlareSolverr 端点，激活流程改经无头浏览器执行登录与开启订阅更新开关；留空保持 Worker 直连。",
+          "FlareSolverr 部署新增两个可选 Secret：`CF_ACCESS_CLIENT_ID` 与 `CF_ACCESS_CLIENT_SECRET`（Cloudflare Access Service Token），两者都配置后随每个 FlareSolverr 请求发送认证头；未配置时直接发送。",
+        ],
+      },
+      {
+        label: "升级注意",
+        items: [
+          "经 FlareSolverr 激活时每次执行新建会话、用完销毁，不再复用 KV 会话 Cookie；整段流程耗时以十秒计，只有定时与手动「立即刷新」会执行，按需生成的短预算路径会自动跳过激活。",
+          "FlareSolverr 端点所在域名需放行浏览器 User-Agent：若域名开启 Browser Integrity Check，非浏览器 UA 会被按错误 1010 拒绝（表现为带 Access Token 仍 403），Worker 侧已显式携带浏览器 UA。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.16.0",
     date: "2026-12-07",
     title: "新增花云（FlowerCloud）刷新前自动激活订阅开关",

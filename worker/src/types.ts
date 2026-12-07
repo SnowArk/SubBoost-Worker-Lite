@@ -84,6 +84,8 @@ export type FlowerCloudActivationInput = {
   enabled: boolean;
   productUrl: string;
   username: string;
+  /** 可选：填写后激活流程改经 FlareSolverr 无头浏览器执行，用于通过 Cloudflare 人机认证 */
+  flaresolverrUrl?: string;
   /** 修改既有源时留空表示沿用已保存的密码。 */
   password?: string;
 };
@@ -92,6 +94,7 @@ export type FlowerCloudActivationDto = {
   enabled: boolean;
   productUrl: string;
   username: string;
+  flaresolverrUrl?: string;
   hasPassword: boolean;
 };
 
@@ -99,6 +102,7 @@ export type StoredFlowerCloudActivation = {
   enabled: boolean;
   productUrl: string;
   username: string;
+  flaresolverrUrl?: string;
   passwordEnc: string;
 };
 

@@ -230,3 +230,190 @@ describe("activateFlowerCloudSubscription", () => {
     expect(blockedFetch).toHaveBeenCalledTimes(1);
   });
 });
+
+const FLARESOLVERR_ENDPOINT = "https://flaresolverr.example.com/v1";
+
+type RecordedFlareSolverrCall = {
+  payload: { cmd: string; url?: string; postData?: string; session?: string; maxTimeout?: number };
+  headers: Headers;
+};
+
+function flareSolverrOk(solution: Record<string, unknown>): Response {
+  return new Response(JSON.stringify({ status: "ok", message: "", solution }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+/** 按 cmd 分发 FlareSolverr 响应，并记录每次调用的请求体与请求头。 */
+function createFlareSolverrMock(
+  handler: (payload: RecordedFlareSolverrCall["payload"]) => Response
+): { fetchImpl: typeof fetch; calls: RecordedFlareSolverrCall[] } {
+  const calls: RecordedFlareSolverrCall[] = [];
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const payload = JSON.parse(String(init?.body)) as RecordedFlareSolverrCall["payload"];
+    const record: RecordedFlareSolverrCall = { payload, headers: new Headers(init?.headers) };
+    calls.push(record);
+    return handler(payload);
+  });
+  return { fetchImpl: fetchImpl as unknown as typeof fetch, calls };
+}
+
+describe("activateFlowerCloudSubscription with flaresolverrUrl", () => {
+  const input = {
+    sourceId: "s1",
+    productUrl: PRODUCT_URL,
+    username: "user@example.com",
+    password: "localtest-password",
+    flaresolverrUrl: FLARESOLVERR_ENDPOINT,
+  };
+
+  it("runs create → get → post → get → destroy with one session and sends browser UA plus Access headers", async () => {
+    const store = createMemorySessionStore();
+    const { fetchImpl, calls } = createFlareSolverrMock((payload) => {
+      if (payload.cmd === "sessions.create") return flareSolverrOk({});
+      if (payload.cmd === "request.get" && payload.url?.endsWith("/clientarea.php")) {
+        return flareSolverrOk({
+          url: "https://panel.example.com/clientarea.php",
+          status: 200,
+          response: `<input type="hidden" name="token" value="${TOKEN_HEX}">`,
+        });
+      }
+      if (payload.cmd === "request.post") {
+        return flareSolverrOk({
+          url: "https://panel.example.com/clientarea.php",
+          status: 200,
+          response: "<html>logged in</html>",
+        });
+      }
+      if (payload.cmd === "request.get" && payload.url?.includes("ActivateSublink")) {
+        return flareSolverrOk({ url: payload.url, status: 200, response: "success" });
+      }
+      if (payload.cmd === "sessions.destroy") return flareSolverrOk({});
+      return new Response("unexpected", { status: 404 });
+    });
+
+    const result = await activateFlowerCloudSubscription(input, {
+      fetchImpl,
+      sessionStore: store,
+      flaresolverrAccess: { clientId: "access-id", clientSecret: "access-secret" },
+    });
+
+    expect(result).toEqual({ ok: true, cachedSession: false });
+    expect(calls.map((call) => call.payload.cmd)).toEqual([
+      "sessions.create",
+      "request.get",
+      "request.post",
+      "request.get",
+      "sessions.destroy",
+    ]);
+    // 五次调用共用同一个会话名
+    const sessions = calls.map((call) => call.payload.session);
+    expect(new Set(sessions)).toHaveLength(1);
+    // 登录表单按 urlencoded 提交用户名、密码与 CSRF token
+    const login = calls[2].payload.postData ?? "";
+    expect(login).toContain(encodeURIComponent("user@example.com"));
+    expect(login).toContain(encodeURIComponent("localtest-password"));
+    expect(login).toContain(`token=${TOKEN_HEX}`);
+    // 域名 Browser Integrity Check 按非浏览器 UA 拒人（错误 1010），必须显式带浏览器 UA
+    expect(calls[0].headers.get("user-agent")).toContain("Chrome");
+    expect(calls[0].headers.get("cf-access-client-id")).toBe("access-id");
+    expect(calls[0].headers.get("cf-access-client-secret")).toBe("access-secret");
+    // FlareSolverr 模式每次新建会话用完销毁，不读也不写 KV 会话缓存
+    expect(store.get).not.toHaveBeenCalled();
+    expect(store.put).not.toHaveBeenCalled();
+  });
+
+  it("retries the login page once when the first response has no CSRF token", async () => {
+    let loginPageRequests = 0;
+    const { fetchImpl, calls } = createFlareSolverrMock((payload) => {
+      if (payload.cmd === "sessions.create" || payload.cmd === "sessions.destroy") {
+        return flareSolverrOk({});
+      }
+      if (payload.cmd === "request.get" && payload.url?.endsWith("/clientarea.php")) {
+        loginPageRequests += 1;
+        return flareSolverrOk({
+          url: payload.url,
+          status: 200,
+          response: loginPageRequests === 1 ? "<html>challenge page</html>" : `<input name="token" value="${TOKEN_HEX}">`,
+        });
+      }
+      if (payload.cmd === "request.post") {
+        return flareSolverrOk({ url: "https://panel.example.com/clientarea.php", status: 200, response: "" });
+      }
+      return flareSolverrOk({ url: payload.url, status: 200, response: "success" });
+    });
+
+    const result = await activateFlowerCloudSubscription(input, { fetchImpl });
+
+    expect(result).toEqual({ ok: true, cachedSession: false });
+    expect(loginPageRequests).toBe(2);
+    expect(calls.at(-1)?.payload.cmd).toBe("sessions.destroy");
+  });
+
+  it("fails with wrong-credential error and still destroys the session when login redirects to incorrect=true", async () => {
+    const { fetchImpl, calls } = createFlareSolverrMock((payload) => {
+      if (payload.cmd === "request.post") {
+        return flareSolverrOk({
+          url: "https://panel.example.com/clientarea.php?incorrect=true",
+          status: 302,
+          response: "",
+        });
+      }
+      if (payload.cmd === "request.get" && payload.url?.endsWith("/clientarea.php")) {
+        return flareSolverrOk({ url: payload.url, status: 200, response: `<input name="token" value="${TOKEN_HEX}">` });
+      }
+      return flareSolverrOk({});
+    });
+
+    const result = await activateFlowerCloudSubscription(input, { fetchImpl });
+
+    expect(result).toEqual({ ok: false, error: "花云登录失败：账号或密码错误" });
+    expect(calls.at(-1)?.payload.cmd).toBe("sessions.destroy");
+  });
+
+  it("fails when the activate endpoint does not return success", async () => {
+    const { fetchImpl } = createFlareSolverrMock((payload) => {
+      if (payload.cmd === "request.get" && payload.url?.includes("ActivateSublink")) {
+        return flareSolverrOk({ url: payload.url, status: 200, response: "<html>login page</html>" });
+      }
+      if (payload.cmd === "request.get") {
+        return flareSolverrOk({ url: payload.url, status: 200, response: `<input name="token" value="${TOKEN_HEX}">` });
+      }
+      return flareSolverrOk({});
+    });
+
+    const result = await activateFlowerCloudSubscription(input, { fetchImpl });
+
+    expect(result).toEqual({
+      ok: false,
+      error: "花云激活接口未返回 success，请检查套餐详情页 URL 是否正确",
+    });
+  });
+
+  it("surfaces a 403 hint when the endpoint keeps rejecting requests", async () => {
+    const { fetchImpl } = createFlareSolverrMock(() => new Response("Access denied", { status: 403 }));
+
+    const result = await activateFlowerCloudSubscription(input, { fetchImpl });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain("CF_ACCESS_CLIENT_ID");
+    }
+  });
+
+  it("rejects private FlareSolverr endpoints before sending any request", async () => {
+    const { fetchImpl, calls } = createFlareSolverrMock(() => flareSolverrOk({}));
+
+    const result = await activateFlowerCloudSubscription(
+      { ...input, flaresolverrUrl: "http://127.0.0.1:8191/v1" },
+      { fetchImpl }
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain("FlareSolverr 地址无效");
+    }
+    expect(calls).toHaveLength(0);
+  });
+});

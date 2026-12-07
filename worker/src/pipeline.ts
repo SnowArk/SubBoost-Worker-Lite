@@ -16,7 +16,11 @@ import type { SubscriptionResponseInfo } from "@subboost/core/subscription/subsc
 import type { ProxyChain } from "@subboost/core/types/config";
 import type { ParsedNode } from "@subboost/core/types/node";
 import { sha256Hex } from "./crypto";
-import { activateFlowerCloudSubscription } from "./flowercloud";
+import {
+  activateFlowerCloudSubscription,
+  FLARESOLVERR_MIN_ACTIVATION_BUDGET_MS,
+  type FlareSolverrAccessCredentials,
+} from "./flowercloud";
 import { refreshSource, sanitizeErrorMessage, type RefreshSourceDeps, type RefreshSourceResult } from "./sources";
 import { nodeRenameKey } from "@subboost/core/node-rename-key";
 import { createEmptySubscriptionNode } from "@subboost/core/subscription/empty-subscription-node";
@@ -49,6 +53,8 @@ export type PipelineDeps = {
   store: Store;
   fetchText: typeof fetchText;
   activationFetchImpl?: typeof fetch;
+  /** FlareSolverr 端点的 Cloudflare Access Service Token，来自部署级 Secret。 */
+  activationFlareSolverrAccess?: FlareSolverrAccessCredentials;
   now: () => Date;
   defaultUserAgent: string;
 };
@@ -64,17 +70,32 @@ function createRefreshSourceDeps(deps: PipelineDeps): RefreshSourceDeps {
       if (!credentials) {
         return { ok: false, error: "花云自动激活配置或密码缺失，请在源管理中重新保存" };
       }
+      // FlareSolverr 无头浏览器流程耗时以十秒计，按需生成的剩余预算装不下时
+      // 直接跳过激活照常拉取；订阅更新开关若已关闭，拉取会按原有失败路径处理。
+      if (
+        credentials.flaresolverrUrl &&
+        typeof options.timeoutMs === "number" &&
+        options.timeoutMs < FLARESOLVERR_MIN_ACTIVATION_BUDGET_MS
+      ) {
+        return { ok: true };
+      }
       const result = await activateFlowerCloudSubscription(
         {
           sourceId: source.id,
           productUrl: credentials.productUrl,
           username: credentials.username,
           password: credentials.password,
+          ...(credentials.flaresolverrUrl ? { flaresolverrUrl: credentials.flaresolverrUrl } : {}),
         },
         {
           ...(deps.activationFetchImpl ? { fetchImpl: deps.activationFetchImpl } : {}),
           now: deps.now,
-          ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+          ...(options.timeoutMs !== undefined && !credentials.flaresolverrUrl
+            ? { timeoutMs: options.timeoutMs }
+            : {}),
+          ...(deps.activationFlareSolverrAccess
+            ? { flaresolverrAccess: deps.activationFlareSolverrAccess }
+            : {}),
           sessionStore: {
             get: (id) => deps.store.getActivationSession(id),
             put: (id, record) => deps.store.putActivationSession(id, record),

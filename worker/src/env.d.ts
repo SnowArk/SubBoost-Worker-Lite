@@ -45,6 +45,10 @@ interface Env {
   AGE_RECIPIENT?: string;
   // var：设为 1/true 时只输出 age 密文，明文入口与一键导入一律 403
   AGE_ONLY?: string;
+  // Secret：FlareSolverr 端点受 Cloudflare Access 保护时的 Service Token，
+  // 两个都已配置时才会随每个 FlareSolverr 请求发送 Access 认证头
+  CF_ACCESS_CLIENT_ID?: string;
+  CF_ACCESS_CLIENT_SECRET?: string;
   // binding：Workers 原生 Rate Limiting（见 wrangler.jsonc 的 ratelimits）。
   // 可选：本地 wrangler dev、浏览器内演示后端都可能没有它，调用方必须优雅降级而不是 500。
   RATE_LIMITER?: {

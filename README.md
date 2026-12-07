@@ -16,7 +16,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Cloudflare%20Workers%20%2B%20KV-4B5563?style=flat-square" alt="平台：Cloudflare Workers + KV">
-  <img src="https://img.shields.io/badge/version-1.16.0-F59E0B?style=flat-square" alt="Version 1.16.0">
+  <img src="https://img.shields.io/badge/version-1.17.0-F59E0B?style=flat-square" alt="Version 1.17.0">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-22C55E?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.23.4-3776AB?style=flat-square" alt="Node 版本要求">
 </p>
@@ -146,6 +146,8 @@ npm run worker:deploy
 | `AGE_ONLY` | Variable | 否 | 设为 `1` 或 `true` 时仅输出 age 密文，明文入口与一键导入返回 `403` |
 | `APP_NAME` | Variable | 否 | 自定义管理端展示名称，默认 `SubBoost Lite` |
 | `DEFAULT_USER_AGENT` | Variable | 否 | 覆盖抓取上游订阅时的默认 `User-Agent` |
+| `CF_ACCESS_CLIENT_ID` | Secret | 否 | FlareSolverr 端点受 Cloudflare Access 保护时的 Service Token Client ID，与 `CF_ACCESS_CLIENT_SECRET` 成对配置后随每个 FlareSolverr 请求发送认证头 |
+| `CF_ACCESS_CLIENT_SECRET` | Secret | 否 | FlareSolverr 端点受 Cloudflare Access 保护时的 Service Token Client Secret |
 
 生成 32 字节随机密钥的通用命令：
 

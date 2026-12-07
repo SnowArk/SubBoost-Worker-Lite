@@ -176,4 +176,54 @@ describe("SourcesPanel 刷新与订阅双开关", () => {
       password: "localtest-password",
     });
   });
+
+  it("saves FlareSolverr endpoint with activation and rejects non-http endpoint values", async () => {
+    const onSave = vi.fn(async (_sources: SourceInput[]) => {});
+    render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(ConfirmDialogHost),
+        React.createElement(SourcesPanel, {
+          state: buildState(),
+          onSave,
+          onReorder: async () => {},
+          onParseNodes: noopParse,
+          onLoadNodes: noopLoad,
+        })
+      )
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑 主机场" }));
+    const activateSwitch = await screen.findByRole("switch", { name: "刷新前自动激活（FlowerCloud）" });
+    fireEvent.click(activateSwitch);
+
+    fireEvent.change(screen.getByPlaceholderText(/clientarea\.php/), {
+      target: { value: "https://panel.example.com/clientarea.php?action=productdetails&id=123456" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("name@example.com"), {
+      target: { value: "user@example.com" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("输入花云登录密码"), {
+      target: { value: "localtest-password" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("https://flaresolverr.example.com/v1"), {
+      target: { value: "ftp://flaresolverr.example.com/v1" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByText("FlareSolverr 地址仅支持 http 或 https 协议")).toBeTruthy();
+    expect(onSave).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByPlaceholderText("https://flaresolverr.example.com/v1"), {
+      target: { value: "https://flaresolverr.example.com/v1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+
+    expect(onSave.mock.calls[0][0][0].activation).toMatchObject({
+      enabled: true,
+      flaresolverrUrl: "https://flaresolverr.example.com/v1",
+    });
+  });
 });

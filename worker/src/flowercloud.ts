@@ -6,6 +6,13 @@ const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const DEFAULT_ACTIVATION_TIMEOUT_MS = 15000;
+// FlareSolverr 用无头浏览器过 Turnstile 挑战，单步就要等待页面加载与挑战求解，
+// 整段流程耗时以十秒计，预算必须与直连模式的 15 秒分开。
+const DEFAULT_FLARESOLVERR_ACTIVATION_TIMEOUT_MS = 120000;
+const FLARESOLVERR_STEP_TIMEOUT_MS = 60000;
+const FLARESOLVERR_HTTP_TIMEOUT_MS = 65000;
+/** 单个 FlareSolverr 步骤的最长等待，预算低于该值时调用方应跳过激活而不是必然超时。 */
+export const FLARESOLVERR_MIN_ACTIVATION_BUDGET_MS = 60000;
 const SERVICE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const TOKEN_PATTERNS = [
   /<input[^>]*\bname=["']token["'][^>]*\bvalue=["']([0-9a-f]{40})["']/i,
@@ -38,6 +45,14 @@ export type FlowerCloudActivateInput = {
   productUrl: string;
   username: string;
   password: string;
+  /** 可选：填写后激活流程改经该 FlareSolverr 端点执行，不再直连花云。 */
+  flaresolverrUrl?: string;
+};
+
+/** FlareSolverr 端点受 Cloudflare Access 保护时的 Service Token，随每个请求发送。 */
+export type FlareSolverrAccessCredentials = {
+  clientId: string;
+  clientSecret: string;
 };
 
 export type FlowerCloudActivateDeps = {
@@ -45,6 +60,9 @@ export type FlowerCloudActivateDeps = {
   now?: () => Date;
   sessionStore?: FlowerCloudSessionStore;
   timeoutMs?: number;
+  /** FlareSolverr 模式的整体预算，缺省 120 秒；直连模式继续使用 timeoutMs。 */
+  flaresolverrTimeoutMs?: number;
+  flaresolverrAccess?: FlareSolverrAccessCredentials;
 };
 
 export type FlowerCloudActivateResult =
@@ -260,10 +278,193 @@ async function runActivateStep(
   return { state: "failed", error: "花云激活接口未返回 success，请检查套餐详情页 URL 是否正确" };
 }
 
+type FlareSolverrSolution = {
+  url?: string;
+  status?: number;
+  response?: string;
+};
+
+type FlareSolverrResponseBody = {
+  status?: string;
+  message?: string;
+  solution?: FlareSolverrSolution;
+};
+
+/** 可预期的 FlareSolverr 调用失败，错误信息可以直接展示给用户。 */
+class FlareSolverrCallError extends Error {}
+
+async function callFlareSolverr(
+  endpointUrl: string,
+  payload: Record<string, unknown>,
+  access: FlareSolverrAccessCredentials | undefined,
+  timeoutMs: number,
+  fetchImpl: typeof fetch
+): Promise<FlareSolverrResponseBody> {
+  const response = await fetchImpl(endpointUrl, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      // 端点所在域名开启 Browser Integrity Check 时，非浏览器 User-Agent 会被按
+      // 错误 1010 拒绝（表现为带 Access Token 仍 403），必须显式携带浏览器 UA。
+      "user-agent": BROWSER_USER_AGENT,
+      ...(access
+        ? {
+            "cf-access-client-id": access.clientId,
+            "cf-access-client-secret": access.clientSecret,
+          }
+        : {}),
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const bodyText = await response.text();
+  if (response.status === 403) {
+    throw new FlareSolverrCallError(
+      "FlareSolverr 访问被拒绝（HTTP 403），请检查部署环境是否已配置 CF_ACCESS_CLIENT_ID 与 CF_ACCESS_CLIENT_SECRET"
+    );
+  }
+  if (response.status !== 200) {
+    throw new FlareSolverrCallError(`FlareSolverr 返回异常状态 HTTP ${response.status}`);
+  }
+  let parsed: FlareSolverrResponseBody;
+  try {
+    parsed = JSON.parse(bodyText) as FlareSolverrResponseBody;
+  } catch {
+    throw new FlareSolverrCallError("FlareSolverr 返回了无法解析的响应");
+  }
+  if (parsed.status !== "ok" || !parsed.solution) {
+    throw new FlareSolverrCallError(`FlareSolverr 执行失败：${parsed.message ?? "未知错误"}`);
+  }
+  return parsed;
+}
+
+/**
+ * 经 FlareSolverr 无头浏览器执行激活流程。
+ *
+ * 每次执行新建一个 FlareSolverr 会话、用完销毁，跨执行不复用，因此
+ * KV 中的 WHMCS Cookie 缓存在该模式下不参与。登录是否成功以最终地址
+ * 是否带 incorrect=true 判断，302 本身不代表成功。
+ */
+async function activateViaFlareSolverr(
+  endpointUrl: string,
+  parsedUrl: { baseUrl: string; serviceId: string },
+  credentials: { username: string; password: string },
+  access: FlareSolverrAccessCredentials | undefined,
+  deps: { fetchImpl: typeof fetch; now: () => Date; timeoutMs: number }
+): Promise<FlowerCloudActivateResult> {
+  const endpointCheck = validatePublicHttpUrl(endpointUrl);
+  if (!endpointCheck.ok) {
+    return { ok: false, error: `FlareSolverr 地址无效：${endpointCheck.reason}` };
+  }
+
+  const deadlineMs = deps.now().getTime() + deps.timeoutMs;
+  const remainingMs = () => {
+    const left = deadlineMs - deps.now().getTime();
+    if (left <= 0) throw new FlareSolverrCallError("FlareSolverr 激活预算已耗尽，已停止本次刷新");
+    return left;
+  };
+  const stepBudget = () => Math.min(FLARESOLVERR_STEP_TIMEOUT_MS, remainingMs());
+  const httpBudget = () => Math.min(FLARESOLVERR_HTTP_TIMEOUT_MS, remainingMs());
+
+  const session = `subboost-${deps.now().getTime()}`;
+  let sessionCreated = false;
+  try {
+    await callFlareSolverr(
+      endpointUrl,
+      { cmd: "sessions.create", session },
+      access,
+      httpBudget(),
+      deps.fetchImpl
+    );
+    sessionCreated = true;
+
+    // 步骤 1：打开客户中心登录页并提取与会话绑定的 CSRF token，拿不到按接入说明重试一次。
+    let token: string | null = null;
+    for (let attempt = 0; attempt < 2 && !token; attempt += 1) {
+      const page = await callFlareSolverr(
+        endpointUrl,
+        {
+          cmd: "request.get",
+          url: `${parsedUrl.baseUrl}/clientarea.php`,
+          session,
+          maxTimeout: stepBudget(),
+        },
+        access,
+        httpBudget(),
+        deps.fetchImpl
+      );
+      token = extractFlowerCloudCsrfToken(page.solution?.response ?? "");
+    }
+    if (!token) {
+      return { ok: false, error: "花云激活失败：未从登录页提取到 CSRF token" };
+    }
+
+    // 步骤 2：提交登录表单，最终地址带 incorrect=true 说明账号或密码错误。
+    const login = await callFlareSolverr(
+      endpointUrl,
+      {
+        cmd: "request.post",
+        url: `${parsedUrl.baseUrl}/dologin.php`,
+        session,
+        postData: new URLSearchParams({
+          username: credentials.username,
+          password: credentials.password,
+          token,
+        }).toString(),
+        maxTimeout: stepBudget(),
+      },
+      access,
+      httpBudget(),
+      deps.fetchImpl
+    );
+    if ((login.solution?.url ?? "").toLowerCase().includes("incorrect=true")) {
+      return { ok: false, error: "花云登录失败：账号或密码错误" };
+    }
+
+    // 步骤 3：调用订阅激活接口，页面正文去空白后必须恰好是 success。
+    const activate = await callFlareSolverr(
+      endpointUrl,
+      {
+        cmd: "request.get",
+        url: buildActivateLinkUrl(parsedUrl.baseUrl, parsedUrl.serviceId),
+        session,
+        maxTimeout: stepBudget(),
+      },
+      access,
+      httpBudget(),
+      deps.fetchImpl
+    );
+    if ((activate.solution?.response ?? "").trim() !== "success") {
+      return { ok: false, error: "花云激活接口未返回 success，请检查套餐详情页 URL 是否正确" };
+    }
+    return { ok: true, cachedSession: false };
+  } catch (err) {
+    if (isAbortOrTimeout(err)) {
+      return { ok: false, error: "FlareSolverr 请求超时，已停止本次刷新" };
+    }
+    if (err instanceof FlareSolverrCallError) {
+      return { ok: false, error: err.message };
+    }
+    return { ok: false, error: "FlareSolverr 请求失败，已停止本次刷新" };
+  } finally {
+    // 无论成败都销毁会话，失败时不留脏会话给下一次执行。
+    if (sessionCreated) {
+      await callFlareSolverr(
+        endpointUrl,
+        { cmd: "sessions.destroy", session },
+        access,
+        FLARESOLVERR_HTTP_TIMEOUT_MS,
+        deps.fetchImpl
+      ).catch(() => undefined);
+    }
+  }
+}
+
 /**
  * 在拉取花云订阅前自动开启更新开关。
  *
- * 任一步骤命中 Cloudflare 人机认证或拦截时立即中止，不重试也不继续发送登录凭据。
+ * 任一步骤命中 Cloudflare 人机认证或拦截时立即中止，不重试也不继续发送登录凭据；
+ * 配置了 flaresolverrUrl 时改经无头浏览器执行，可越过这类认证。
  */
 export async function activateFlowerCloudSubscription(
   input: FlowerCloudActivateInput,
@@ -278,6 +479,22 @@ export async function activateFlowerCloudSubscription(
   const password = input.password;
   if (!username || !password) {
     return { ok: false, error: "花云自动激活缺少登录账号或密码" };
+  }
+
+  if (input.flaresolverrUrl) {
+    const timeoutMs =
+      typeof deps.flaresolverrTimeoutMs === "number" &&
+      Number.isFinite(deps.flaresolverrTimeoutMs) &&
+      deps.flaresolverrTimeoutMs > 0
+        ? deps.flaresolverrTimeoutMs
+        : DEFAULT_FLARESOLVERR_ACTIVATION_TIMEOUT_MS;
+    return activateViaFlareSolverr(
+      input.flaresolverrUrl.trim(),
+      parsedUrl,
+      { username, password },
+      deps.flaresolverrAccess,
+      { fetchImpl: deps.fetchImpl ?? fetch, now: deps.now ?? (() => new Date()), timeoutMs }
+    );
   }
 
   const fetchImpl = deps.fetchImpl ?? fetch;

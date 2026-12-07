@@ -18,6 +18,14 @@ export function buildWorkerDeps(env: Env, overrides: WorkerDeps = {}): RouterDep
     store: createStore(env),
     fetchText: overrides.fetchText ?? fetchText,
     ...(overrides.activationFetchImpl ? { activationFetchImpl: overrides.activationFetchImpl } : {}),
+    ...(env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET
+      ? {
+          activationFlareSolverrAccess: {
+            clientId: env.CF_ACCESS_CLIENT_ID,
+            clientSecret: env.CF_ACCESS_CLIENT_SECRET,
+          },
+        }
+      : {}),
     now: overrides.now ?? (() => new Date()),
     defaultUserAgent: resolveDefaultUserAgent(env),
   };

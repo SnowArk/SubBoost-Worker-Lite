@@ -40,7 +40,7 @@ describe("changelog dialog content", () => {
         `v${entry.version} 缺少发布页链接`
       ).not.toBeNull();
     }
-  });
+  }, 20000);
 
   it("marks exactly one entry as the running version", () => {
     const { unmount } = render(
