@@ -408,7 +408,7 @@ export function GroupEditDialog({
             </FormField>
           ) : null}
 
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid items-start gap-3 sm:grid-cols-2">
             <FormField label="代理组类型">
               <Select
                 value={groupType}
@@ -538,7 +538,7 @@ export function GroupEditDialog({
               })}
             </div>
 
-            <div className="grid gap-3 pt-1 sm:grid-cols-2">
+            <div className="grid items-start gap-3 pt-1 sm:grid-cols-2">
               <FormField label="包含节点正则（可选）" description="忽略大小写，例如：实验性|低倍率">
                 <Input
                   value={includeRegex}
