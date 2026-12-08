@@ -696,7 +696,7 @@ export async function requireAdmin(request: Request, env: Env): Promise<void>;
 | --- | --- | --- | --- | --- |
 | GET | `/api/health` | 否 | 无 | `200 {"ok":true}` |
 | GET | `/api/state` | 是 | 无 | `200 { app: { name, version }, sources, subscriptions, config, configIsDefault, status }` |
-| PUT | `/api/sources` | 是 | `{ sources: SourceInput[] }`，上限 1 MiB | `200 { sources }` |
+| PUT | `/api/sources` | 是 | `{ sources: SourceInput[] }`，上限 1 MiB | `200 { sources, subscriptions }`；`subscriptions` 已剔除指向已删除源的绑定（保持 `explicit`，不退回全部启用源），管理端据此在保存响应当中就更新订阅卡片；某条订阅读不出来（密文解不开）时省略该字段，保存本身仍成功 |
 | PUT | `/api/config` | 是 | JSON 对象，上限 1 MiB | `200 { config, configIsDefault: false }` |
 | DELETE | `/api/config` | 是 | 无 | `200 { config, configIsDefault: true }` |
 | POST | `/api/config/preview` | 是 | `{ config }`，上限 1 MiB | `200 { sourceCount, snapshotCount, nodeCount, proxyGroupCount, ruleProviderCount, rules, chains }`；`chains` 是每条链式代理的前置/落地匹配数、`missingRefs` 与状态，只读：用已启用源加上草稿里链引用源的现有快照试生成，不抓上游、不写快照/缓存/状态；预览口径是全部启用链（下发时按订阅 `chainIds` 裁剪）；生成失败 `400 VALIDATION_ERROR` |

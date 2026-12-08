@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -91,6 +93,23 @@ describe("toaster primitives", () => {
     expect(html).toContain("viewport-extra");
   });
 
+  it("视口不吃点击，卡片自己接管命中", async () => {
+    const { ToastProvider, ToastViewport, Toast, ToastTitle } = await loadToasterModule();
+
+    const html = renderToStaticMarkup(
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(Toast, null, React.createElement(ToastTitle, null, "Title")),
+        React.createElement(ToastViewport)
+      )
+    );
+
+    const viewportClass = html.match(/class="([^"]*)"[^>]*data-toast-viewport=""/u)?.[1] ?? "";
+    expect(viewportClass).toContain("pointer-events-none");
+    expect(html).toMatch(/class="toast-swipe[^"]*pointer-events-auto/u);
+  });
+
   it("adds, limits, updates, dismisses, and renders queued toasts", async () => {
     vi.useFakeTimers();
     const { toast, Toaster } = await loadToasterModule();
@@ -137,5 +156,17 @@ describe("toaster primitives", () => {
     html = renderToStaticMarkup(React.createElement(Toaster));
     expect(html).not.toContain("Closable");
     expect(html).toContain("Updated");
+  });
+});
+
+describe("toast 视口与底部保存条", () => {
+  const globalsCss = readFileSync(join(__dirname, "../../styles/globals.css"), "utf8");
+
+  it("有保存条时把视口抬到它上面，不盖住「保存」按钮", () => {
+    const rule = globalsCss.match(
+      /body:has\(\[data-config-save-bar="true"\]\)\s*\[data-toast-viewport\]\s*\{([^}]*)\}/u
+    );
+    expect(rule).not.toBeNull();
+    expect(rule![1]).toMatch(/bottom:\s*5rem/u);
   });
 });

@@ -677,6 +677,14 @@
   }
 }
 
+/* 生成配置页挂出底部保存条时，将桌面端 Toast 视口抬高到保存条上方，避免遮挡保存按钮。
+   该规则必须写在 @layer 之外，避免被 utilities 层里的 sm:bottom-0 覆盖。 */
+@media (min-width: 640px) {
+  body:has([data-config-save-bar="true"]) [data-toast-viewport] {
+    bottom: 5rem;
+  }
+}
+
 /* ===== 页面切换入场 =====
    只用单一合成层的入场动画（.animate-page-in）。
    这里不用 View Transitions：startViewTransition 必须先把新旧内容各做一次整页快照，

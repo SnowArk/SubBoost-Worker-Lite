@@ -295,6 +295,7 @@ packages/ui/src/        可复用能力：业务无关
 | 14 | 浅色主题下警告文字几乎看不见 | 直接写 `text-amber-400`：深色下尚可，白底上对比度不足 | 用 `text-warning-note-fg`（两套主题各一份值） | 同上 |
 | 15 | 列表空状态样式五花八门（虚线色、字号、内边距各异） | 各处手写 `rounded-xl border border-dashed` | 统一 `EmptyState`，可选 `icon` 与 `action` | `note-and-empty-state.test.ts` |
 | 16 | 说明文字字号在 10/11/12px 之间跳 | 任意值字号 `text-[11px]` 没有刻度约束 | `text-2xs`（11px）/ `text-xs` / `text-sm` | `ui-consistency-checker.test.ts` |
+| 17 | 生成配置页的「保存」偶尔按不动，像没点着 | Toast 视口是 `z-[100]` 的 `fixed` 层，桌面端落在右下角；有 Toast 时整块（含 padding 与卡片间距）都参与命中测试，正好压在未保存保存条上 | 视口 `pointer-events-none`、卡片 `pointer-events-auto`；保存条挂出时把视口抬到它上面（`body:has([data-config-save-bar="true"])`） | `packages/ui/src/components/ui/toaster.test.ts`、`worker/ui/src/components/config-panel.test.ts` |
 
 排错顺序建议：先在控制台跑 `AGENTS.md` 里那段合成层扫描脚本，再去 DevTools →
 Layers 看滚动期间哪些层被 squashed，最后才怀疑具体 CSS 数值。

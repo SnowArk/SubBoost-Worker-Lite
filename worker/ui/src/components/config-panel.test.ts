@@ -55,7 +55,8 @@ function renderPanel(overrides: Partial<ConfigPanelProps> = {}) {
 }
 
 function saveBar(container: HTMLElement): HTMLElement | null {
-  return container.querySelector("[data-config-save-bar]");
+  // 属性值必须为 "true"，globals.css 通过该选择器将 Toast 视口抬高到保存条上方
+  return container.querySelector('[data-config-save-bar="true"]');
 }
 
 /** 让草稿变脏的开关：国内 IP 跳过 DNS 解析（默认开启） */

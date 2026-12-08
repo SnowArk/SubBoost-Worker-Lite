@@ -16,11 +16,13 @@ const ToastViewport = React.forwardRef<
   <ToastPrimitives.Viewport
     ref={ref}
     className={cn(
-      // 移动端贴顶单列铺满宽度（顶部已有页头，top-16 会被安全区顶飞），桌面回到底部右侧
-      "fixed inset-x-0 top-[max(0.5rem,env(safe-area-inset-top))] z-[100] flex max-h-screen w-full flex-col gap-2 px-3 sm:inset-x-auto sm:bottom-0 sm:right-0 sm:top-auto sm:gap-0 sm:p-4 sm:flex-col md:max-w-[420px]",
+      // 移动端贴顶单列铺满宽度，桌面端回到底部右侧。
+      // 视口必须保留 pointer-events-none，否则空白区域与间距会挡住配置页底部保存条的点击；卡片本身通过 pointer-events-auto 保持可点击和可滑动关闭。
+      "pointer-events-none fixed inset-x-0 top-[max(0.5rem,env(safe-area-inset-top))] z-[100] flex max-h-screen w-full flex-col gap-2 px-3 sm:inset-x-auto sm:bottom-0 sm:right-0 sm:top-auto sm:gap-0 sm:p-4 sm:flex-col md:max-w-[420px]",
       zeroRightClassName,
       className
     )}
+    data-toast-viewport=""
     {...props}
   />
 ));

@@ -35,6 +35,7 @@ const STATE: AppState = {
       sourceMode: "explicit",
       chainIds: [],
       link: "https://worker.example.com/sub/tokenvalue",
+      ageLink: "https://worker.example.com/age/agetokenvalue",
       createdAt: "2026-10-01T00:00:00.000Z",
       updatedAt: "2026-10-01T00:00:00.000Z",
     },
@@ -42,6 +43,24 @@ const STATE: AppState = {
   config: {},
   configIsDefault: true,
   status: null,
+};
+
+/** 第二个源：删源用例需要删除一个后仍保留一个，避免订阅页面进入空状态 */
+const SECOND_SOURCE: AppState["sources"][number] = {
+  id: "s2",
+  name: "示例源 B",
+  kind: "manual",
+  manualText: "ss://demo",
+  enabled: true,
+  createdAt: "2026-10-01T00:00:00.000Z",
+  updatedAt: "2026-10-01T00:00:00.000Z",
+};
+
+/** 一条订阅同时绑定两个源：删除其中一个后，绑定应当只剩另一个 */
+const TWO_SOURCE_STATE: AppState = {
+  ...STATE,
+  sources: [SOURCE, SECOND_SOURCE],
+  subscriptions: [{ ...STATE.subscriptions[0], sourceIds: ["s1", "s2"] }],
 };
 
 const REFRESHED_STATUS: StatusRecord = {
@@ -63,19 +82,33 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 /** 按路由返回响应；`saveStatus` 用来模拟保存失败 */
 /** 按路由返回响应；saveStatus / refreshStatus 用来模拟保存或刷新失败 */
-function stubApi(options: { saveStatus?: number; refreshStatus?: number; refreshError?: boolean } = {}) {
+function stubApi(
+  options: {
+    saveStatus?: number;
+    refreshStatus?: number;
+    refreshError?: boolean;
+    state?: AppState;
+  } = {}
+) {
+  const state = options.state ?? STATE;
   const calls: RecordedCall[] = [];
   const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
     calls.push({ method, path });
 
-    if (path === "/api/state") return jsonResponse(STATE);
+    if (path === "/api/state") return jsonResponse(state);
     if (path === "/api/sources" && method === "PUT") {
       const status = options.saveStatus ?? 200;
       if (status !== 200) return jsonResponse({ error: "源保存失败" }, status);
       const body = JSON.parse(String(init?.body ?? "{}")) as { sources: AppState["sources"] };
-      return jsonResponse({ sources: body.sources });
+      const alive = new Set(body.sources.map((source) => source.id));
+      const subscriptions = state.subscriptions.map((subscription) =>
+        subscription.sourceMode === "explicit"
+          ? { ...subscription, sourceIds: subscription.sourceIds.filter((id) => alive.has(id)) }
+          : subscription
+      );
+      return jsonResponse({ sources: body.sources, subscriptions });
     }
     if (path === "/api/refresh" && method === "POST") {
       if (options.refreshError) throw new TypeError("Failed to fetch");
@@ -208,5 +241,26 @@ describe("无障碍基线", () => {
 
     fireEvent.keyDown(active, { key: "ArrowRight" });
     await waitFor(() => expect(window.location.hash).toBe("#/subscriptions"));
+  });
+});
+
+describe("删除源后订阅绑定立即同步", () => {
+  it("按保存响应里的订阅更新，修改订阅时不再提示已被删除的源", async () => {
+    stubApi({ state: TWO_SOURCE_STATE });
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "删除 示例源 A" }));
+    const confirm = await screen.findByRole("dialog");
+    fireEvent.click(within(confirm).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(screen.queryByText("示例源 A")).toBeNull());
+
+    fireEvent.click(screen.getAllByRole("tab", { name: /订阅链接/u })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "修改 默认订阅 的源" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByText(/已被删除的源/u)).toBeNull();
+    expect(
+      within(dialog).getByRole("button", { name: /示例源 B/u }).getAttribute("aria-pressed")
+    ).toBe("true");
   });
 });
