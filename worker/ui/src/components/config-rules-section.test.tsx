@@ -379,12 +379,34 @@ describe("自定义完整规则", () => {
     ]);
   });
 
-  it("已有规则可以逐条删除", () => {
+  it("已有规则可以逐条删除，不显示第几行并支持按规则类型分类筛选", () => {
     const { onChange } = renderSection({
-      customRules: [{ id: "mine", type: "DOMAIN-SUFFIX", value: "example.com", target: "DIRECT" }],
+      customRules: [
+        { id: "mine-1", type: "DOMAIN-SUFFIX", value: "example.com", target: "DIRECT" },
+        { id: "mine-2", type: "DOMAIN", value: "api.example.org", target: "DIRECT" },
+        { id: "mine-3", type: "IP-CIDR", value: "192.0.2.0/24", target: "REJECT", noResolve: true },
+      ],
     });
+    expect(screen.queryByText(/^第 \d+ 行$/u)).toBeNull();
+
+    const filterGroup = screen.getByRole("group", { name: "按规则类型筛选" });
+    expect(within(filterGroup).getByRole("button", { name: "全部 (3)" })).toBeTruthy();
+    expect(within(filterGroup).getByRole("button", { name: "DOMAIN (1)" })).toBeTruthy();
+    expect(within(filterGroup).getByRole("button", { name: "DOMAIN-SUFFIX (1)" })).toBeTruthy();
+    expect(within(filterGroup).getByRole("button", { name: "IP-CIDR (1)" })).toBeTruthy();
+
+    fireEvent.click(within(filterGroup).getByRole("button", { name: "DOMAIN (1)" }));
+    const rulesList = screen.getByRole("list", { name: "现有自定义规则" });
+    expect(within(rulesList).getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.getByText("#2")).toBeTruthy();
+    expect(screen.queryByLabelText("第 1 条规则值")).toBeNull();
+    expect(screen.getByLabelText("第 2 条规则值")).toHaveProperty("value", "api.example.org");
+
+    fireEvent.click(within(filterGroup).getByRole("button", { name: "全部 (3)" }));
+    expect(within(rulesList).getAllByRole("listitem")).toHaveLength(3);
+
     fireEvent.click(screen.getByRole("button", { name: "删除规则 DOMAIN-SUFFIX,example.com,DIRECT" }));
-    expect(lastConfig(onChange).customRules).toEqual([]);
+    expect((lastConfig(onChange).customRules as Array<{ id: string }>).map((r) => r.id)).toEqual(["mine-2", "mine-3"]);
   });
 });
 

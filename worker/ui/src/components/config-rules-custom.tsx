@@ -256,11 +256,6 @@ function CustomRuleRow({
           <span className="font-mono text-2xs font-medium tabular-nums text-fg-60">
             {`#${rowNumber}`}
           </span>
-          {generatedLine !== null ? (
-            <Badge variant="outline" title={`最终规则输出中的第 ${generatedLine} 行`}>
-              {`第 ${generatedLine} 行`}
-            </Badge>
-          ) : null}
           {duplicateLabel ? (
             <Badge variant="outline" className="border-warning-note-border bg-warning-note-bg text-warning-note-fg">
               {duplicateLabel}
@@ -349,9 +344,9 @@ function CustomRuleRow({
         </div>
       </div>
 
-      <div className="grid gap-2 md:grid-cols-[15rem_minmax(0,1fr)_12.5rem]">
+      <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_12.5rem] lg:grid-cols-[19rem_minmax(0,1fr)_13rem]">
         <Select value={draftType} onValueChange={handleTypeChange}>
-          <SelectTrigger aria-label={`第 ${rowNumber} 条规则类型`} className="h-8 px-3 text-xs">
+          <SelectTrigger aria-label={`第 ${rowNumber} 条规则类型`} className="h-8 px-3 text-xs sm:order-1 lg:order-none">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -396,11 +391,11 @@ function CustomRuleRow({
           aria-label={`第 ${rowNumber} 条规则值`}
           placeholder={CUSTOM_RULE_TYPE_META[draftType].placeholder}
           spellCheck={false}
-          className="h-8 font-mono text-xs"
+          className="h-8 font-mono text-xs sm:order-3 sm:col-span-2 lg:order-none lg:col-span-1"
         />
 
         <Select value={draftTarget} onValueChange={handleTargetChange}>
-          <SelectTrigger aria-label={`第 ${rowNumber} 条规则目标`} className="h-8 px-3 text-xs">
+          <SelectTrigger aria-label={`第 ${rowNumber} 条规则目标`} className="h-8 px-3 text-xs sm:order-2 lg:order-none">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -438,6 +433,32 @@ export function CustomRulesCard({ config, clashMode = true, onChange }: CustomRu
   const displayIndexById = React.useMemo(
     () => new Map(items.map((item, index) => [item.rule.id, index + 1])),
     [items]
+  );
+
+  // 按规则类型分类筛选
+  const [typeFilter, setTypeFilter] = React.useState<CustomRule["type"] | "ALL">("ALL");
+  const typeCounts = React.useMemo(() => {
+    const counts = new Map<CustomRule["type"], number>();
+    for (const item of items) {
+      counts.set(item.rule.type, (counts.get(item.rule.type) ?? 0) + 1);
+    }
+    return CUSTOM_RULE_TYPES
+      .map((type) => ({ type, count: counts.get(type) ?? 0 }))
+      .filter((item) => item.count > 0);
+  }, [items]);
+
+  React.useEffect(() => {
+    if (typeFilter !== "ALL" && !typeCounts.some((item) => item.type === typeFilter)) {
+      setTypeFilter("ALL");
+    }
+  }, [typeCounts, typeFilter]);
+
+  const visibleEntries = React.useMemo(
+    () =>
+      items
+        .map((entry, realIndex) => ({ entry, realIndex }))
+        .filter(({ entry }) => typeFilter === "ALL" || entry.rule.type === typeFilter),
+    [items, typeFilter]
   );
 
   // 新增单行表单
@@ -505,6 +526,9 @@ export function CustomRulesCard({ config, clashMode = true, onChange }: CustomRu
     setAddError(null);
     setNewValue("");
     setNewNoResolve(false);
+    if (typeFilter !== "ALL" && typeFilter !== newType) {
+      setTypeFilter("ALL");
+    }
     if (result.changed) {
       onChange(result.config);
     }
@@ -615,6 +639,7 @@ export function CustomRulesCard({ config, clashMode = true, onChange }: CustomRu
     setBatchError(null);
     setBatchText("");
     setBatchOpen(false);
+    setTypeFilter("ALL");
     if (result.changed) {
       onChange(result.config);
     }
@@ -660,7 +685,7 @@ export function CustomRulesCard({ config, clashMode = true, onChange }: CustomRu
         )}
 
         <form onSubmit={submitSingleRule} className="space-y-2.5 rounded-xl border border-ink/10 bg-ink/5 p-3">
-          <div className="grid gap-2 md:grid-cols-[15rem_minmax(0,1fr)_12.5rem]">
+          <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_12.5rem] lg:grid-cols-[19rem_minmax(0,1fr)_13rem]">
             <Select
               value={newType}
               onValueChange={(value) => {
@@ -670,7 +695,7 @@ export function CustomRulesCard({ config, clashMode = true, onChange }: CustomRu
                 setAddError(null);
               }}
             >
-              <SelectTrigger aria-label="新规则类型" className="px-3 text-xs">
+              <SelectTrigger aria-label="新规则类型" className="px-3 text-xs sm:order-1 lg:order-none">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -691,7 +716,7 @@ export function CustomRulesCard({ config, clashMode = true, onChange }: CustomRu
               aria-label="新规则匹配值"
               placeholder={CUSTOM_RULE_TYPE_META[newType].placeholder}
               spellCheck={false}
-              className="font-mono text-xs"
+              className="font-mono text-xs sm:order-3 sm:col-span-2 lg:order-none lg:col-span-1"
             />
 
             <Select
@@ -701,7 +726,7 @@ export function CustomRulesCard({ config, clashMode = true, onChange }: CustomRu
                 setAddError(null);
               }}
             >
-              <SelectTrigger aria-label="新规则目标分组" className="px-3 text-xs">
+              <SelectTrigger aria-label="新规则目标分组" className="px-3 text-xs sm:order-2 lg:order-none">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -912,16 +937,43 @@ export function CustomRulesCard({ config, clashMode = true, onChange }: CustomRu
         ) : null}
 
         <div className="space-y-2 border-t border-ink/10 pt-3">
+          {items.length > 0 ? (
+            <div role="group" aria-label="按规则类型筛选" className="flex flex-wrap items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant={typeFilter === "ALL" ? "secondary" : "ghost"}
+                aria-pressed={typeFilter === "ALL"}
+                onClick={() => setTypeFilter("ALL")}
+                className="h-7 px-2.5 text-xs"
+              >
+                {`全部 (${items.length})`}
+              </Button>
+              {typeCounts.map(({ type, count }) => (
+                <Button
+                  key={type}
+                  type="button"
+                  size="sm"
+                  variant={typeFilter === type ? "secondary" : "ghost"}
+                  aria-pressed={typeFilter === type}
+                  onClick={() => setTypeFilter(type)}
+                  className="h-7 px-2.5 font-mono text-2xs"
+                >
+                  {`${type} (${count})`}
+                </Button>
+              ))}
+            </div>
+          ) : null}
           {items.length === 0 ? (
             <EmptyState>还没有自定义规则。在上方填写类型、匹配值和目标分组即可逐行添加。</EmptyState>
           ) : (
             <ul aria-label="现有自定义规则" className="space-y-2">
-              {items.map((entry, index) => (
+              {visibleEntries.map(({ entry, realIndex }) => (
                 <CustomRuleRow
                   key={entry.rule.id}
                   config={config}
                   entry={entry}
-                  rowIndex={index}
+                  rowIndex={realIndex}
                   total={items.length}
                   clashMode={clashMode}
                   options={options}
