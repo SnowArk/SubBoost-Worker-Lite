@@ -140,24 +140,24 @@ describe("生成配置草稿", () => {
     expect(saved.ruleOrder).toEqual([]);
   });
 
-  it("自定义完整规则应用后写回覆盖全部模块的完整顺序", async () => {
+  it("自定义完整规则添加后写回覆盖全部模块的完整顺序", async () => {
     const onSave = vi.fn(async (_config: Record<string, unknown>) => {});
     renderPanel({ onSave });
 
-    fireEvent.change(screen.getByLabelText("自定义完整规则"), {
-      target: { value: "DOMAIN-SUFFIX,example.com,DIRECT" },
+    fireEvent.change(screen.getByLabelText("新规则匹配值"), {
+      target: { value: "example.com" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "应用规则" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加规则" }));
     fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     const saved = onSave.mock.calls[0][0] as Record<string, unknown>;
     const order = saved.ruleOrder as string[];
-    // 完整顺序覆盖全部内置规则，自定义条目排在 MATCH 之前
+    // 完整顺序覆盖全部内置规则，置顶添加的自定义条目排在最前
     expect(order.filter((key) => key.startsWith("module:"))).toHaveLength(94);
     expect(order).toContain("module:ad:category-ads-all");
-    expect(order.filter((key) => key.startsWith("custom-rule:"))).toHaveLength(1);
+    expect(order[0]).toMatch(/^custom-rule:/u);
     expect(saved.customRules).toEqual([
-      { id: expect.any(String), type: "DOMAIN-SUFFIX", value: "example.com", target: "DIRECT" },
+      { id: expect.any(String), type: "DOMAIN-SUFFIX", value: "example.com", target: { kind: "module", id: "select" } },
     ]);
   });
 

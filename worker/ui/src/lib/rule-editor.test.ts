@@ -15,9 +15,12 @@ import {
   fromTargetValue,
   importCustomEntries,
   isConfigChanged,
+  listOrderedCustomRules,
   listRuleTargetOptions,
+  moveCustomRuleOrder,
   moveRule,
   moveRuleToLine,
+  pinCustomRuleToTop,
   reconcileWithBaseline,
   reservedRuleSetIds,
   saveCustomRule,
@@ -389,6 +392,24 @@ describe("custom rules", () => {
       "DOMAIN-SUFFIX,example.org,DIRECT",
     ]);
     expect(editorLines(next)).toEqual(generatedLines(next));
+  });
+
+  it("lists custom rules in evaluation order and moves or pins them inside custom rules", () => {
+    let cfg = defaultConfig();
+    const first = saveCustomRule(cfg, DIRECT_RULE);
+    const second = saveCustomRule(first.config, { ...DIRECT_RULE, value: "example.org" });
+    cfg = second.config;
+    const idA = (cfg.customRules as Array<{ id: string }>)[0]!.id;
+    const idB = (cfg.customRules as Array<{ id: string }>)[1]!.id;
+
+    expect(listOrderedCustomRules(cfg).items.map((item) => item.rule.id)).toEqual([idA, idB]);
+    cfg = moveCustomRuleOrder(cfg, idB, -1);
+    expect(listOrderedCustomRules(cfg).items.map((item) => item.rule.id)).toEqual([idB, idA]);
+
+    cfg = pinCustomRuleToTop(cfg, idA);
+    const ordered = listOrderedCustomRules(cfg).items;
+    expect(ordered[0]?.rule.id).toBe(idA);
+    expect(ordered[0]?.generatedLine).toBe(1);
   });
 });
 

@@ -886,6 +886,71 @@ export function moveRuleToLine(config: ConfigRecord, key: string, line: number):
   return { ...config, ruleOrder: placeKey(fullOrder, key, others[others.length - 1].key, "after") };
 }
 
+export type OrderedCustomRuleEntry = {
+  rule: CustomRule;
+  orderKey: string;
+  generatedLine: number | null;
+};
+
+/** 按生效顺序返回自定义规则，供逐行编辑界面按优先级展示 */
+export function listOrderedCustomRules(config: ConfigRecord): {
+  items: OrderedCustomRuleEntry[];
+  invalidCount: number;
+} {
+  const { rules, invalidCount } = readCustomRules(config);
+  if (rules.length === 0) return { items: [], invalidCount };
+
+  const raw = materializeCustomRuleIds(readRawList(config, "customRules"));
+  const prepared: ConfigRecord = { ...config, customRules: raw };
+  const { entries, fullOrder } = buildRuleOrderView(buildRuleOptions(prepared));
+  const orderIndexByKey = new Map(fullOrder.map((key, index) => [key, index]));
+  const lineByKey = new Map<string, number>();
+  let line = 0;
+  for (const entry of entries) {
+    if (!entry.enabled) continue;
+    line += 1;
+    lineByKey.set(entry.key, line);
+  }
+
+  const items = rules
+    .map((rule, arrayIndex) => {
+      const orderKey = getCustomRuleOrderKey(rule.id);
+      return {
+        arrayIndex,
+        orderIndex: orderIndexByKey.get(orderKey) ?? Number.MAX_SAFE_INTEGER,
+        item: {
+          rule,
+          orderKey,
+          generatedLine: lineByKey.get(orderKey) ?? null,
+        },
+      };
+    })
+    .sort((left, right) => left.orderIndex - right.orderIndex || left.arrayIndex - right.arrayIndex)
+    .map(({ item }) => item);
+
+  return { items, invalidCount };
+}
+
+export function moveCustomRuleOrder(config: ConfigRecord, id: string, direction: -1 | 1): ConfigRecord {
+  const raw = materializeCustomRuleIds(readRawList(config, "customRules"));
+  const prepared: ConfigRecord = { ...config, customRules: raw };
+  const { items } = listOrderedCustomRules(prepared);
+  const index = items.findIndex((item) => item.rule.id === id);
+  const neighbor = index >= 0 ? items[index + direction] : undefined;
+  if (index < 0 || !neighbor) return config;
+  const fullOrder = fullOrderOf(prepared);
+  return {
+    ...prepared,
+    ruleOrder: placeKey(fullOrder, items[index].orderKey, neighbor.orderKey, direction < 0 ? "before" : "after"),
+  };
+}
+
+export function pinCustomRuleToTop(config: ConfigRecord, id: string): ConfigRecord {
+  const raw = materializeCustomRuleIds(readRawList(config, "customRules"));
+  const prepared: ConfigRecord = { ...config, customRules: raw };
+  return moveRuleToLine(prepared, getCustomRuleOrderKey(id), 1);
+}
+
 function updateBuiltinEdit(config: ConfigRecord, key: string, update: (edit: ConfigRecord) => ConfigRecord): ConfigRecord {
   const edits: ConfigRecord = isRecord(config.builtinRuleEdits) ? { ...config.builtinRuleEdits } : {};
   const next = update(isRecord(edits[key]) ? { ...(edits[key] as ConfigRecord) } : {});
@@ -1019,7 +1084,7 @@ const IPV4_CIDR = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/u;
 const PORT_SPEC = /^\d{1,5}(?:-\d{1,5})?(?:\/\d{1,5}(?:-\d{1,5})?)*$/u;
 
 export function validateCustomRuleInput(
-  input: Pick<CustomRuleInput, "type" | "value" | "target">,
+  input: Pick<CustomRuleInput, "type" | "value"> & { target: RuleTargetValue | ProxyGroupRuleTarget },
   config: ConfigRecord,
   editingId?: string
 ): string | null {
@@ -1057,8 +1122,12 @@ export function validateCustomRuleInput(
   return duplicate ? "已经有一条相同的规则" : null;
 }
 
-function normalizeTargetForCompare(target: ProxyGroupRuleTarget): ProxyGroupRuleTarget {
-  return normalizeProxyGroupTargetRef(target) ?? (typeof target === "string" ? target.trim() : "");
+function normalizeTargetForCompare(target: ProxyGroupRuleTarget | RuleTargetValue): ProxyGroupRuleTarget {
+  const resolved =
+    typeof target === "string" && /^(?:module|custom|chain|policy|raw):/u.test(target)
+      ? fromTargetValue(target)
+      : target;
+  return normalizeProxyGroupTargetRef(resolved) ?? (typeof resolved === "string" ? resolved.trim() : "");
 }
 
 function isValidPortSpec(value: string): boolean {

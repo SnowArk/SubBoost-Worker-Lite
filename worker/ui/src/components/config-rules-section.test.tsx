@@ -297,25 +297,86 @@ describe("自定义规则集与精选规则库", () => {
 });
 
 describe("自定义完整规则", () => {
-  it("整段文本解析后写入 customRules，非法的行会拦住应用", () => {
+  it("支持逐行添加、单行修改、调整优先级及校验错误", () => {
     const { onChange } = renderSection();
-    const box = screen.getByLabelText("自定义完整规则");
-    const apply = screen.getByRole("button", { name: "应用规则" }) as HTMLButtonElement;
-    expect(apply.disabled).toBe(true);
+    const valueInput = screen.getByLabelText("新规则匹配值");
+    const addButton = screen.getByRole("button", { name: "添加规则" });
 
-    fireEvent.change(box, { target: { value: "DOMAIN-SUFFIX,example.net,🚀 节点选择\nIP-CIDR,192.0.2.0/24,DIRECT,no-resolve" } });
-    expect(screen.getByText("可写入 2 条")).toBeTruthy();
-    fireEvent.click(apply);
+    // 空值提交会显示行内错误，不写入配置
+    fireEvent.click(addButton);
+    expect(screen.getByText("请填写规则值")).toBeTruthy();
+    expect(onChange).not.toHaveBeenCalled();
 
-    const saved = lastConfig(onChange);
-    expect(saved.customRules).toEqual([
+    // 添加第一条规则，默认置顶到第 1 行
+    fireEvent.change(valueInput, { target: { value: "example.net" } });
+    fireEvent.click(addButton);
+    expect(lastConfig(onChange).customRules).toEqual([
       { id: expect.any(String), type: "DOMAIN-SUFFIX", value: "example.net", target: { kind: "module", id: "select" } },
-      { id: expect.any(String), type: "IP-CIDR", value: "192.0.2.0/24", target: "DIRECT", noResolve: true },
     ]);
 
-    fireEvent.change(box, { target: { value: "DOMAIN-SUFFIX,example.net,不存在的分组" } });
+    // 再添加第二条规则，默认置顶到第一条前面
+    fireEvent.change(screen.getByLabelText("新规则匹配值"), { target: { value: "example.org" } });
+    fireEvent.click(screen.getByRole("button", { name: "添加规则" }));
+    expect(screen.getByLabelText("第 1 条规则值")).toHaveProperty("value", "example.org");
+    expect(screen.getByLabelText("第 2 条规则值")).toHaveProperty("value", "example.net");
+
+    // 逐行修改第 1 条规则的匹配值（失焦自动保存）
+    const firstRowInput = screen.getByLabelText("第 1 条规则值");
+    fireEvent.change(firstRowInput, { target: { value: "api.example.org" } });
+    fireEvent.blur(firstRowInput);
+    expect(screen.getByLabelText("第 1 条规则值")).toHaveProperty("value", "api.example.org");
+
+    // 下移第 1 条规则，使其与第 2 条互换顺序
+    fireEvent.click(screen.getByRole("button", { name: "下移规则 DOMAIN-SUFFIX,api.example.org,🚀 节点选择" }));
+    expect(screen.getByLabelText("第 1 条规则值")).toHaveProperty("value", "example.net");
+    expect(screen.getByLabelText("第 2 条规则值")).toHaveProperty("value", "api.example.org");
+  });
+
+  it("支持主动识别冲突规则、一键去重与批量粘贴导入", () => {
+    const { onChange } = renderSection({
+      customRules: [
+        { id: "r1", type: "DOMAIN-SUFFIX", value: "example.com", target: { kind: "module", id: "select" } },
+        { id: "r2", type: "DOMAIN-SUFFIX", value: "example.com", target: "DIRECT" },
+        { id: "r3", type: "DOMAIN-SUFFIX", value: "example.com", target: "DIRECT" },
+      ],
+    });
+
+    // 自动提示重复/冲突并提供一键去重
+    expect(screen.getByText(/检测到 2 条重复或冲突规则/u)).toBeTruthy();
+    expect(screen.getByText("被第 1 条遮蔽")).toBeTruthy();
+    expect(screen.getByText("与第 2 条重复")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "仅清完全重复（1）" }));
+    expect((lastConfig(onChange).customRules as unknown[])).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "一键去重（移除 1 条）" }));
+    expect(lastConfig(onChange).customRules).toEqual([
+      { id: "r1", type: "DOMAIN-SUFFIX", value: "example.com", target: { kind: "module", id: "select" } },
+    ]);
+
+    // 添加相同规则会被拦住，填入不同目标时会转为「覆盖已有规则」
+    const newValue = screen.getByLabelText("新规则匹配值");
+    fireEvent.change(newValue, { target: { value: "example.com" } });
+    expect(screen.getByText(/第 1 条已是相同规则/u)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "添加规则" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // 折叠式批量粘贴导入，支持错误校验和去重导入
+    fireEvent.click(screen.getByRole("button", { name: "批量导入" }));
+    const batchBox = screen.getByLabelText("批量导入规则文本");
+    fireEvent.change(batchBox, { target: { value: "DOMAIN-SUFFIX,bad.example,不存在的分组" } });
     expect(screen.getByText(/第 1 行：未知目标：不存在的分组/u)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "应用规则" }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(batchBox, {
+      target: {
+        value: "DOMAIN-SUFFIX,example.com,DIRECT\nIP-CIDR,192.0.2.0/24,DIRECT,no-resolve\nIP-CIDR,192.0.2.0/24,DIRECT,no-resolve",
+      },
+    });
+    expect(screen.getByText(/可新增 1 条 · 可覆盖 1 条 · 自动跳过重复 1 条/u)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "确认导入（2 条）" }));
+    expect(lastConfig(onChange).customRules).toEqual([
+      { id: expect.any(String), type: "IP-CIDR", value: "192.0.2.0/24", target: "DIRECT", noResolve: true },
+      { id: "r1", type: "DOMAIN-SUFFIX", value: "example.com", target: "DIRECT" },
+    ]);
   });
 
   it("已有规则可以逐条删除", () => {

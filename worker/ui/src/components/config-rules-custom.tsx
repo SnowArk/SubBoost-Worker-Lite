@@ -2,7 +2,7 @@
  * 自定义完整规则（整段文本）与规则集库（搜索精选库 / 添加 .mrs 链接 / 管理已添加规则集）。
  */
 import * as React from "react";
-import { Plus, Search, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpToLine, Check, FileCode2, Plus, Search, Trash2, Undo2 } from "lucide-react";
 import { Badge } from "@subboost/ui/components/ui/badge";
 import { Button } from "@subboost/ui/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@subboost/ui/components/ui/card";
@@ -21,20 +21,38 @@ import {
 import { Textarea } from "@subboost/ui/components/ui/textarea";
 import { cn } from "@subboost/ui/lib/utils";
 import { parseCustomRuleBatchImport } from "@subboost/core/rules/custom-rule-batch-import";
+import {
+  dedupeCustomRulesInConfig,
+  inspectCustomRuleDuplicates,
+  upsertCustomRulesInConfig,
+  type CustomRuleDuplicateEntry,
+  type CustomRuleInsertPosition,
+  type CustomRuleMergeMode,
+} from "@subboost/core/rules/custom-rule-api";
 import { normalizeRuleModelFromConfig } from "@subboost/core/rules/rule-model";
 import { ALL_RULES } from "@subboost/core/rules-database";
 import { isMihomoOnlyCustomRule } from "@subboost/core/generator/rules";
 import type { CustomRule, RuleSetBehavior } from "@subboost/core/types/config";
 import { RULE_BEHAVIOR_LABELS, setCustomRuleSetTarget } from "../lib/proxy-group-editor";
 import {
+  CUSTOM_RULE_TYPE_META,
   catalogRuleSetPath,
+  deleteCustomRule,
+  fromTargetValue,
   inspectRuleSetLink,
+  listOrderedCustomRules,
   listRuleTargetNames,
   listRuleTargetOptions,
-  readCustomRules,
+  moveCustomRuleOrder,
+  pinCustomRuleToTop,
+  saveCustomRule,
   saveCustomRuleSet,
+  supportsNoResolve,
+  validateCustomRuleInput,
   type ConfigRecord,
   type CustomRuleInput,
+  type OrderedCustomRuleEntry,
+  type RuleTargetOption,
 } from "../lib/rule-editor";
 
 const PROBLEM_LIMIT = 6;
@@ -71,153 +89,848 @@ function useNameLookup(config: ConfigRecord) {
 // 自定义完整规则
 // ---------------------------------------------------------------------------
 
+const CUSTOM_RULE_TYPES = Object.keys(CUSTOM_RULE_TYPE_META) as CustomRule["type"][];
+
+function matcherKeyOf(type: CustomRule["type"], value: string): string {
+  return `${type}\u0000${value.trim().toLowerCase()}`;
+}
+
+function withFallbackTargetOption(
+  options: RuleTargetOption[],
+  value: string,
+  fallbackLabel: string
+): RuleTargetOption[] {
+  if (options.some((item) => item.value === value)) return options;
+  return [...options, { value, label: fallbackLabel }];
+}
+
 export type CustomRulesCardProps = {
   config: ConfigRecord;
   clashMode?: boolean;
-  onApply: (rules: CustomRuleInput[]) => void;
-  onDelete: (id: string) => void;
+  onChange: (next: ConfigRecord) => void;
 };
 
-export function CustomRulesCard({ config, clashMode = true, onApply, onDelete }: CustomRulesCardProps) {
-  const { names, nameByValue, valueByName } = useNameLookup(config);
-  const { rules, invalidCount } = React.useMemo(() => readCustomRules(config), [config]);
-  const clashOnlyCount = React.useMemo(() => rules.filter(isMihomoOnlyCustomRule).length, [rules]);
-  const rulesText = React.useMemo(
-    () => rules.map((rule) => serializeRule(rule, nameByValue)).join("\n"),
-    [rules, nameByValue]
+type CustomRuleRowProps = {
+  config: ConfigRecord;
+  entry: OrderedCustomRuleEntry;
+  rowIndex: number;
+  total: number;
+  clashMode: boolean;
+  options: RuleTargetOption[];
+  nameByValue: NameLookup;
+  duplicate?: CustomRuleDuplicateEntry;
+  displayIndexById: Map<string, number>;
+  onChange: (next: ConfigRecord) => void;
+};
+
+function CustomRuleRow({
+  config,
+  entry,
+  rowIndex,
+  total,
+  clashMode,
+  options,
+  nameByValue,
+  duplicate,
+  displayIndexById,
+  onChange,
+}: CustomRuleRowProps) {
+  const { rule, generatedLine } = entry;
+  const rowNumber = rowIndex + 1;
+  const savedTargetValue = targetSelectValue(rule.target);
+  const savedNoResolve = Boolean(rule.noResolve) && supportsNoResolve(rule.type);
+
+  const [draftType, setDraftType] = React.useState<CustomRule["type"]>(rule.type);
+  const [draftValue, setDraftValue] = React.useState(rule.value);
+  const [draftTarget, setDraftTarget] = React.useState(savedTargetValue);
+  const [draftNoResolve, setDraftNoResolve] = React.useState(savedNoResolve);
+  const [rowError, setRowError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    setDraftType(rule.type);
+    setDraftValue(rule.value);
+    setDraftTarget(savedTargetValue);
+    setDraftNoResolve(savedNoResolve);
+    setRowError(null);
+  }, [rule.id, rule.type, rule.value, savedTargetValue, savedNoResolve]);
+
+  const effectiveNoResolve = supportsNoResolve(draftType) && draftNoResolve;
+  const isDirty =
+    draftType !== rule.type ||
+    draftValue.trim() !== rule.value ||
+    draftTarget !== savedTargetValue ||
+    effectiveNoResolve !== savedNoResolve;
+
+  const rowOptions = React.useMemo(
+    () => withFallbackTargetOption(options, draftTarget, targetName(rule.target, nameByValue)),
+    [options, draftTarget, rule.target, nameByValue]
   );
 
-  const [text, setText] = React.useState(rulesText);
-  React.useEffect(() => setText(rulesText), [rulesText]);
+  const commitDraft = React.useCallback(
+    (next: {
+      type: CustomRule["type"];
+      value: string;
+      target: string;
+      noResolve: boolean;
+    }) => {
+      const input: CustomRuleInput = {
+        type: next.type,
+        value: next.value.trim(),
+        target: next.target,
+        noResolve: supportsNoResolve(next.type) && next.noResolve,
+      };
+      const error = validateCustomRuleInput(
+        { type: input.type, value: input.value, target: fromTargetValue(input.target) },
+        config,
+        rule.id
+      );
+      if (error) {
+        setRowError(error);
+        return false;
+      }
+      setRowError(null);
+      onChange(saveCustomRule(config, input, rule.id).config);
+      return true;
+    },
+    [config, onChange, rule.id]
+  );
 
-  const parsed = React.useMemo(
+  const handleTypeChange = (nextTypeValue: string) => {
+    const nextType = nextTypeValue as CustomRule["type"];
+    const nextNoResolve = supportsNoResolve(nextType) && draftNoResolve;
+    setDraftType(nextType);
+    setDraftNoResolve(nextNoResolve);
+    commitDraft({
+      type: nextType,
+      value: draftValue,
+      target: draftTarget,
+      noResolve: nextNoResolve,
+    });
+  };
+
+  const handleTargetChange = (nextTarget: string) => {
+    setDraftTarget(nextTarget);
+    commitDraft({
+      type: draftType,
+      value: draftValue,
+      target: nextTarget,
+      noResolve: draftNoResolve,
+    });
+  };
+
+  const handleToggleNoResolve = () => {
+    const nextNoResolve = !draftNoResolve;
+    setDraftNoResolve(nextNoResolve);
+    commitDraft({
+      type: draftType,
+      value: draftValue,
+      target: draftTarget,
+      noResolve: nextNoResolve,
+    });
+  };
+
+  const handleResetDraft = () => {
+    setDraftType(rule.type);
+    setDraftValue(rule.value);
+    setDraftTarget(savedTargetValue);
+    setDraftNoResolve(savedNoResolve);
+    setRowError(null);
+  };
+
+  const ruleText = serializeRule(rule, nameByValue);
+  const winnerIndex = duplicate ? displayIndexById.get(duplicate.winnerId) : undefined;
+  const duplicateLabel = duplicate
+    ? duplicate.kind === "exact"
+      ? winnerIndex
+        ? `与第 ${winnerIndex} 条重复`
+        : "完全重复"
+      : winnerIndex
+        ? `被第 ${winnerIndex} 条遮蔽`
+        : "同条件冲突"
+    : null;
+
+  return (
+    <li className="space-y-2 rounded-xl border border-ink/10 bg-ink/5 p-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-mono text-2xs font-medium tabular-nums text-fg-60">
+            {`#${rowNumber}`}
+          </span>
+          {generatedLine !== null ? (
+            <Badge variant="outline" title={`最终规则输出中的第 ${generatedLine} 行`}>
+              {`第 ${generatedLine} 行`}
+            </Badge>
+          ) : null}
+          {duplicateLabel ? (
+            <Badge variant="outline" className="border-warning-note-border bg-warning-note-bg text-warning-note-fg">
+              {duplicateLabel}
+            </Badge>
+          ) : null}
+          {!clashMode && isMihomoOnlyCustomRule(rule) ? (
+            <Badge variant="outline">仅 Clash 专用</Badge>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          {isDirty ? (
+            <>
+              <IconButton
+                label={`保存第 ${rowNumber} 条规则`}
+                variant="secondary"
+                onClick={() =>
+                  commitDraft({
+                    type: draftType,
+                    value: draftValue,
+                    target: draftTarget,
+                    noResolve: draftNoResolve,
+                  })
+                }
+                className="size-7"
+              >
+                <Icon icon={Check} />
+              </IconButton>
+              <IconButton
+                label={`还原第 ${rowNumber} 条规则`}
+                variant="ghost"
+                onClick={handleResetDraft}
+                className="size-7"
+              >
+                <Icon icon={Undo2} />
+              </IconButton>
+            </>
+          ) : null}
+          {supportsNoResolve(draftType) ? (
+            <Button
+              type="button"
+              size="sm"
+              variant={draftNoResolve ? "secondary" : "ghost"}
+              aria-pressed={draftNoResolve}
+              aria-label={`第 ${rowNumber} 条跳过 DNS 解析 (no-resolve)`}
+              onClick={handleToggleNoResolve}
+              className="h-7 px-2 font-mono text-2xs"
+            >
+              no-resolve
+            </Button>
+          ) : null}
+          <IconButton
+            label={`置顶规则 ${ruleText}`}
+            variant="ghost"
+            disabled={rowIndex === 0 && generatedLine === 1}
+            onClick={() => onChange(pinCustomRuleToTop(config, rule.id))}
+            className="size-7"
+          >
+            <Icon icon={ArrowUpToLine} />
+          </IconButton>
+          <IconButton
+            label={`上移规则 ${ruleText}`}
+            variant="ghost"
+            disabled={rowIndex === 0}
+            onClick={() => onChange(moveCustomRuleOrder(config, rule.id, -1))}
+            className="size-7"
+          >
+            <Icon icon={ArrowUp} />
+          </IconButton>
+          <IconButton
+            label={`下移规则 ${ruleText}`}
+            variant="ghost"
+            disabled={rowIndex === total - 1}
+            onClick={() => onChange(moveCustomRuleOrder(config, rule.id, 1))}
+            className="size-7"
+          >
+            <Icon icon={ArrowDown} />
+          </IconButton>
+          <IconButton
+            label={`删除规则 ${ruleText}`}
+            variant="ghost"
+            onClick={() => onChange(deleteCustomRule(config, rule.id))}
+            className="size-7"
+          >
+            <Icon icon={Trash2} />
+          </IconButton>
+        </div>
+      </div>
+
+      <div className="grid gap-2 md:grid-cols-[15rem_minmax(0,1fr)_12.5rem]">
+        <Select value={draftType} onValueChange={handleTypeChange}>
+          <SelectTrigger aria-label={`第 ${rowNumber} 条规则类型`} className="h-8 px-3 text-xs">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {CUSTOM_RULE_TYPES.map((typeOption) => (
+              <SelectItem key={typeOption} value={typeOption}>
+                {CUSTOM_RULE_TYPE_META[typeOption].label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Input
+          value={draftValue}
+          onChange={(event) => {
+            setDraftValue(event.target.value);
+            if (rowError) setRowError(null);
+          }}
+          onBlur={() => {
+            if (isDirty) {
+              commitDraft({
+                type: draftType,
+                value: draftValue,
+                target: draftTarget,
+                noResolve: draftNoResolve,
+              });
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              commitDraft({
+                type: draftType,
+                value: draftValue,
+                target: draftTarget,
+                noResolve: draftNoResolve,
+              });
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              handleResetDraft();
+            }
+          }}
+          aria-label={`第 ${rowNumber} 条规则值`}
+          placeholder={CUSTOM_RULE_TYPE_META[draftType].placeholder}
+          spellCheck={false}
+          className="h-8 font-mono text-xs"
+        />
+
+        <Select value={draftTarget} onValueChange={handleTargetChange}>
+          <SelectTrigger aria-label={`第 ${rowNumber} 条规则目标`} className="h-8 px-3 text-xs">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {rowOptions.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+
+      {rowError ? (
+        <p className="text-xs text-danger-note-fg" role="alert">
+          {rowError}
+        </p>
+      ) : null}
+    </li>
+  );
+}
+
+export function CustomRulesCard({ config, clashMode = true, onChange }: CustomRulesCardProps) {
+  const { names, options, nameByValue, valueByName } = useNameLookup(config);
+  const { items, invalidCount } = React.useMemo(() => listOrderedCustomRules(config), [config]);
+  const duplicateReport = React.useMemo(() => inspectCustomRuleDuplicates(config), [config]);
+  const clashOnlyCount = React.useMemo(
+    () => items.filter((item) => isMihomoOnlyCustomRule(item.rule)).length,
+    [items]
+  );
+
+  const duplicateById = React.useMemo(
+    () => new Map(duplicateReport.entries.map((entry) => [entry.id, entry])),
+    [duplicateReport.entries]
+  );
+  const displayIndexById = React.useMemo(
+    () => new Map(items.map((item, index) => [item.rule.id, index + 1])),
+    [items]
+  );
+
+  // 新增单行表单
+  const defaultTarget = options[0]?.value ?? "policy:DIRECT";
+  const [newType, setNewType] = React.useState<CustomRule["type"]>("DOMAIN-SUFFIX");
+  const [newValue, setNewValue] = React.useState("");
+  const [newTarget, setNewTarget] = React.useState(defaultTarget);
+  const [newNoResolve, setNewNoResolve] = React.useState(false);
+  const [insertPosition, setInsertPosition] = React.useState<CustomRuleInsertPosition>("top");
+  const [addError, setAddError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!options.some((item) => item.value === newTarget)) {
+      setNewTarget(defaultTarget);
+    }
+  }, [defaultTarget, options, newTarget]);
+
+  const trimmedNewValue = newValue.trim();
+  const matchedExistingIndex = React.useMemo(() => {
+    if (!trimmedNewValue) return -1;
+    const key = matcherKeyOf(newType, trimmedNewValue);
+    return items.findIndex((item) => matcherKeyOf(item.rule.type, item.rule.value) === key);
+  }, [items, newType, trimmedNewValue]);
+
+  const matchedExisting = matchedExistingIndex >= 0 ? items[matchedExistingIndex] : null;
+  const isExactExistingMatch = Boolean(
+    matchedExisting &&
+      targetSelectValue(matchedExisting.rule.target) === newTarget &&
+      (Boolean(matchedExisting.rule.noResolve) && supportsNoResolve(newType)) ===
+        (newNoResolve && supportsNoResolve(newType))
+  );
+  const isConflictExistingMatch = Boolean(matchedExisting && !isExactExistingMatch);
+
+  const submitSingleRule = (event: React.FormEvent) => {
+    event.preventDefault();
+    const candidateTarget = fromTargetValue(newTarget);
+    if (isExactExistingMatch) {
+      setAddError("已经有一条相同的规则");
+      return;
+    }
+    const validationError = validateCustomRuleInput(
+      { type: newType, value: newValue, target: candidateTarget },
+      config,
+      matchedExisting?.rule.id
+    );
+    if (validationError) {
+      setAddError(validationError);
+      return;
+    }
+
+    const result = upsertCustomRulesInConfig(config, {
+      rule: {
+        type: newType,
+        value: trimmedNewValue,
+        target: candidateTarget,
+        noResolve: supportsNoResolve(newType) && newNoResolve,
+      },
+      mode: isConflictExistingMatch ? "upsert" : "append",
+      position: insertPosition,
+    });
+    if (!result.ok) {
+      setAddError(result.error);
+      return;
+    }
+    setAddError(null);
+    setNewValue("");
+    setNewNoResolve(false);
+    if (result.changed) {
+      onChange(result.config);
+    }
+  };
+
+  // 折叠式批量粘贴导入
+  const [batchOpen, setBatchOpen] = React.useState(false);
+  const [batchText, setBatchText] = React.useState("");
+  const [batchMode, setBatchMode] = React.useState<CustomRuleMergeMode>("upsert");
+  const [batchPosition, setBatchPosition] = React.useState<CustomRuleInsertPosition>("top");
+  const [batchError, setBatchError] = React.useState<string | null>(null);
+
+  const existingByMatcher = React.useMemo(() => {
+    const map = new Map<string, OrderedCustomRuleEntry>();
+    for (const item of items) {
+      const key = matcherKeyOf(item.rule.type, item.rule.value);
+      if (!map.has(key)) map.set(key, item);
+    }
+    return map;
+  }, [items]);
+
+  const batchParsed = React.useMemo(
     () =>
       parseCustomRuleBatchImport({
-        text,
+        text: batchText,
         defaultType: "DOMAIN-SUFFIX",
         defaultTarget: "",
         defaultNoResolve: false,
         targetOptions: names.map((item) => item.name),
-        existingRules: [],
+        existingRules: batchMode === "append" ? items.map((item) => item.rule) : [],
         existingRuleSets: [],
       }),
-    [text, names]
+    [batchMode, batchText, items, names]
   );
 
-  const appliedText = React.useMemo(
-    () => parsed.rules.map((rule) => serializeRule(rule, nameByValue)).join("\n"),
-    [parsed.rules, nameByValue]
-  );
-  const ruleSetLines = parsed.items.filter((item) => item.rule?.type === "RULE-SET").length;
-  const problems = parsed.items.filter((item) => item.status === "error" || item.status === "duplicate");
-  const canApply =
-    parsed.rules.length > 0 &&
-    parsed.errorCount === 0 &&
-    parsed.duplicateCount === 0 &&
-    appliedText !== rulesText;
+  const batchSummary = React.useMemo(() => {
+    const seenBatchMatchers = new Set<string>();
+    const readyRules: CustomRule[] = [];
+    let batchCollapsed = 0;
+    let willAdd = 0;
+    let willUpdate = 0;
+    let skipExact = batchParsed.duplicateCount;
 
-  const apply = () => {
-    if (!canApply) return;
-    onApply(
-      parsed.rules.map((rule) => ({
+    for (const rule of batchParsed.rules) {
+      const key = matcherKeyOf(rule.type, rule.value);
+      const ruleTargetValue =
+        typeof rule.target === "string"
+          ? valueByName.get(rule.target) ?? targetSelectValue(rule.target)
+          : targetSelectValue(rule.target);
+      if (batchMode === "upsert") {
+        if (seenBatchMatchers.has(key)) {
+          batchCollapsed += 1;
+          continue;
+        }
+        seenBatchMatchers.add(key);
+        const existing = existingByMatcher.get(key);
+        if (existing) {
+          const sameTarget =
+            targetSelectValue(existing.rule.target) === ruleTargetValue &&
+            (Boolean(existing.rule.noResolve) && supportsNoResolve(rule.type)) ===
+              (Boolean(rule.noResolve) && supportsNoResolve(rule.type));
+          if (sameTarget) {
+            skipExact += 1;
+            continue;
+          }
+          willUpdate += 1;
+        } else {
+          willAdd += 1;
+        }
+      } else {
+        willAdd += 1;
+      }
+      readyRules.push(rule);
+    }
+
+    const ruleSetLines = batchParsed.items.filter((item) => item.rule?.type === "RULE-SET").length;
+    const problems = batchParsed.items.filter((item) => item.status === "error");
+
+    return {
+      readyRules,
+      willAdd,
+      willUpdate,
+      skipExact: skipExact + batchCollapsed,
+      ruleSetLines,
+      problems,
+    };
+  }, [batchMode, batchParsed, existingByMatcher, valueByName]);
+
+  const submitBatchImport = () => {
+    if (batchSummary.problems.length > 0 || batchSummary.readyRules.length === 0) return;
+    const result = upsertCustomRulesInConfig(config, {
+      rules: batchSummary.readyRules.map((rule) => ({
         type: rule.type,
         value: rule.value,
         target:
           typeof rule.target === "string"
-            ? valueByName.get(rule.target) ?? `raw:${rule.target}`
-            : `${rule.target.kind}:${rule.target.id}`,
+            ? valueByName.get(rule.target) ?? rule.target
+            : rule.target,
         noResolve: Boolean(rule.noResolve),
-      }))
-    );
+      })),
+      mode: batchMode,
+      position: batchPosition,
+    });
+    if (!result.ok) {
+      setBatchError(result.error);
+      return;
+    }
+    setBatchError(null);
+    setBatchText("");
+    setBatchOpen(false);
+    if (result.changed) {
+      onChange(result.config);
+    }
   };
 
-  const statusText = [
-    `可写入 ${parsed.rules.length} 条`,
-    parsed.duplicateCount > 0 ? `重复 ${parsed.duplicateCount} 行` : "",
-    parsed.errorCount > 0 ? `无法解析 ${parsed.errorCount} 行` : "",
-    ruleSetLines > 0 ? `规则集行 ${ruleSetLines} 不写入` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const applyDedupe = (scope: "all" | "exact") => {
+    const result = dedupeCustomRulesInConfig(config, { scope });
+    if (result.ok && result.changed) {
+      onChange(result.config);
+    }
+  };
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>自定义完整规则</CardTitle>
-        <p className="text-xs leading-relaxed text-fg-45">
-          {`每行一条完整 Clash 规则，例如 DOMAIN-SUFFIX,example.net,🚀 节点选择；目标写分流组名称或 DIRECT / REJECT。空行与注释（# 或 //）会跳过；应用时用这些行整段替换现有的自定义规则。`}
-        </p>
+    <Card aria-label="自定义完整规则">
+      <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+        <div className="space-y-1.5">
+          <CardTitle>{`自定义完整规则（${items.length}）`}</CardTitle>
+          <p className="text-xs leading-relaxed text-fg-45">
+            逐行管理自定义规则，可直接修改类型、匹配值、目标分组与优先级顺序；支持添加前冲突提醒与一键去重。
+          </p>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant={batchOpen ? "secondary" : "outline"}
+          aria-expanded={batchOpen}
+          onClick={() => {
+            setBatchOpen((open) => !open);
+            setBatchError(null);
+          }}
+          className="shrink-0 self-start"
+        >
+          <Icon icon={FileCode2} size="sm" />
+          {batchOpen ? "收起批量导入" : "批量导入"}
+        </Button>
       </CardHeader>
+
       <CardContent className="space-y-3">
         {clashMode || clashOnlyCount === 0 ? null : (
           <InlineNote tone="warning">
             {`其中 ${clashOnlyCount} 条是 GEOSITE / GEOIP / PROCESS-NAME，只有 Clash Meta / mihomo 支持，当前模式下不生成；配置本身保留，切到「Clash 专用」即恢复。`}
           </InlineNote>
         )}
-        <Textarea
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          aria-label="自定义完整规则"
-          placeholder={"DOMAIN-SUFFIX,example.net,🚀 节点选择\nIP-CIDR,192.0.2.0/24,DIRECT,no-resolve"}
-          spellCheck={false}
-          className="min-h-[132px] resize-y font-mono text-xs"
-        />
-        {text.trim() ? <p className="text-xs text-fg-60">{statusText}</p> : null}
-        {problems.length > 0 ? (
+
+        <form onSubmit={submitSingleRule} className="space-y-2.5 rounded-xl border border-ink/10 bg-ink/5 p-3">
+          <div className="grid gap-2 md:grid-cols-[15rem_minmax(0,1fr)_12.5rem]">
+            <Select
+              value={newType}
+              onValueChange={(value) => {
+                const nextType = value as CustomRule["type"];
+                setNewType(nextType);
+                if (!supportsNoResolve(nextType)) setNewNoResolve(false);
+                setAddError(null);
+              }}
+            >
+              <SelectTrigger aria-label="新规则类型" className="px-3 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {CUSTOM_RULE_TYPES.map((typeOption) => (
+                  <SelectItem key={typeOption} value={typeOption}>
+                    {CUSTOM_RULE_TYPE_META[typeOption].label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Input
+              value={newValue}
+              onChange={(event) => {
+                setNewValue(event.target.value);
+                if (addError) setAddError(null);
+              }}
+              aria-label="新规则匹配值"
+              placeholder={CUSTOM_RULE_TYPE_META[newType].placeholder}
+              spellCheck={false}
+              className="font-mono text-xs"
+            />
+
+            <Select
+              value={newTarget}
+              onValueChange={(value) => {
+                setNewTarget(value);
+                setAddError(null);
+              }}
+            >
+              <SelectTrigger aria-label="新规则目标分组" className="px-3 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {options.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                value={insertPosition}
+                onValueChange={(value) => setInsertPosition(value === "bottom" ? "bottom" : "top")}
+              >
+                <SelectTrigger aria-label="新规则插入位置" className="h-8 w-auto min-w-[13rem] px-3 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="top">插入到最前（高优先级）</SelectItem>
+                  <SelectItem value="bottom">追加到规则段末尾</SelectItem>
+                </SelectContent>
+              </Select>
+
+              {supportsNoResolve(newType) ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={newNoResolve ? "secondary" : "outline"}
+                  aria-pressed={newNoResolve}
+                  aria-label="新规则跳过 DNS 解析 (no-resolve)"
+                  onClick={() => setNewNoResolve((checked) => !checked)}
+                  className="h-8 font-mono text-2xs"
+                >
+                  no-resolve
+                </Button>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {isExactExistingMatch && matchedExisting && matchedExisting.generatedLine !== 1 ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    onChange(pinCustomRuleToTop(config, matchedExisting.rule.id));
+                    setNewValue("");
+                    setAddError(null);
+                  }}
+                >
+                  置顶已有规则
+                </Button>
+              ) : null}
+              <Button type="submit" size="sm" disabled={isExactExistingMatch}>
+                <Icon icon={Plus} size="sm" />
+                {isConflictExistingMatch ? "覆盖已有规则" : "添加规则"}
+              </Button>
+            </div>
+          </div>
+
+          {matchedExisting ? (
+            <InlineNote tone="warning" variant="plain">
+              {isExactExistingMatch
+                ? `第 ${matchedExistingIndex + 1} 条已是相同规则，无需重复添加。`
+                : `第 ${matchedExistingIndex + 1} 条已有同条件规则（当前指向「${targetName(matchedExisting.rule.target, nameByValue)}」），提交后将直接覆盖更新，避免冲突。`}
+            </InlineNote>
+          ) : null}
+          {addError ? (
+            <p className="text-xs text-danger-note-fg" role="alert">
+              {addError}
+            </p>
+          ) : null}
+        </form>
+
+        {batchOpen ? (
+          <div className="space-y-2.5 rounded-xl border border-ink/10 bg-surface p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs font-medium text-fg-80">从 Clash 规则文本批量导入</h4>
+              <span className="text-2xs text-fg-45">空行与注释（# 或 //）自动跳过，重复条目自动过滤或覆盖</span>
+            </div>
+            <Textarea
+              value={batchText}
+              onChange={(event) => {
+                setBatchText(event.target.value);
+                setBatchError(null);
+              }}
+              aria-label="批量导入规则文本"
+              placeholder={"DOMAIN-SUFFIX,example.net,🚀 节点选择\nIP-CIDR,192.0.2.0/24,DIRECT,no-resolve"}
+              spellCheck={false}
+              className="min-h-[112px] resize-y font-mono text-xs"
+            />
+            {batchText.trim() ? (
+              <p className="text-xs text-fg-60">
+                {[
+                  `可新增 ${batchSummary.willAdd} 条`,
+                  batchSummary.willUpdate > 0 ? `可覆盖 ${batchSummary.willUpdate} 条` : "",
+                  batchSummary.skipExact > 0 ? `自动跳过重复 ${batchSummary.skipExact} 条` : "",
+                  batchSummary.problems.length > 0 ? `无法解析 ${batchSummary.problems.length} 行` : "",
+                  batchSummary.ruleSetLines > 0 ? `RULE-SET ${batchSummary.ruleSetLines} 行跳过` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            ) : null}
+            {batchSummary.problems.length > 0 ? (
+              <InlineNote tone="warning">
+                <div className="space-y-1">
+                  {batchSummary.problems.slice(0, PROBLEM_LIMIT).map((item) => (
+                    <p key={item.lineNumber} className="break-all">
+                      {`第 ${item.lineNumber} 行：${item.message}`}
+                    </p>
+                  ))}
+                  {batchSummary.problems.length > PROBLEM_LIMIT ? (
+                    <p>{`另有 ${batchSummary.problems.length - PROBLEM_LIMIT} 行存在格式问题。`}</p>
+                  ) : null}
+                </div>
+              </InlineNote>
+            ) : null}
+            {batchSummary.ruleSetLines > 0 ? (
+              <InlineNote variant="plain" tone="warning">
+                {`有 ${batchSummary.ruleSetLines} 行是 RULE-SET 规则集，请在上方「自定义规则集」分区添加。`}
+              </InlineNote>
+            ) : null}
+            {batchError ? (
+              <p className="text-xs text-danger-note-fg" role="alert">
+                {batchError}
+              </p>
+            ) : null}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Select
+                  value={batchMode}
+                  onValueChange={(value) => setBatchMode(value === "append" ? "append" : "upsert")}
+                >
+                  <SelectTrigger aria-label="批量导入去重策略" className="h-8 w-auto min-w-[12.5rem] px-3 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="upsert">同条件覆盖已有规则</SelectItem>
+                    <SelectItem value="append">跳过所有重复规则</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Select
+                  value={batchPosition}
+                  onValueChange={(value) => setBatchPosition(value === "bottom" ? "bottom" : "top")}
+                >
+                  <SelectTrigger aria-label="批量导入插入位置" className="h-8 w-auto min-w-[10.5rem] px-3 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="top">插入到最前</SelectItem>
+                    <SelectItem value="bottom">追加到末尾</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={!batchText}
+                  onClick={() => {
+                    setBatchText("");
+                    setBatchError(null);
+                  }}
+                >
+                  清空
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={batchSummary.problems.length > 0 || batchSummary.readyRules.length === 0}
+                  onClick={submitBatchImport}
+                >
+                  {`确认导入（${batchSummary.readyRules.length} 条）`}
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {duplicateReport.redundantCount > 0 ? (
           <InlineNote tone="warning">
-            <div className="space-y-1">
-              {problems.slice(0, PROBLEM_LIMIT).map((item) => (
-                <p key={item.lineNumber} className="break-all">
-                  {`第 ${item.lineNumber} 行：${item.message}`}
-                </p>
-              ))}
-              {problems.length > PROBLEM_LIMIT ? <p>{`另有 ${problems.length - PROBLEM_LIMIT} 行有同样的问题。`}</p> : null}
-              <p>有错误或重复的行时不能应用，改掉后再试。</p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {duplicateReport.conflictCount === 0
+                  ? `检测到 ${duplicateReport.exactCount} 条完全重复的规则，可一键清理保留靠前规则。`
+                  : duplicateReport.exactCount === 0
+                    ? `检测到 ${duplicateReport.conflictCount} 条同类型同值但目标不同的冲突规则，排在后面的规则会被前方命中的规则遮蔽。`
+                    : `检测到 ${duplicateReport.redundantCount} 条重复或冲突规则（完全重复 ${duplicateReport.exactCount} 条、被遮蔽 ${duplicateReport.conflictCount} 条）。`}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {duplicateReport.exactCount > 0 && duplicateReport.conflictCount > 0 ? (
+                  <Button type="button" size="sm" variant="ghost" onClick={() => applyDedupe("exact")}>
+                    {`仅清完全重复（${duplicateReport.exactCount}）`}
+                  </Button>
+                ) : null}
+                <Button type="button" size="sm" variant="secondary" onClick={() => applyDedupe("all")}>
+                  {`一键去重（移除 ${duplicateReport.redundantCount} 条）`}
+                </Button>
+              </div>
             </div>
           </InlineNote>
         ) : null}
-        {ruleSetLines > 0 ? (
-          <InlineNote variant="plain" tone="warning">
-            {`有 ${ruleSetLines} 行是 RULE-SET 规则集，请在上方「规则集库」分区添加，这些行不会写进自定义规则。`}
-          </InlineNote>
-        ) : null}
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" onClick={apply} disabled={!canApply}>
-            应用规则
-          </Button>
-          <Button type="button" variant="ghost" onClick={() => setText(rulesText)} disabled={text === rulesText}>
-            还原
-          </Button>
-          <span className="text-2xs text-fg-45">应用后文本框会按实际写入的规则重排。</span>
-        </div>
 
         <div className="space-y-2 border-t border-ink/10 pt-3">
-          <h4 className="text-xs font-medium text-fg-60">{`现有自定义规则（${rules.length}）`}</h4>
-          {rules.length === 0 ? (
-            <EmptyState>还没有自定义规则。把整条规则粘贴到上面的文本框并应用，它就会出现在这里。</EmptyState>
+          {items.length === 0 ? (
+            <EmptyState>还没有自定义规则。在上方填写类型、匹配值和目标分组即可逐行添加。</EmptyState>
           ) : (
-            <ul aria-label="现有自定义规则" className="space-y-1.5">
-              {rules.map((rule) => {
-                const ruleText = serializeRule(rule, nameByValue);
-                return (
-                  <li
-                    key={rule.id}
-                    className="flex items-start gap-2 rounded-lg border border-ink/10 bg-ink/5 px-2.5 py-1.5"
-                  >
-                    <span className="min-w-0 flex-1 break-all font-mono text-2xs leading-relaxed text-fg-70">
-                      {ruleText}
-                    </span>
-                    <IconButton
-                      label={`删除规则 ${ruleText}`}
-                      variant="ghost"
-                      onClick={() => onDelete(rule.id)}
-                      className="size-7 shrink-0"
-                    >
-                      <Icon icon={Trash2} />
-                    </IconButton>
-                  </li>
-                );
-              })}
+            <ul aria-label="现有自定义规则" className="space-y-2">
+              {items.map((entry, index) => (
+                <CustomRuleRow
+                  key={entry.rule.id}
+                  config={config}
+                  entry={entry}
+                  rowIndex={index}
+                  total={items.length}
+                  clashMode={clashMode}
+                  options={options}
+                  nameByValue={nameByValue}
+                  duplicate={duplicateById.get(entry.rule.id)}
+                  displayIndexById={displayIndexById}
+                  onChange={onChange}
+                />
+              ))}
             </ul>
           )}
           {invalidCount > 0 ? (

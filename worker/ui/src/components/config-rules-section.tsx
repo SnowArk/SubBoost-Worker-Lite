@@ -24,13 +24,9 @@ import { readRuleProviderBaseUrl, setRuleProviderBaseUrl } from "../lib/proxy-gr
 import { mergeSourceNodesForGroupPreview } from "../lib/proxy-group-members";
 import {
   buildRuleEditorView,
-  deleteCustomRule,
   deleteCustomRuleSet,
   getEnabledModuleIds,
-  importCustomEntries,
-  readCustomRules,
   type ConfigRecord,
-  type CustomRuleInput,
 } from "../lib/rule-editor";
 import type { SourceDto, SourceNodesResponse } from "../lib/types";
 import { CustomRulesCard, RuleSetsCard } from "./config-rules-custom";
@@ -51,15 +47,6 @@ function readFlag(config: ConfigRecord, field: string, fallback: boolean): boole
 function writeRuleMode(config: ConfigRecord, mode: RuleMode): ConfigRecord {
   const { dnsMode: _legacy, ...rest } = config;
   return { ...rest, ruleMode: mode };
-}
-
-function replaceCustomRules(config: ConfigRecord, rules: CustomRuleInput[]): ConfigRecord {
-  let next = config;
-  for (const rule of readCustomRules(config).rules) next = deleteCustomRule(next, rule.id);
-  return importCustomEntries(
-    next,
-    rules.map((rule) => ({ kind: "rule" as const, rule }))
-  );
 }
 
 export function ConfigRulesSection({
@@ -260,8 +247,7 @@ export function ConfigRulesSection({
       <CustomRulesCard
         config={config}
         clashMode={clashMode}
-        onApply={(rules) => onChange(replaceCustomRules(config, rules))}
-        onDelete={(id) => onChange(deleteCustomRule(config, id))}
+        onChange={onChange}
       />
 
       <Card>
