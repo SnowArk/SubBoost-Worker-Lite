@@ -42,7 +42,7 @@ describe("buildRefreshBoard", () => {
     expect(board?.detail).toContain("1 个订阅");
   });
 
-  it("computes each source share from source nodes only", () => {
+  it("totals node counts from sources only, excluding subscription aggregates", () => {
     const board = buildRefreshBoard(
       status({
         sources: [
@@ -55,8 +55,8 @@ describe("buildRefreshBoard", () => {
       NAMES
     );
 
-    expect(board?.sources.map((item) => item.share)).toEqual([75, 25]);
     expect(board?.totalNodes).toBe(4);
+    expect(board?.sources.map((item) => item.nodeCount)).toEqual([3, 1]);
   });
 
   it("marks a partial failure and names the failing entries", () => {
@@ -105,7 +105,6 @@ describe("buildRefreshBoard", () => {
     );
 
     expect(board?.sources[0].nodeCount).toBe(0);
-    expect(board?.sources[0].share).toBe(0);
     expect(board?.totalNodes).toBe(0);
   });
 
@@ -124,7 +123,7 @@ describe("buildRefreshBoard", () => {
           { sourceId: "s2", ok: true, skipped: true },
         ],
         // 订阅同时聚合了跳过源的历史快照，节点数可能大于本轮实际抓取数
-        subscriptions: [{ subscriptionId: "sub1", ok: true, nodeCount: 6 }],
+        subscriptions: [{ subscriptionId: "sub1", ok: true, nodeCount: 6, filteredCount: 2 }],
       }),
       NAMES
     );
@@ -136,9 +135,8 @@ describe("buildRefreshBoard", () => {
     expect(board?.okCount).toBe(2);
     expect(board?.skippedCount).toBe(1);
     expect(board?.failedCount).toBe(0);
-    expect(board?.sources[0].share).toBe(100);
-    expect(board?.sources[1]).toMatchObject({ id: "s2", skipped: true, share: 0, nodeCount: 0 });
-    expect(board?.subscriptions[0]).toMatchObject({ id: "sub1", nodeCount: 6, share: 100 });
+    expect(board?.sources[1]).toMatchObject({ id: "s2", skipped: true, nodeCount: 0 });
+    expect(board?.subscriptions[0]).toMatchObject({ id: "sub1", nodeCount: 6, filteredCount: 2 });
   });
 
   it("shows idle detail when all sources are skipped and no subscriptions exist", () => {

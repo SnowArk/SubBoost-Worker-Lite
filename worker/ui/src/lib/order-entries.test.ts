@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mergeReorder, orderRefreshEntries } from "./order-entries";
 import type { RefreshEntry } from "./refresh-board";
 
-const entry = (id: string): RefreshEntry => ({ id, name: id, kind: "source", ok: true, nodeCount: 0, share: 0 });
+const entry = (id: string): RefreshEntry => ({ id, name: id, kind: "source", ok: true, nodeCount: 0 });
 
 describe("refresh board display order", () => {
   it("follows persisted card order and leaves deleted snapshot entries at the end", () => {

@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.17.7" },
+  app: { name: "SubBoost Lite", version: "1.17.8" },
   sources: [
     {
       id: "s1",
@@ -92,7 +92,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.17.7");
+    expect(html).toContain("v1.17.8");
     expect(html).toContain("content");
   });
 
@@ -133,8 +133,9 @@ describe("admin UI rendering", () => {
     // 结论条是看板的核心：全部成功要一眼看得出来
     expect(html).toContain("全部成功");
     expect(html).toContain("节点总数");
-    // 占比按源节点算，单个源即 100%
-    expect(html).toContain("100%");
+    // 源行讲抓取结果，订阅行讲写入结果，文案必须能区分两者
+    expect(html).toContain("已获取到 12 个节点");
+    expect(html).toContain("已写入 12 个节点");
   });
 
   it("surfaces a failing source inline instead of hiding it in a column", () => {
@@ -167,8 +168,8 @@ describe("admin UI rendering", () => {
           { sourceId: "s1", ok: true, nodeCount: 12 },
           { sourceId: "s2", ok: true, skipped: true },
         ],
-        // 订阅包含跳过源的历史快照节点（15 > 12），不应渲染成 125%
-        subscriptions: [{ subscriptionId: "sub1", ok: true, nodeCount: 15 }],
+        // filteredCount 由生成时的去重与筛选算出，随订阅行一起展示
+        subscriptions: [{ subscriptionId: "sub1", ok: true, nodeCount: 15, filteredCount: 3 }],
       },
     };
     const html = renderToStaticMarkup(
@@ -178,8 +179,7 @@ describe("admin UI rendering", () => {
     expect(html).toContain("跳过");
     expect(html).toContain("1 个源跳过");
     expect(html).toContain("已跳过 1 个源");
-    expect(html).toContain("已重新生成 · 15 个节点");
-    expect(html).not.toContain("125%");
+    expect(html).toContain("已写入 15 个节点，3 个已过滤");
   });
 
   it("shows the last successful refresh time when the latest run failed", () => {

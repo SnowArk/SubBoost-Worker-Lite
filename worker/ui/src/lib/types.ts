@@ -90,6 +90,8 @@ export type SubscriptionRefreshStatus = {
   subscriptionId: string;
   ok: boolean;
   nodeCount?: number;
+  /** 生成时因跨源去重与节点筛选未写入订阅的节点数；旧记录缺省 */
+  filteredCount?: number;
   error?: string;
 };
 

@@ -109,7 +109,13 @@ function createRefreshSourceDeps(deps: PipelineDeps): RefreshSourceDeps {
 }
 
 export type GenerateSubscriptionResult =
-  | { kind: "ok"; cache: CacheRecord; info: SubscriptionResponseInfo | null }
+  | {
+      kind: "ok";
+      cache: CacheRecord;
+      info: SubscriptionResponseInfo | null;
+      /** 输入快照节点数减去最终写入数的差值（跨源去重与筛选合计），用于刷新状态展示 */
+      filteredCount: number;
+    }
   | { kind: "no-nodes" };
 
 export type GetOrGenerateResult =
@@ -454,7 +460,8 @@ export async function generateSubscription(
     configHash: await computeSubscriptionCacheHash(config, sub),
   };
   await store.putCache(cache);
-  return { kind: "ok", cache, info };
+  const inputCount = snapshots.reduce((sum, snapshot) => sum + (snapshot?.nodeCount ?? 0), 0);
+  return { kind: "ok", cache, info, filteredCount: Math.max(0, inputCount - nodes.length) };
 }
 
 
@@ -775,6 +782,7 @@ export async function refreshAll(
             subscriptionId: sub.id,
             ok: true,
             nodeCount: generated.cache.nodeCount,
+            filteredCount: generated.filteredCount,
           });
         } else {
           subscriptionStatuses.push({

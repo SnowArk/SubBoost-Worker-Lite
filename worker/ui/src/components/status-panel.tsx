@@ -57,10 +57,10 @@ function Metric({ label, value, hint }: { label: string; value: string; hint?: s
 
 
 /**
- * 一条结果：状态点 + 名称 + 占比，下面一条增长条。
+ * 一条结果：状态点 + 名称 + 结果文字。
  *
- * 条上不再骑节点数：占比已经在行右侧，节点总数在顶部指标格里，
- * 条只需要表达"这一项占多少"，数字贴上去反而让条与文字互相挤压。
+ * 源行讲「抓到多少」，订阅行讲「写入多少、多少没写进去」，两者都不是占比，
+ * 所以行内不再放任何条形；整体成功/失败的结论由顶部汇总条表达。
  */
 function EntryRow({ entry, disabled = false }: { entry: RefreshEntry; disabled?: boolean }) {
   return (
@@ -93,24 +93,18 @@ function EntryRow({ entry, disabled = false }: { entry: RefreshEntry; disabled?:
             </Badge>
           ) : entry.kind === "subscription" ? (
             <span className="shrink-0 text-xs tabular-nums text-fg-45">
-              {entry.ok ? `已重新生成 · ${entry.nodeCount} 个节点` : "生成失败"}
+              {entry.ok
+                ? entry.filteredCount !== undefined && entry.filteredCount > 0
+                  ? `已写入 ${entry.nodeCount} 个节点，${entry.filteredCount} 个已过滤`
+                  : `已写入 ${entry.nodeCount} 个节点`
+                : "生成失败"}
             </span>
           ) : (
             <span className="shrink-0 text-xs tabular-nums text-fg-45">
-              {entry.ok ? `${entry.nodeCount} 节点 · ${entry.share}%` : "刷新失败"}
+              {entry.ok ? `已获取到 ${entry.nodeCount} 个节点` : "刷新失败"}
             </span>
           )}
         </div>
-
-        {/* 占比条只属于源行（节点贡献占比）；订阅行没有占比语义，不放条 */}
-        {entry.skipped || entry.kind === "subscription" ? null : (
-          <GrowBar
-            className="mt-3"
-            percent={entry.share}
-            count={entry.nodeCount}
-            fillClassName={entry.ok ? "bg-gradient-to-r from-primary-500 to-indigo-400" : "bg-red-400"}
-          />
-        )}
 
         {entry.error ? (
           <p className="mt-2 break-words text-2xs leading-relaxed text-danger-note-fg">{entry.error}</p>

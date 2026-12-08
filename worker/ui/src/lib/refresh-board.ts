@@ -16,11 +16,11 @@ export type RefreshEntry = {
   kind: "source" | "subscription";
   ok: boolean;
   skipped?: boolean;
-  /** 缺失时按 0 处理，避免占比计算里出现 NaN */
+  /** 缺失时按 0 处理，避免总数计算里出现 NaN */
   nodeCount: number;
   error?: string;
-  /** 该条占本轮源节点总数的百分比（0–100，已取整） */
-  share: number;
+  /** 订阅专用：生成时因跨源去重与筛选未写入的节点数；旧记录缺省 */
+  filteredCount?: number;
 };
 
 export type RefreshBoard = {
@@ -39,13 +39,16 @@ export type RefreshBoard = {
   subscriptions: RefreshEntry[];
 };
 
-function ratio(nodeCount: number, total: number): number {
-  if (total <= 0) return 0;
-  return Math.round((nodeCount / total) * 100);
-}
-
 function decorate(
-  items: { id: string; name: string; ok: boolean; skipped?: boolean; nodeCount?: number; error?: string }[],
+  items: {
+    id: string;
+    name: string;
+    ok: boolean;
+    skipped?: boolean;
+    nodeCount?: number;
+    filteredCount?: number;
+    error?: string;
+  }[],
   kind: RefreshEntry["kind"]
 ): RefreshEntry[] {
   return items.map((item) => ({
@@ -55,9 +58,8 @@ function decorate(
     ok: item.ok,
     ...(item.skipped ? { skipped: true } : {}),
     nodeCount: item.nodeCount ?? 0,
+    ...(item.filteredCount !== undefined ? { filteredCount: item.filteredCount } : {}),
     ...(item.error ? { error: item.error } : {}),
-    // 占比需要全量节点总数，等两侧都收齐后统一回填
-    share: 0,
   }));
 }
 
@@ -93,6 +95,7 @@ export function buildRefreshBoard(
       name: nameOf.subscription(item.subscriptionId) ?? item.subscriptionId,
       ok: item.ok,
       ...(item.nodeCount === undefined ? {} : { nodeCount: item.nodeCount }),
+      ...(item.filteredCount === undefined ? {} : { filteredCount: item.filteredCount }),
       ...(item.error ? { error: item.error } : {}),
     })),
     "subscription"
@@ -101,23 +104,10 @@ export function buildRefreshBoard(
   const activeSources = sources.filter((item) => !item.skipped);
   const skippedCount = sources.length - activeSources.length;
   const activeAll = [...activeSources, ...subscriptions];
-  // 占比只按实际参与刷新的源节点算，订阅与跳过项不计入分母
+  // 节点总数只按实际参与刷新的源节点算，订阅与跳过项不计入
   const totalNodes = activeSources.reduce((sum, item) => sum + item.nodeCount, 0);
   const okCount = activeAll.filter((item) => item.ok).length;
   const failedCount = activeAll.length - okCount;
-
-  const withShare = (items: RefreshEntry[]): RefreshEntry[] =>
-    items.map((item) => ({
-      ...item,
-      share:
-        item.kind === "subscription"
-          ? item.ok && item.nodeCount > 0
-            ? 100
-            : 0
-          : item.skipped
-            ? 0
-            : ratio(item.nodeCount, totalNodes),
-    }));
 
   const failedEntries = activeAll.filter((item) => !item.ok);
 
@@ -161,7 +151,7 @@ export function buildRefreshBoard(
     okCount,
     skippedCount,
     failedCount,
-    sources: withShare(sources),
-    subscriptions: withShare(subscriptions),
+    sources,
+    subscriptions,
   };
 }
