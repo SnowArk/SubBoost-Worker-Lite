@@ -86,7 +86,8 @@ function normalizeRefs(list: unknown): ChainNodeRef[] {
  */
 export function resolveChainNodes(
   chain: Pick<ProxyChain, "relayNodes" | "landingNodes">,
-  nodes: ParsedNode[]
+  nodes: ParsedNode[],
+  getNodeKey: (node: ParsedNode) => string = nodeRenameKey
 ): ChainNodeSelection {
   const byRef = new Map<string, ParsedNode[]>();
   for (const node of nodes) {
@@ -95,7 +96,7 @@ export function resolveChainNodes(
     // 先按 (源, 指纹) 建索引：同一内容在多源里各有一份，引用必须精确到源
     let nodeKey: string;
     try {
-      nodeKey = nodeRenameKey(node);
+      nodeKey = getNodeKey(node);
     } catch {
       continue;
     }
@@ -159,6 +160,8 @@ export type ResolveProxyChainsOptions = {
   nodes: ParsedNode[];
   /** 已存在的分组名（模块组、自定义组、旧中转组）：重名时该链跳过 */
   reservedGroupNames?: Iterable<string>;
+  /** 可选节点指纹读取器：管理端摘要预览无完整字段时可直接返回服务端下发的 key */
+  getNodeKey?: (node: ParsedNode) => string;
 };
 
 type ChainDraft = {
@@ -241,7 +244,11 @@ export function resolveProxyChains(options: ResolveProxyChainsOptions): Resolved
     }
 
     // 两侧分开解析：一轮里同时解析前置与落地，issues 会混在一起，第二轮再算一次就重复计数
-    const landingSelection = resolveChainNodes({ relayNodes: [], landingNodes: chain.landingNodes }, nodes);
+    const landingSelection = resolveChainNodes(
+      { relayNodes: [], landingNodes: chain.landingNodes },
+      nodes,
+      options.getNodeKey
+    );
     if (landingSelection.landing.length === 0) {
       const reason =
         landingSelection.issues.length > 0
@@ -281,7 +288,8 @@ export function resolveProxyChains(options: ResolveProxyChainsOptions): Resolved
     if (!draft.resolved.active || !draft.relayRefs) continue;
     const selection = resolveChainNodes(
       { relayNodes: draft.relayRefs, landingNodes: [] },
-      nodes
+      nodes,
+      options.getNodeKey
     );
     const relayNodes = selection.relay.filter((nodeName) => !claimedLanding.has(nodeName));
     const relayIssues = selection.issues.length;

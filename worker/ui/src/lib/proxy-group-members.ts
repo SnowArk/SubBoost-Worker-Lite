@@ -4,10 +4,14 @@
  * 供分组编辑弹窗展示「已启用成员 / 未启用成员」并执行增删与排序。
  */
 import { DEFAULT_SUBBOOST_CONFIG } from "@subboost/core/config/defaults";
+import { collectReservedGroupNames } from "@subboost/core/generator/index";
 import { generateProxyGroups, PROXY_GROUP_MODULES } from "@subboost/core/generator/proxy-groups";
+import { nodeRenameKey } from "@subboost/core/node-rename-key";
 import { resolveProxyGroupModuleName } from "@subboost/core/proxy-group-name";
 import { getProxyGroupMemberKey, type ChainGroupRef } from "@subboost/core/proxy-group-targets";
 import { normalizeRuleModelFromConfig } from "@subboost/core/rules/rule-model";
+import { activeProxyChains, resolveProxyChains } from "@subboost/core/subscription/chain-nodes";
+import { normalizeProxyChains } from "@subboost/core/subscription/config-utils";
 import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
 import { SOURCE_IDS_KEY } from "@subboost/core/subscription/node-source-state";
 import type {
@@ -16,6 +20,7 @@ import type {
   ProxyGroupMemberRef,
 } from "@subboost/core/types/config";
 import type { ParsedNode } from "@subboost/core/types/node";
+import type { DialerProxyGroup } from "@subboost/core/types/template-config";
 import { getEnabledModuleIds, readNameOverrides, type ConfigRecord } from "./rule-editor";
 import { readCustomProxyGroups, readModuleAdvanced } from "./proxy-group-editor";
 import type { SourceDto, SourceNodesResponse } from "./types";
@@ -188,6 +193,9 @@ export function buildMemberFromName(
   };
 }
 
+/** 节点摘要列表不含完整协议字段，用 WeakMap 记录服务端下发的原始指纹供链式匹配 */
+const previewNodeKeys = new WeakMap<ParsedNode, string>();
+
 /** 按启用源的顺序合并已加载节点，并保留每个节点的所属源列表用于导入源筛选 */
 export function mergeSourceNodesForGroupPreview(
   sources: SourceDto[],
@@ -219,29 +227,15 @@ export function mergeSourceNodesForGroupPreview(
         port: item.port || 443,
         [SOURCE_IDS_KEY]: [source.id],
       } as unknown as ParsedNode;
+      if (typeof item.key === "string" && item.key.trim()) {
+        previewNodeKeys.set(node, item.key.trim());
+      }
       byKey.set(item.key, node);
       result.push(node);
     }
   }
 
   return result;
-}
-
-function readActiveChains(config: ConfigRecord): ChainGroupRef[] {
-  const raw = Array.isArray(config.proxyChains) ? config.proxyChains : [];
-  const out: ChainGroupRef[] = [];
-  const seen = new Set<string>();
-  for (const item of raw) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const record = item as Record<string, unknown>;
-    if (record.enabled === false) continue;
-    const id = typeof record.id === "string" ? record.id.trim() : "";
-    const name = typeof record.name === "string" ? record.name.trim() : "";
-    if (!id || !name || seen.has(id)) continue;
-    seen.add(id);
-    out.push({ id, name });
-  }
-  return out;
 }
 
 export function findCycleCreatingProxyGroupKeys(options: {
@@ -288,7 +282,6 @@ export function resolveGroupMemberPreview(options: {
   const overrides = readNameOverrides(config);
   const model = normalizeRuleModelFromConfig(config);
   const existingCustomGroups = readCustomProxyGroups(config);
-  const chainGroups = readActiveChains(config);
 
   const moduleNames = Object.fromEntries(
     PROXY_GROUP_MODULES.map((mod) => [
@@ -325,6 +318,38 @@ export function resolveGroupMemberPreview(options: {
       : [...existingCustomGroups, mergedDraft];
   })();
 
+  const effectiveOverrides =
+    target.kind === "module" && target.name.trim()
+      ? { ...overrides, [target.id]: target.name.trim() }
+      : overrides;
+  const reservedGroupNames = collectReservedGroupNames({
+    customProxyGroups: previewCustomGroups,
+    dialerProxyGroups: Array.isArray(config.dialerProxyGroups)
+      ? (config.dialerProxyGroups as DialerProxyGroup[])
+      : undefined,
+    proxyGroupNameOverrides: effectiveOverrides,
+  });
+  const activeChains = activeProxyChains(
+    resolveProxyChains({
+      chains: normalizeProxyChains(config.proxyChains),
+      nodes,
+      reservedGroupNames,
+      getNodeKey: (node) => previewNodeKeys.get(node) ?? nodeRenameKey(node),
+    })
+  );
+  const chainGroups: ChainGroupRef[] = activeChains.map((chain) => ({
+    id: chain.id,
+    name: chain.exitGroupName,
+  }));
+  const chainMemberPlan = {
+    exitGroups: activeChains.map((chain) => ({
+      id: chain.id,
+      name: chain.exitGroupName,
+      landingNodes: chain.landingNodes,
+    })),
+  };
+  const chainLandingNames = new Set(activeChains.flatMap((chain) => chain.landingNodes));
+
   const activeCustomGroups = previewCustomGroups.filter((group) => group.enabled !== false);
   const nextProxyGroupAdvanced: Record<string, ProxyGroupAdvancedConfig> = {};
   for (const mod of PROXY_GROUP_MODULES) {
@@ -351,11 +376,9 @@ export function resolveGroupMemberPreview(options: {
     customRuleSets: model.customRuleSets,
     proxyGroupAdvanced: nextProxyGroupAdvanced,
     builtinRuleEdits: model.builtinRuleEdits,
-    proxyGroupNameOverrides:
-      target.kind === "module" && target.name.trim()
-        ? { ...overrides, [target.id]: target.name.trim() }
-        : overrides,
+    proxyGroupNameOverrides: effectiveOverrides,
     chainGroups,
+    chainMemberPlan,
   });
 
   const activeNodes = nodes.filter(
@@ -364,7 +387,7 @@ export function resolveGroupMemberPreview(options: {
   const candidateNames = [
     "DIRECT",
     "REJECT",
-    ...activeNodes.map((node) => node.name),
+    ...activeNodes.map((node) => node.name).filter((name) => !chainLandingNames.has(name)),
     ...PROXY_GROUP_MODULES.filter((mod) => enabledModules.includes(mod.id)).map((mod) => moduleNames[mod.id]),
     ...activeCustomGroups.map((group) => group.name),
     ...chainGroups.map((group) => group.name),

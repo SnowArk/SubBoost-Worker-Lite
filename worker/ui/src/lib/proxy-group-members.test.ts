@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildDefaultUserConfig } from "@subboost/core/config/defaults";
 import { SOURCE_IDS_KEY } from "@subboost/core/subscription/node-source-state";
+import type { ProxyGroupAdvancedConfig } from "@subboost/core/types/config";
 import type { ParsedNode } from "@subboost/core/types/node";
 import type { ConfigRecord } from "./rule-editor";
 import {
@@ -188,5 +189,79 @@ describe("proxy-group-members helpers", () => {
     });
     expect(preview.cycleGroupKeys.has("custom:cg1")).toBe(true);
     expect(preview.addableGroups.map((m) => m.key)).not.toContain("custom:cg1");
+  });
+
+  it("replaces chain landing nodes with exit group in preview even with summary keys and stale memberOrder", () => {
+    const sources: SourceDto[] = [
+      { id: "src-manual", name: "自建", kind: "manual", enabled: true, createdAt: "", updatedAt: "" },
+      { id: "src-relay", name: "机场", kind: "remote", enabled: true, createdAt: "", updatedAt: "" },
+    ];
+    const loaded: Record<string, SourceNodesResponse> = {
+      "src-manual": {
+        source: { id: "src-manual", name: "自建", kind: "manual", enabled: true, nodeRenames: {} },
+        fetchedAt: null,
+        nodeCount: 1,
+        renamedCount: 0,
+        parseErrors: [],
+        nodes: [{ key: "landing-key-0001", name: "自建大阪落地", originName: "自建大阪落地", type: "ss", renamed: false }],
+      },
+      "src-relay": {
+        source: { id: "src-relay", name: "机场", kind: "remote", enabled: true, nodeRenames: {} },
+        fetchedAt: null,
+        nodeCount: 1,
+        renamedCount: 0,
+        parseErrors: [],
+        nodes: [{ key: "relay-key-0001", name: "香港中转 01", originName: "香港中转 01", type: "ss", renamed: false }],
+      },
+    };
+    const nodes = mergeSourceNodesForGroupPreview(sources, loaded);
+    const config = baseConfig({
+      proxyChains: [
+        {
+          id: "chain-osaka",
+          name: "甲骨文落地大阪",
+          relayNodes: [{ sourceId: "src-relay", nodeKey: "relay-key-0001" }],
+          landingNodes: [{ sourceId: "src-manual", nodeKey: "landing-key-0001" }],
+        },
+      ],
+    });
+
+    const staleOrder: ProxyGroupAdvancedConfig = {
+      memberOrder: [
+        { kind: "direct" },
+        { kind: "reject" },
+        { kind: "node", name: "自建大阪落地" },
+        { kind: "module", id: "auto" },
+        { kind: "node", name: "香港中转 01" },
+      ],
+    };
+
+    const preview = resolveGroupMemberPreview({
+      config,
+      target: { kind: "module", id: "select", name: "🚀 节点选择" },
+      advancedDraft: staleOrder,
+      nodes,
+    });
+
+    expect(preview.included.map((m) => m.name)).toEqual([
+      "DIRECT",
+      "REJECT",
+      "⚡ 自动选择",
+      "香港中转 01",
+      "甲骨文落地大阪",
+    ]);
+    expect(preview.included.map((m) => m.name)).not.toContain("自建大阪落地");
+    expect(preview.excluded.map((m) => m.name)).not.toContain("甲骨文落地大阪");
+    expect(preview.excluded.map((m) => m.name)).not.toContain("自建大阪落地");
+
+    const exitMember = preview.included.find((m) => m.key === "chain:chain-osaka")!;
+    const afterExclude = resolveGroupMemberPreview({
+      config,
+      target: { kind: "module", id: "select", name: "🚀 节点选择" },
+      advancedDraft: { ...staleOrder, ...buildDisableMemberPatch(staleOrder, exitMember) },
+      nodes,
+    });
+    expect(afterExclude.included.map((m) => m.name)).not.toContain("甲骨文落地大阪");
+    expect(afterExclude.excludedGroups.map((m) => m.name)).toContain("甲骨文落地大阪");
   });
 });
