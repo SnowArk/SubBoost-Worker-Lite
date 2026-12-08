@@ -71,12 +71,12 @@ export function ImportLinksSection({
   );
 }
 
-/** AGE_ONLY 模式下的说明：此时一键导入没有意义 */
+/** AGE_ONLY 模式下的说明：此时普通链接、短链与一键导入均已禁用 */
 export function AgeOnlyNotice() {
   return (
     <p className="flex items-start gap-1.5 rounded-xl border border-ink/10 bg-ink/5 px-3 py-2 text-xs text-fg-60">
       <Icon icon={Lock} size="sm" className="mt-px shrink-0" />
-      <span>当前实例只输出 age 密文：客户端无法直接导入，需要先用私钥解密成 YAML 再导入。</span>
+      <span>当前实例只输出 age 密文：普通订阅链接与短链已禁用，请使用独立 age 加密链接下载后用私钥解密导入。</span>
     </p>
   );
 }

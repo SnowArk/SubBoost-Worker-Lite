@@ -36,7 +36,7 @@ export const SUBSCRIPTION_NEGATIVE_CACHE_SECONDS = 60;
 export const NEGATIVE_CACHE_ORIGIN = "https://subboost-cache.internal";
 
 export type NegativeCacheKind = "not-found" | "no-nodes";
-export type NegativeCacheCredentialKind = "token" | "short-code";
+export type NegativeCacheCredentialKind = "token" | "short-code" | "age-token";
 
 /** Cache API 的最小结构：测试里可以注入内存实现，运行时没有它就只能透传 */
 export type NegativeCache = {

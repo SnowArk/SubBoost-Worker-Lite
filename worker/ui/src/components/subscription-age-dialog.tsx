@@ -45,11 +45,11 @@ export function SubscriptionAgeDialog({
     return () => window.clearTimeout(timer);
   }, [copied]);
 
-  const link = subscription?.shortLink ?? subscription?.link ?? "";
+  const ageLink = subscription?.ageLink ?? "";
 
   const handleCopy = async () => {
-    if (!subscription) return;
-    const ok = await copyTextToClipboard(buildAgeLinks(link).binary);
+    if (!subscription || !ageLink) return;
+    const ok = await copyTextToClipboard(buildAgeLinks(ageLink).binary);
     if (!ok) {
       toast({ variant: "warning", title: "复制失败", description: "请手动选择加密链接复制。" });
       return;
@@ -75,7 +75,7 @@ export function SubscriptionAgeDialog({
             {age?.only ? <AgeOnlyNotice /> : null}
 
             {age?.enabled ? (
-              <AgeSection link={link} age={age} copied={copied} onCopy={handleCopy} />
+              <AgeSection link={ageLink} age={age} copied={copied} onCopy={handleCopy} />
             ) : (
               <AgeSetupHint />
             )}

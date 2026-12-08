@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.18.0" },
+  app: { name: "SubBoost Lite", version: "1.19.0" },
   sources: [
     {
       id: "s1",
@@ -49,6 +49,7 @@ const STATE: AppState = {
       sourceMode: "all",
       chainIds: [],
       link: "https://worker.example.com/sub/tokenvalue",
+      ageLink: "https://worker.example.com/age/agetokenvalue",
       createdAt: "2026-10-01T00:00:00.000Z",
       updatedAt: "2026-10-01T00:00:00.000Z",
     },
@@ -92,7 +93,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.18.0");
+    expect(html).toContain("v1.19.0");
     expect(html).toContain("content");
   });
 
@@ -322,20 +323,26 @@ describe("admin UI rendering", () => {
       })
     );
     expect(withAge).toContain("age 加密订阅");
-    expect(withAge).toContain("?format=age");
+    expect(withAge).toContain("https://worker.example.com/age/agetokenvalue");
     // 公钥只展示首尾片段，避免把整串塞进弹窗
     expect(withAge).toContain("age1demoexam…mple");
     expect(withAge).toContain("一键导入");
   });
 
-  it("drops the import links when the instance only serves ciphertext", () => {
+  it("drops the import links and short links when the instance only serves ciphertext", () => {
     const html = renderToStaticMarkup(
       React.createElement(SubscriptionShareContent, {
-        subscription: STATE.subscriptions[0],
+        subscription: {
+          ...STATE.subscriptions[0],
+          shortLink: "https://worker.example.com/s/shortcode",
+        },
         age: { enabled: true, only: true, recipients: ["age1demo"], misconfigured: false },
       })
     );
     expect(html).not.toContain("一键导入");
+    expect(html).not.toContain("/sub/tokenvalue");
+    expect(html).not.toContain("/s/shortcode");
+    expect(html).toContain("/age/agetokenvalue");
     expect(html).toContain("只输出 age 密文");
   });
 
@@ -392,7 +399,7 @@ describe("admin UI rendering", () => {
 
     const age = renderToStaticMarkup(
       React.createElement(AgeSection, {
-        link: "https://worker.example.com/sub/tokenvalue",
+        link: "https://worker.example.com/age/agetokenvalue",
         age: {
           enabled: true,
           only: false,
@@ -401,7 +408,7 @@ describe("admin UI rendering", () => {
         },
       })
     );
-    expect(age).toContain("?format=age");
+    expect(age).toContain("https://worker.example.com/age/agetokenvalue");
     expect(age).toContain("复制加密链接");
   });
 

@@ -215,6 +215,9 @@ export type StoredSubscription = {
   name: string;
   tokenHash: string;
   tokenEnc: string;
+  /** 独立于明文 token 的 age 专用凭据；历史记录缺省，首次读取时惰性补齐 */
+  ageTokenHash?: string;
+  ageTokenEnc?: string;
   sourceIds: string[];
   /** 源绑定方式；早期记录没有该字段，按 `resolveSourceMode` 推断 */
   sourceMode?: SubscriptionSourceMode;
@@ -233,6 +236,8 @@ export type SubscriptionDto = {
   sourceMode: SubscriptionSourceMode;
   chainIds: string[];
   link: string;
+  /** 独立凭据的 age 密文订阅地址：`${origin}/age/${ageToken}` */
+  ageLink: string;
   // 已生成短链时才有值：`${origin}/s/${shortCode}`
   shortLink?: string;
   createdAt: string;

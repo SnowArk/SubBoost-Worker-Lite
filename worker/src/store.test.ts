@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildDefaultUserConfig } from "@subboost/core/config/defaults";
-import { cacheKey, createStore, shortCodeKey, snapshotKey, tokenIndexKey } from "./store";
+import {
+  ageTokenIndexKey,
+  cacheKey,
+  createStore,
+  shortCodeKey,
+  snapshotKey,
+  tokenIndexKey,
+} from "./store";
 import { MemoryKV } from "./test-utils/memory-kv";
 import { KEY_SOURCES, TTL_CACHE, TTL_LOCK, TTL_SNAPSHOT, type SnapshotRecord } from "./types";
 
@@ -140,18 +147,48 @@ describe("createStore subscriptions", () => {
     store = createStore(created.env);
   });
 
-  it("creates a subscription with a 43-char token and token index", async () => {
-    const { dto, token } = await store.createSubscription({ name: "default", sourceIds: [] });
+  it("creates a subscription with independent plain and age tokens", async () => {
+    const { dto, token, ageToken } = await store.createSubscription({ name: "default", sourceIds: [] });
     expect(token).toHaveLength(43);
+    expect(ageToken).toHaveLength(43);
+    expect(ageToken).not.toBe(token);
     expect(dto.link).toBe(`/sub/${token}`);
+    expect(dto.ageLink).toBe(`/age/${ageToken}`);
 
-    const storedRaw = JSON.parse(kv.raw("meta:subs") as string) as Array<{ tokenHash: string; tokenEnc: string }>;
+    const storedRaw = JSON.parse(kv.raw("meta:subs") as string) as Array<{
+      tokenHash: string;
+      tokenEnc: string;
+      ageTokenHash: string;
+      ageTokenEnc: string;
+    }>;
     expect(storedRaw).toHaveLength(1);
     expect(storedRaw[0].tokenEnc.startsWith("v2:")).toBe(true);
+    expect(storedRaw[0].ageTokenEnc.startsWith("v2:")).toBe(true);
     expect(kv.has(tokenIndexKey(storedRaw[0].tokenHash))).toBe(true);
+    expect(kv.has(ageTokenIndexKey(storedRaw[0].ageTokenHash))).toBe(true);
 
-    const found = await store.findSubscriptionByToken(token);
-    expect(found?.id).toBe(dto.id);
+    expect((await store.findSubscriptionByToken(token))?.id).toBe(dto.id);
+    expect((await store.findSubscriptionByAgeToken(ageToken))?.id).toBe(dto.id);
+    // 两种凭据互不串用
+    expect(await store.findSubscriptionByAgeToken(token)).toBeNull();
+    expect(await store.findSubscriptionByToken(ageToken)).toBeNull();
+  });
+
+  it("backfills independent age tokens for legacy subscriptions on list", async () => {
+    const { dto, token } = await store.createSubscription({ name: "legacy", sourceIds: [] });
+    const raw = JSON.parse(kv.raw("meta:subs") as string) as Array<Record<string, unknown>>;
+    const oldAgeHash = raw[0].ageTokenHash as string;
+    delete raw[0].ageTokenHash;
+    delete raw[0].ageTokenEnc;
+    await kv.put("meta:subs", JSON.stringify(raw));
+    await kv.delete(ageTokenIndexKey(oldAgeHash));
+
+    const listed = await store.listSubscriptions("https://worker.example.com");
+    expect(listed[0].link).toBe(`https://worker.example.com/sub/${token}`);
+    expect(listed[0].ageLink).toMatch(/^https:\/\/worker\.example\.com\/age\/[A-Za-z0-9_-]{43}$/);
+    const migratedAgeToken = listed[0].ageLink.split("/age/")[1];
+    expect(migratedAgeToken).not.toBe(token);
+    expect((await store.findSubscriptionByAgeToken(migratedAgeToken))?.id).toBe(dto.id);
   });
 
   it("reorders subscriptions without rotating credentials or invalidating cache", async () => {
@@ -168,19 +205,23 @@ describe("createStore subscriptions", () => {
       .rejects.toMatchObject({ status: 409 });
   });
 
-  it("rotates the token so the old token stops resolving", async () => {
-    const { dto, token } = await store.createSubscription({ name: "default", sourceIds: [] });
+  it("rotates the token so old plain and age tokens stop resolving", async () => {
+    const { dto, token, ageToken } = await store.createSubscription({ name: "default", sourceIds: [] });
     const rotated = await store.rotateSubscriptionToken(dto.id, "https://worker.example.com");
     expect(rotated).not.toBeNull();
     expect(rotated?.link.startsWith("https://worker.example.com/sub/")).toBe(true);
+    expect(rotated?.ageLink.startsWith("https://worker.example.com/age/")).toBe(true);
 
     await expect(store.findSubscriptionByToken(token)).resolves.toBeNull();
+    await expect(store.findSubscriptionByAgeToken(ageToken)).resolves.toBeNull();
     const newToken = rotated?.link.split("/sub/")[1] as string;
+    const newAgeToken = rotated?.ageLink.split("/age/")[1] as string;
     await expect(store.findSubscriptionByToken(newToken)).resolves.toMatchObject({ id: dto.id });
+    await expect(store.findSubscriptionByAgeToken(newAgeToken)).resolves.toMatchObject({ id: dto.id });
   });
 
-  it("deletes subscription, token index and cache", async () => {
-    const { dto, token } = await store.createSubscription({ name: "default", sourceIds: [] });
+  it("deletes subscription, token indexes and cache", async () => {
+    const { dto, token, ageToken } = await store.createSubscription({ name: "default", sourceIds: [] });
     await store.putCache({
       subscriptionId: dto.id,
       yaml: "proxies: []",
@@ -190,6 +231,7 @@ describe("createStore subscriptions", () => {
     });
     await expect(store.deleteSubscription(dto.id)).resolves.toBe(true);
     await expect(store.findSubscriptionByToken(token)).resolves.toBeNull();
+    await expect(store.findSubscriptionByAgeToken(ageToken)).resolves.toBeNull();
     await expect(store.getCache(dto.id)).resolves.toBeNull();
   });
 

@@ -39,8 +39,8 @@ describe("Worker 静态资源的安全头", () => {
 
   it("订阅与 API 路径仍然先走 Worker", () => {
     const patterns = readRunWorkerFirst();
-    // /s/* 被静态资源层接走的话，SPA 回退会把 index.html 当成订阅内容返回
-    for (const required of ["/api/*", "/sub/*", "/s/*"]) {
+    // /s/* 与 /age/* 被静态资源层接走的话，SPA 回退会把 index.html 当成订阅内容返回
+    for (const required of ["/api/*", "/sub/*", "/s/*", "/age/*"]) {
       expect(patterns).toContain(required);
     }
   });

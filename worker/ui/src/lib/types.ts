@@ -61,6 +61,8 @@ export type SubscriptionDto = {
   /** 勾选的链：链在这条订阅里充当「一个源」 */
   chainIds: string[];
   link: string;
+  /** 独立凭据的 age 密文订阅地址：`${origin}/age/${ageToken}` */
+  ageLink: string;
   /** 已生成短链时才有值：`${origin}/s/${shortCode}`，与 link 输出同一份配置 */
   shortLink?: string;
   createdAt: string;

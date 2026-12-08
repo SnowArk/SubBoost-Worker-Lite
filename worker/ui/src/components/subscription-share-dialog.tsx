@@ -72,9 +72,10 @@ export function SubscriptionShareContent({
   ageCopied = false,
   onCopyAgeLink,
 }: SubscriptionShareContentProps) {
-  // 生成短链后，二维码与「复制/打开」都指向短链；原链接仍完整展示，方便已在用的客户端继续使用
-  const shortLink = subscription.shortLink;
-  const shareLink = shortLink ?? subscription.link;
+  // 仅密文模式下普通订阅与短链已禁用，主分享区直接切换为独立 age 加密链接
+  const encryptedOnly = Boolean(age?.enabled && age?.only);
+  const shortLink = encryptedOnly ? undefined : subscription.shortLink;
+  const shareLink = encryptedOnly ? subscription.ageLink : shortLink ?? subscription.link;
 
   return (
     <div className="space-y-4">
@@ -88,7 +89,11 @@ export function SubscriptionShareContent({
             <p className="truncate text-sm font-medium text-fg" title={subscription.name}>
               {subscription.name}
             </p>
-            <p className="text-xs text-fg-45">用手机客户端扫描二维码，或复制链接手动导入。</p>
+            <p className="text-xs text-fg-45">
+              {encryptedOnly
+                ? "当前只允许拉取 age 密文，可用手机下载后手动解密导入。"
+                : "用手机客户端扫描二维码，或复制链接手动导入。"}
+            </p>
           </div>
 
           <div className="flex justify-center rounded-2xl border border-ink/10 bg-ink/5 px-3 py-4">
@@ -112,7 +117,9 @@ export function SubscriptionShareContent({
           </div>
 
           <div className="space-y-1">
-            <p className="text-xs font-medium text-fg-70">订阅链接</p>
+            <p className="text-xs font-medium text-fg-70">
+              {encryptedOnly ? "age 加密订阅链接" : "订阅链接"}
+            </p>
             <p className="select-all break-all rounded-xl border border-ink/10 bg-ink/5 px-3 py-2 font-mono text-xs leading-relaxed text-fg-60">
               {shareLink}
             </p>
@@ -126,22 +133,24 @@ export function SubscriptionShareContent({
 
         {/* 右区和左区之间用发丝分隔线隔开；窄屏堆叠时不要这条线 */}
         <div className="space-y-4 md:border-l md:border-ink/10 md:pl-5">
-          <ShortLinkSection
-            link={shortLink}
-            busy={shortBusy}
-            copied={shortCopied}
-            onCreate={onCreateShortLink}
-            onCopy={onCopyShortLink}
-            onRevoke={onRevokeShortLink}
-            onRotate={onRotateShortLink}
-          />
+          {encryptedOnly ? null : (
+            <ShortLinkSection
+              link={shortLink}
+              busy={shortBusy}
+              copied={shortCopied}
+              onCreate={onCreateShortLink}
+              onCopy={onCopyShortLink}
+              onRevoke={onRevokeShortLink}
+              onRotate={onRotateShortLink}
+            />
+          )}
 
           {age?.misconfigured ? <AgeMisconfiguredNotice /> : null}
 
           {age?.only ? <AgeOnlyNotice /> : <ImportLinksSection link={shareLink} name={subscription.name} />}
 
           {age?.enabled ? (
-            <AgeSection link={shareLink} age={age} copied={ageCopied} onCopy={onCopyAgeLink} />
+            <AgeSection link={subscription.ageLink} age={age} copied={ageCopied} onCopy={onCopyAgeLink} />
           ) : null}
 
           <InlineNote icon={<Icon icon={ShieldAlert} size="sm" />}>
@@ -233,8 +242,11 @@ export function SubscriptionShareDialog({
     return () => window.clearTimeout(timer);
   }, [ageCopied]);
 
-  // 复制与打开都跟随「当前分享链接」：有短链时就是短链
-  const shareLink = subscription?.shortLink ?? subscription?.link ?? "";
+  // 复制与打开都跟随「当前分享链接」：AGE_ONLY 下用 ageLink，否则有短链时用短链
+  const encryptedOnly = Boolean(age?.enabled && age?.only);
+  const shareLink = encryptedOnly
+    ? (subscription?.ageLink ?? "")
+    : (subscription?.shortLink ?? subscription?.link ?? "");
 
   const handleCopy = async () => {
     if (!subscription) return;
@@ -258,7 +270,7 @@ export function SubscriptionShareDialog({
 
   const handleCopyAge = async () => {
     if (!subscription) return;
-    const ok = await copyTextToClipboard(buildAgeLinks(shareLink).binary);
+    const ok = await copyTextToClipboard(buildAgeLinks(subscription.ageLink).binary);
     if (!ok) {
       toast({ variant: "warning", title: "复制失败", description: "请手动选择加密链接复制。" });
       return;

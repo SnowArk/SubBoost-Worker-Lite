@@ -2,9 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { logRequest, sanitizeLogPath, SLOW_REQUEST_MS } from "./log";
 
 describe("sanitizeLogPath", () => {
-  it("抹掉订阅 token 与短码", () => {
+  it("抹掉订阅 token、短码与 age 凭据", () => {
     expect(sanitizeLogPath("/sub/abcdefghijklmnopqrstuvwxyz012345")).toBe("/sub/<redacted>");
     expect(sanitizeLogPath("/s/abcdefgh12345678")).toBe("/s/<redacted>");
+    expect(sanitizeLogPath("/age/abcdefghijklmnopqrstuvwxyz012345")).toBe("/age/<redacted>");
   });
 
   it("管理端与静态路径原样保留", () => {

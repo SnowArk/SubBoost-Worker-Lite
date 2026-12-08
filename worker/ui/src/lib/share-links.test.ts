@@ -79,10 +79,11 @@ describe("buildImportLinks", () => {
 });
 
 describe("buildAgeLinks", () => {
-  it("生成二进制与 armor 两种加密链接", () => {
-    expect(buildAgeLinks(LINK)).toEqual({
-      binary: `${LINK}?format=age`,
-      armor: `${LINK}?format=age-armor`,
+  it("生成二进制与 armor 两种独立加密链接", () => {
+    const ageLink = "https://worker.example.com/age/ageToken123";
+    expect(buildAgeLinks(ageLink)).toEqual({
+      binary: ageLink,
+      armor: `${ageLink}?format=armor`,
     });
   });
 });

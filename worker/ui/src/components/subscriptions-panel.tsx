@@ -254,8 +254,11 @@ export function SubscriptionsPanel({
     }
   };
 
+  const ageCapabilities = state.capabilities?.age;
+  const encryptedOnly = Boolean(ageCapabilities?.enabled && ageCapabilities?.only);
+
   const handleCopy = async (subscription: SubscriptionDto) => {
-    const ok = await copyTextToClipboard(subscription.link);
+    const ok = await copyTextToClipboard(encryptedOnly ? subscription.ageLink : subscription.link);
     if (!ok) {
       toast({ variant: "warning", title: "复制失败", description: "请手动选择链接复制。" });
       return;
@@ -300,7 +303,7 @@ export function SubscriptionsPanel({
   const handleRotate = async (subscription: SubscriptionDto) => {
     const confirmed = await confirmDialog({
       title: "轮换订阅 token？",
-      description: `「${subscription.name}」的旧链接与短链会立即失效，需要把新链接重新导入客户端。`,
+      description: `「${subscription.name}」的普通链接、短链与 age 加密链接会立即失效，需要把新链接重新导入客户端。`,
       confirmText: "轮换",
       variant: "warning",
     });
@@ -440,9 +443,12 @@ export function SubscriptionsPanel({
                       {renderBoundSources(subscription)}
                       {renderBoundChains(subscription)}
                     </div>
-                    {/* 链接单占一行：表格里被压成一列，前缀都读不全 */}
-                    <p className="truncate font-mono text-2xs text-fg-45" title={subscription.link}>
-                      {subscription.link}
+                    {/* 链接单占一行：表格里被压成一列，前缀都读不全；AGE_ONLY 下普通链接已禁用，改示 ageLink */}
+                    <p
+                      className="truncate font-mono text-2xs text-fg-45"
+                      title={encryptedOnly ? subscription.ageLink : subscription.link}
+                    >
+                      {encryptedOnly ? subscription.ageLink : subscription.link}
                     </p>
                     {/*
                      * 绑定的源被删光时后端只输出一个提示节点：链接照样能拉，但拉下来没节点。
@@ -453,8 +459,8 @@ export function SubscriptionsPanel({
                         绑定的源已被删除，订阅里只会有一个「{EMPTY_SUBSCRIPTION_NODE_NAME}」提示节点；点「修改订阅」重新选择源。
                       </InlineNote>
                     ) : null}
-                    {/* 短链独立成一个按钮：不翻弹窗也能生成，生成后短码直接显示在这一行 */}
-                    {onCreateShortLink ? (
+                    {/* 短链属于非 AGE 入口，AGE_ONLY 生效时隐藏 */}
+                    {onCreateShortLink && !encryptedOnly ? (
                       subscription.shortLink ? (
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           <span className="flex min-w-0 items-center gap-1 text-2xs text-fg-60">

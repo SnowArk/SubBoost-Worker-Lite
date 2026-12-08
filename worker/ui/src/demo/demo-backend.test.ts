@@ -49,6 +49,9 @@ describe("演示模式后端", () => {
     expect(state.sources[0].manualText).toContain("example.com");
     expect(state.subscriptions).toHaveLength(2);
     expect(state.subscriptions[0].link.startsWith(`${ORIGIN}/sub/`)).toBe(true);
+    expect(state.subscriptions[0].ageLink.startsWith(`${ORIGIN}/age/`)).toBe(true);
+    expect(state.subscriptions[0].ageLink.startsWith(`${ORIGIN}/age/`)).toBe(true);
+    expect(state.subscriptions[0].ageLink.startsWith(`${ORIGIN}/age/`)).toBe(true);
     expect(state.status?.lastTrigger).toBe("manual");
     expect(state.status?.sources.filter((item) => item.ok && !item.skipped)).toHaveLength(2);
     expect(state.status?.sources.filter((item) => item.skipped)).toHaveLength(1);

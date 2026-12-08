@@ -46,7 +46,7 @@ age-keygen -pq -o key.txt
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
 | `AGE_RECIPIENT` | 是 | 收件公钥 `age1…` 或 `age1pq1…`，全小写；多把用逗号或空白分隔，最多 8 把（不可混用两类公钥） |
-| `AGE_ONLY` | 否 | 设为 `1` / `true` 时只输出 age 密文，明文入口与一键导入一律 403 |
+| `AGE_ONLY` | 否 | 设为 `1` / `true` 时禁止访问全部非 AGE 订阅地址（`/sub/<token>` 与 `/s/<code>` 一律返回 403），只保留 `/age/<ageToken>` |
 
 也可以用 wrangler（值用公钥即可，它不是秘密）：
 
@@ -81,16 +81,16 @@ AGE_RECIPIENT=age1aaa…,age1bbb…
 }
 ```
 
-直接看响应头也能确认：
+直接看响应头也能确认（`<ageToken>` 为管理端「age 加密」弹窗提供的独立凭据）：
 
 ```bash
-curl -sI 'https://<your-worker>/sub/<token>?format=age' | head -3
+curl -sI 'https://<your-worker>/age/<ageToken>' | head -3
 # content-type: application/octet-stream
 # content-disposition: attachment; filename="<订阅名>.yaml.age"
 ```
 
 配置非法（例如把私钥串误填进 `AGE_RECIPIENT`）时加密通道返回
-`503 Age recipient invalid`，**明文入口照常工作**——配置错误不会锁死实例。
+`503 Age recipient invalid`，**非 AGE 入口照常工作**——配置错误不会锁死实例。
 
 ### 4. 部署时的注意事项
 
@@ -99,35 +99,37 @@ curl -sI 'https://<your-worker>/sub/<token>?format=age' | head -3
 - 公钥不是秘密：出现在 `/api/state`、分享弹窗指纹里都无害；泄露的是**私钥**才需要换密钥对。
 - 更换公钥后，已发出的旧密文仍能用旧私钥解开，新请求用新公钥加密。
 - `AGE_ONLY=1` 前请确认你接受「客户端不能自动更新」：Clash/Mihomo 系客户端不支持解密 age，
-  只能手动解密后导入（见下一节）。该模式下明文入口与一键导入都会 403。
+  只能手动解密后导入（见下一节）。该模式下全部非 AGE 订阅入口（`/sub/<token>` 与 `/s/<code>`）都会返回 `403`，只有 `/age/<ageToken>` 可用。
 - 加密是纯 JS 实现（ChaCha20-Poly1305 + X25519 / ML-KEM-768），不依赖运行时是否支持这些算法；
-  只在 `?format=age` / `?format=age-armor` 路径上发生。
+  只在 `/age/<ageToken>` 路径上发生。
 
 ## 二、使用方：取密文并解密
 
 ### 1. 拿链接
 
-管理端「订阅链接」卡片上点「age 加密」按钮（钥匙图标），弹窗里直接给加密链接；也可以手动在链接后加参数：
+每条订阅都会自动签发一把与明文 `<token>` 相互独立的 `<ageToken>`，两者互不推导；即使拿到了 `/age/<ageToken>` 也无法通过删改参数拿到明文或反推 `/sub/<token>`。
+
+管理端「订阅链接」卡片上点「age 加密」按钮（钥匙图标），弹窗里直接给独立加密链接：
 
 | 链接 | 内容 |
 | --- | --- |
-| `/sub/<token>?format=age` | age v1 二进制密文（`application/octet-stream`） |
-| `/sub/<token>?format=age-armor` | 同上，ASCII armor 文本（便于粘贴、邮件传输） |
+| `/age/<ageToken>` | age v1 二进制密文（`application/octet-stream`），默认即加密 |
+| `/age/<ageToken>?format=armor` | 同上，ASCII armor 文本（也兼容 `?format=age-armor`） |
 
-短链 `/s/<code>` 用法完全相同。密文每次都不一样（随机 file key 与 payload nonce），
+密文每次都不一样（随机 file key 与 payload nonce），
 所以这类响应带 `cache-control: no-store` 且不发 ETag。
 
 ### 2. 解密
 
 ```bash
-curl -o sub.yaml.age 'https://<your-worker>/sub/<token>?format=age'
+curl -o sub.yaml.age 'https://<your-worker>/age/<ageToken>'
 age -d -i key.txt -o config.yaml sub.yaml.age
 ```
 
 Windows PowerShell 里 `curl` 是 `Invoke-WebRequest` 的别名，请显式用 `curl.exe`：
 
 ```powershell
-curl.exe -s 'https://<your-worker>/sub/<token>?format=age' -o sub.yaml.age
+curl.exe -s 'https://<your-worker>/age/<ageToken>' -o sub.yaml.age
 age -d -i key.txt -o config.yaml sub.yaml.age
 ```
 
@@ -168,8 +170,11 @@ armor 文本同样可以直接喂给 `age -d`（CLI 会自动识别 armor）。
 能。`AGE_RECIPIENT` 是实例级配置，同一把密钥解所有订阅的密文；需要分开时用多把公钥，
 或部署多个实例。
 
-**加密后的链接还能用短链吗？**
-可以，`/s/<code>?format=age` 与原链接输出完全一致。
+**age 加密链接能用短链 `/s/<code>` 吗？**
+不能。`/s/<code>` 是非 AGE 明文订阅的短链入口，与独立 `/age/<ageToken>` 隔离；开启 `AGE_ONLY=1` 后 `/s/<code>` 也会一并返回 `403`。
+
+**轮换订阅 token 后，age 加密链接会失效吗？**
+会。在管理端点击轮换 token 时，普通 `<token>`、短链与 `<ageToken>` 会一并重置，确保已泄露的所有链接立即失效。
 
 **`enabled` 为 false 但我想看看具体原因？**
 管理端每条订阅卡片上的「age 加密」按钮会给出当前状态（未配置 / 配置非法 / 只出密文），部署侧也可以直接读

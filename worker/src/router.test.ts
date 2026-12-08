@@ -87,7 +87,7 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.18.0" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.19.0" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(body.statusStaleAfterMs).toBe(24 * 60 * 60 * 1000);
@@ -240,6 +240,85 @@ describe("router sources", () => {
     expect(response.status).toBe(200);
     const body = (await response.json()) as { sources: Array<{ url?: string }> };
     expect(body.sources[0].url).toBe("https://example.com/sub?token=x");
+  });
+
+  it("保存源时一并返回剔除失效绑定后的订阅", async () => {
+    const h = createHarness();
+    const sources = await h.store.saveSources([
+      { name: "a", kind: "manual", manualText: SS },
+      { name: "b", kind: "manual", manualText: SS },
+    ]);
+    const { dto } = await h.store.createSubscription({
+      name: "both",
+      sourceIds: [sources[0].id, sources[1].id],
+    });
+    const { dto: onlyA } = await h.store.createSubscription({
+      name: "only-a",
+      sourceIds: [sources[0].id],
+    });
+    const { dto: all } = await h.store.createSubscription({
+      name: "all",
+      sourceIds: [],
+      sourceMode: "all",
+    });
+
+    const response = await route(
+      apiRequest("/api/sources", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          sources: [{ id: sources[1].id, name: "b", kind: "manual", manualText: SS }],
+        }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      sources: Array<{ id: string }>;
+      subscriptions: Array<{ id: string; sourceIds: string[]; sourceMode: string; link: string }>;
+    };
+    expect(body.sources.map((source) => source.id)).toEqual([sources[1].id]);
+    expect(body.subscriptions).toHaveLength(3);
+    const byId = new Map(body.subscriptions.map((subscription) => [subscription.id, subscription]));
+    expect(byId.get(dto.id)).toMatchObject({ sourceIds: [sources[1].id], sourceMode: "explicit" });
+    expect(byId.get(onlyA.id)).toMatchObject({ sourceIds: [], sourceMode: "explicit" });
+    expect(byId.get(all.id)).toMatchObject({ sourceIds: [], sourceMode: "all" });
+    expect(byId.get(dto.id)?.link.startsWith("https://worker.example.com/sub/")).toBe(true);
+  });
+
+  it("订阅读不出来时保存源仍然成功，只是省略 subscriptions", async () => {
+    const h = createHarness();
+    const [source] = await h.store.saveSources([{ name: "a", kind: "manual", manualText: SS }]);
+    await h.store.createSubscription({ name: "broken", sourceIds: [source.id] });
+    const raw = JSON.parse(h.kv.raw("meta:subs") as string) as Array<Record<string, unknown>>;
+    raw[0].tokenEnc = "not-a-cipher";
+    await h.kv.put("meta:subs", JSON.stringify(raw));
+    await expect(h.store.listSubscriptions("https://worker.example.com")).rejects.toMatchObject({
+      status: 500,
+    });
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const response = await route(
+      apiRequest("/api/sources", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          sources: [{ id: source.id, name: "a2", kind: "manual", manualText: SS }],
+        }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      sources: Array<{ name: string }>;
+      subscriptions?: unknown;
+    };
+    expect(body.sources[0].name).toBe("a2");
+    expect(body.subscriptions).toBeUndefined();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it("rejects manual text that parses to zero nodes", async () => {
@@ -1095,15 +1174,16 @@ async function seedSubscription(h: Harness) {
 }
 
 describe("router age encrypted output", () => {
-  it("serves binary age ciphertext that decrypts back to the plain YAML", async () => {
+  it("serves binary age ciphertext on /age/<ageToken> without query params and blocks plaintext params", async () => {
     const h = createHarness();
-    const { token } = await seedSubscription(h);
+    const { token, ageToken } = await seedSubscription(h);
+    expect(ageToken).not.toBe(token);
 
     const plain = await route(new Request(`https://worker.example.com/sub/${token}`), h.env, h.deps);
     const plainText = await plain.text();
 
     const response = await route(
-      new Request(`https://worker.example.com/sub/${token}?format=age`),
+      new Request(`https://worker.example.com/age/${ageToken}`),
       envWithAge(h),
       h.deps
     );
@@ -1119,30 +1199,57 @@ describe("router age encrypted output", () => {
       AGE_IDENTITY,
     ]);
     expect(new TextDecoder().decode(decrypted)).toBe(plainText);
-  });
 
-  it("serves armored ciphertext for ?format=age-armor", async () => {
-    const h = createHarness();
-    const { token } = await seedSubscription(h);
+    // 尝试在 /age/ 链接后拼 ?format=yaml 或 ?format=b64 也绝不出明文
+    for (const suffix of ["?format=yaml", "?format=b64", "?target=clash"]) {
+      const attempt = await route(
+        new Request(`https://worker.example.com/age/${ageToken}${suffix}`),
+        envWithAge(h),
+        h.deps
+      );
+      expect(attempt.status).toBe(200);
+      expect(attempt.headers.get("content-type")).toBe("application/octet-stream");
+    }
 
-    const response = await route(
-      new Request(`https://worker.example.com/sub/${token}?format=age-armor`),
+    // 两个凭据互不串用
+    const wrongSub = await route(
+      new Request(`https://worker.example.com/sub/${ageToken}`),
       envWithAge(h),
       h.deps
     );
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toContain("text/plain");
-    const text = await response.text();
-    expect(text.startsWith("-----BEGIN AGE ENCRYPTED FILE-----")).toBe(true);
-    const decrypted = await decryptAgeFile(dearmorAge(text), [AGE_IDENTITY]);
-    expect(new TextDecoder().decode(decrypted)).toContain("proxies:");
+    expect(wrongSub.status).toBe(404);
+    const wrongAge = await route(
+      new Request(`https://worker.example.com/age/${token}`),
+      envWithAge(h),
+      h.deps
+    );
+    expect(wrongAge.status).toBe(404);
   });
 
-  it("keeps the plain YAML output untouched when no format is given", async () => {
+  it("serves armored ciphertext for ?format=armor and ?format=age-armor on /age/<ageToken>", async () => {
+    const h = createHarness();
+    const { ageToken } = await seedSubscription(h);
+
+    for (const format of ["armor", "age-armor"]) {
+      const response = await route(
+        new Request(`https://worker.example.com/age/${ageToken}?format=${format}`),
+        envWithAge(h),
+        h.deps
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toContain("text/plain");
+      const text = await response.text();
+      expect(text.startsWith("-----BEGIN AGE ENCRYPTED FILE-----")).toBe(true);
+      const decrypted = await decryptAgeFile(dearmorAge(text), [AGE_IDENTITY]);
+      expect(new TextDecoder().decode(decrypted)).toContain("proxies:");
+    }
+  });
+
+  it("keeps /sub/<token> plain even if ?format=age is passed", async () => {
     const h = createHarness();
     const { token } = await seedSubscription(h);
     const response = await route(
-      new Request(`https://worker.example.com/sub/${token}`),
+      new Request(`https://worker.example.com/sub/${token}?format=age`),
       envWithAge(h),
       h.deps
     );
@@ -1153,10 +1260,10 @@ describe("router age encrypted output", () => {
 
   it("returns 503 when AGE_RECIPIENT is missing or invalid", async () => {
     const h = createHarness();
-    const { token } = await seedSubscription(h);
+    const { ageToken } = await seedSubscription(h);
 
     const missing = await route(
-      new Request(`https://worker.example.com/sub/${token}?format=age`),
+      new Request(`https://worker.example.com/age/${ageToken}`),
       h.env,
       h.deps
     );
@@ -1164,7 +1271,7 @@ describe("router age encrypted output", () => {
     expect(await missing.text()).toBe("Age recipient not configured");
 
     const invalid = await route(
-      new Request(`https://worker.example.com/sub/${token}?format=age`),
+      new Request(`https://worker.example.com/age/${ageToken}`),
       envWithAge(h, { AGE_RECIPIENT: "age1broken" }),
       h.deps
     );
@@ -1174,7 +1281,7 @@ describe("router age encrypted output", () => {
 
   it("serves binary and armored ciphertext for age1pq1 post-quantum recipients", async () => {
     const h = createHarness();
-    const { token } = await seedSubscription(h);
+    const { token, ageToken } = await seedSubscription(h);
     const { encodeAgePqRecipient } = await import("@subboost/server-core/crypto/bech32");
     const { xwingKeyPairFromSeed } = await import("@subboost/server-core/crypto/xwing");
     const pqSeed = new Uint8Array(32).fill(13);
@@ -1186,7 +1293,7 @@ describe("router age encrypted output", () => {
     ).text();
 
     const binaryResponse = await route(
-      new Request(`https://worker.example.com/sub/${token}?format=age`),
+      new Request(`https://worker.example.com/age/${ageToken}`),
       envWithAge(h, { AGE_RECIPIENT: pqRecipient }),
       h.deps
     );
@@ -1198,7 +1305,7 @@ describe("router age encrypted output", () => {
     expect(new TextDecoder().decode(decryptedBinary)).toBe(plainText);
 
     const armorResponse = await route(
-      new Request(`https://worker.example.com/sub/${token}?format=age-armor`),
+      new Request(`https://worker.example.com/age/${ageToken}?format=armor`),
       envWithAge(h, { AGE_RECIPIENT: pqRecipient }),
       h.deps
     );
@@ -1533,31 +1640,27 @@ describe("router one-click import", () => {
 });
 
 describe("router age-only mode", () => {
-  it("rejects the plain output and the deep link but keeps the encrypted one", async () => {
+  it("blocks all non-AGE addresses (/sub and /s) and only allows /age/<ageToken>", async () => {
     const h = createHarness();
-    const { token } = await seedSubscription(h);
+    const { dto, token, ageToken } = await seedSubscription(h);
+    const withShort = await h.store.createShortLink(dto.id, "https://worker.example.com");
+    const shortCode = (withShort?.shortLink as string).split("/s/")[1];
     const env = envWithAge(h, { AGE_ONLY: "1" });
 
-    const plain = await route(new Request(`https://worker.example.com/sub/${token}`), env, h.deps);
-    expect(plain.status).toBe(403);
-    expect(await plain.text()).toBe("Encrypted output only");
-
-    const shareLinks = await route(
-      new Request(`https://worker.example.com/sub/${token}?format=b64`),
-      env,
-      h.deps
-    );
-    expect(shareLinks.status).toBe(403);
-
-    const deepLink = await route(
-      new Request(`https://worker.example.com/sub/${token}?target=clash`),
-      env,
-      h.deps
-    );
-    expect(deepLink.status).toBe(403);
+    for (const forbiddenUrl of [
+      `https://worker.example.com/sub/${token}`,
+      `https://worker.example.com/sub/${token}?format=age`,
+      `https://worker.example.com/sub/${token}?format=b64`,
+      `https://worker.example.com/sub/${token}?target=clash`,
+      `https://worker.example.com/s/${shortCode}`,
+    ]) {
+      const blocked = await route(new Request(forbiddenUrl), env, h.deps);
+      expect(blocked.status).toBe(403);
+      expect(await blocked.text()).toBe("Encrypted output only");
+    }
 
     const encrypted = await route(
-      new Request(`https://worker.example.com/sub/${token}?format=age`),
+      new Request(`https://worker.example.com/age/${ageToken}`),
       env,
       h.deps
     );

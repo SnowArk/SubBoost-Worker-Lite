@@ -13,7 +13,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Cloudflare%20Workers%20%2B%20KV-4B5563?style=flat-square" alt="Platform: Cloudflare Workers + KV">
-  <img src="https://img.shields.io/badge/version-1.18.0-F59E0B?style=flat-square" alt="Version 1.18.0">
+  <img src="https://img.shields.io/badge/version-1.19.0-F59E0B?style=flat-square" alt="Version 1.19.0">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-22C55E?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.23.4-3776AB?style=flat-square" alt="Node version requirement">
 </p>
@@ -29,7 +29,7 @@
 | No server, database or container | All logic runs inside one Worker and state lives in Workers KV; a `0 */12 * * *` Cron trigger refreshes upstreams ahead of time, so most subscription requests are served from the KV cache |
 | Stored fields encrypted at rest | Subscription tokens, upstream credentials, node snapshots and generated caches use AES-256-GCM, with the key derived from `ENCRYPTION_KEY` via HKDF-SHA256; ciphertext carries a key id, so old and new keys can coexist while rotating |
 | Guarded upstream fetching | Protocol, port and credential validation, private-range blocking, and per-hop redirect re-checks sharing one timeout and byte budget (3 hops, 10 MB per fetch by default) |
-| Several delivery forms | Plain YAML, age ciphertext (`?format=age`, `age-armor`), client deep links (`?target=`), or a 16-character short link at `/s/<code>` |
+| Several delivery forms | Plain YAML (`/sub/<token>`), dedicated age ciphertext (`/age/<ageToken>`, `?format=armor`), client deep links (`?target=`), or a 16-character short link at `/s/<code>` |
 | The admin UI ships inside the Worker | A token-protected SPA handles source and subscription management plus refresh status; proxy groups, proxy chains, rules and rule sets are editable in the UI, and the raw JSON stays editable too |
 | Refresh health is visible | The status view reports both the last run and the last *successful* run, warns with the failure reason when a run fails or nothing has succeeded for 24 hours, and saves go through a field-type check that rejects obviously mistyped values before they reach KV |
 
@@ -64,15 +64,15 @@ Clients never talk to upstreams directly: the Worker fetches and merges them int
 
 ## Usage Example
 
-One subscription has five access forms; `/sub/<token>` and the 16-character short link `/s/<code>` behave identically:
+Each subscription issues an independent non-AGE URL (`/sub/<token>`, with its 16-character short link `/s/<code>`) and a dedicated age ciphertext URL (`/age/<ageToken>`):
 
 | Request | Response |
 | --- | --- |
 | `GET /sub/<token>` | Clash/Mihomo YAML with an ETag, supporting 304 |
-| `GET /sub/<token>?format=age` | age v1 binary ciphertext |
-| `GET /sub/<token>?format=age-armor` | The same ciphertext as ASCII armor text |
+| `GET /age/<ageToken>` | age v1 binary ciphertext (never serves plaintext) |
+| `GET /age/<ageToken>?format=armor` | The same ciphertext as ASCII armor text (`?format=age-armor` also accepted) |
 | `GET /sub/<token>?target=<app>` | A clickable import page in browsers; 302 to the client deep link otherwise |
-| `GET /s/<code>` | 16-character short link (earlier 8-character codes still resolve), identical output to the original link; can be cancelled or rotated without affecting it |
+| `GET /s/<code>` | 16-character short link (earlier 8-character codes still resolve), identical output to `/sub/<token>`; can be cancelled or rotated without affecting it |
 
 `<app>` accepts `clash`, `mihomo`, `stash`, `shadowrocket`, `singbox`, `v2rayng` and `hiddify`:
 
@@ -156,7 +156,7 @@ Both secrets are required; add them as Secret bindings in Worker → Settings �
 | `ADMIN_TOKEN` | Secret | Admin UI login token, 32+ random characters |
 | `ENCRYPTION_KEY` | Secret | Key for stored-field encryption (AES-256-GCM): source credentials, subscription tokens, node snapshots and generated caches; 32+ random characters, multiple values allowed for rotation (first one encrypts) |
 | `AGE_RECIPIENT` | Variable (optional) | age recipient key (`age1…` or post-quantum `age1pq1…`, cannot mix both); comma- or space-separated for multiple keys, empty disables encrypted output |
-| `AGE_ONLY` | Variable (optional) | Set to `1` to serve age ciphertext only; plaintext subscription and one-tap import return 403 |
+| `AGE_ONLY` | Variable (optional) | Set to `1` to disable all non-AGE endpoints (`/sub/*` and `/s/*` return 403), leaving only `/age/<ageToken>` active |
 
 Both secrets accept **multiple values** (comma or whitespace separated). Any matching `ADMIN_TOKEN` works, so you can rotate it without downtime; for `ENCRYPTION_KEY` the **first value encrypts and all values decrypt**, and each ciphertext carries a key id — put the new key first to rotate in place (old data stays readable, new writes use the new key). Replacing a single `ENCRYPTION_KEY` outright makes existing data undecryptable, so sources and subscriptions would have to be re-entered.
 

@@ -39,11 +39,11 @@ export function buildImportLinks(link: string, name: string): ImportLink[] {
   }));
 }
 
-/** age 密文链接：二进制与 armor 两种形态 */
-export function buildAgeLinks(link: string): { binary: string; armor: string } {
+/** age 密文链接：独立 `/age/<ageToken>` 默认返回二进制，`?format=armor` 返回文本 */
+export function buildAgeLinks(ageLink: string): { binary: string; armor: string } {
   return {
-    binary: appendQueryParam(link, "format", "age"),
-    armor: appendQueryParam(link, "format", "age-armor"),
+    binary: ageLink,
+    armor: appendQueryParam(ageLink, "format", "armor"),
   };
 }
 

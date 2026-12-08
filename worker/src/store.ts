@@ -41,6 +41,10 @@ export function tokenIndexKey(tokenHash: string): string {
   return `tokidx:${tokenHash}`;
 }
 
+export function ageTokenIndexKey(tokenHash: string): string {
+  return `agetokidx:${tokenHash}`;
+}
+
 /**
  * 短链索引：`short:{code}` -> subscriptionId。
  * 命中后再回订阅记录按 shortCode 双条件校验，避免残留索引指向已撤销的短链。
@@ -357,14 +361,42 @@ export function createStore(env: Env) {
     return readJsonArray<StoredSubscription>(kv, KEY_SUBS);
   }
 
+  /** 为历史存量订阅惰性补齐独立的 ageToken（不影响已有普通 token 与短链） */
+  async function ensureSubscriptionAgeTokens(
+    subs: StoredSubscription[]
+  ): Promise<StoredSubscription[]> {
+    const keys = requireEncryptionKeys(env);
+    let changed = false;
+    const next: StoredSubscription[] = [];
+    for (const item of subs) {
+      if (item.ageTokenHash && item.ageTokenEnc) {
+        next.push(item);
+        continue;
+      }
+      const ageToken = generateToken();
+      const ageTokenHash = await sha256Hex(ageToken);
+      const ageTokenEnc = await encryptString(ageToken, keys[0]);
+      await kv.put(ageTokenIndexKey(ageTokenHash), item.id);
+      next.push({ ...item, ageTokenHash, ageTokenEnc });
+      changed = true;
+    }
+    if (changed) await writeSubscriptions(next);
+    return next;
+  }
+
   async function toSubscriptionDto(
     stored: StoredSubscription,
     origin: string
   ): Promise<SubscriptionDto> {
     const keys = requireEncryptionKeys(env);
     let token: string;
+    let ageToken: string;
     try {
       token = await decryptString(stored.tokenEnc, keys);
+      if (!stored.ageTokenEnc) {
+        throw new Error("missing ageTokenEnc");
+      }
+      ageToken = await decryptString(stored.ageTokenEnc, keys);
     } catch {
       throw new ApiError(
         500,
@@ -379,6 +411,7 @@ export function createStore(env: Env) {
       sourceMode: resolveSourceMode(stored),
       chainIds: stored.chainIds ?? [],
       link: `${origin}/sub/${token}`,
+      ageLink: `${origin}/age/${ageToken}`,
       // 创建订阅时 origin 为空，此时不产出半截短链
       ...(stored.shortCode && origin ? { shortLink: `${origin}/s/${stored.shortCode}` } : {}),
       createdAt: stored.createdAt,
@@ -388,14 +421,17 @@ export function createStore(env: Env) {
 
   async function listSubscriptions(origin: string): Promise<SubscriptionDto[]> {
     requireEncryptionKeys(env);
-    const stored = await listStoredSubscriptions();
+    const stored = await ensureSubscriptionAgeTokens(await listStoredSubscriptions());
     return Promise.all(stored.map((item) => toSubscriptionDto(item, origin)));
   }
 
   /** 仅调整订阅数组顺序，不改 token、更新时间与缓存。 */
   async function reorderSubscriptions(ids: string[], origin: string): Promise<SubscriptionDto[]> {
     requireEncryptionKeys(env);
-    const stored = reorderByIds(await listStoredSubscriptions(), ids);
+    const stored = reorderByIds(
+      await ensureSubscriptionAgeTokens(await listStoredSubscriptions()),
+      ids
+    );
     await writeSubscriptions(stored);
     return Promise.all(stored.map((item) => toSubscriptionDto(item, origin)));
   }
@@ -409,17 +445,21 @@ export function createStore(env: Env) {
     sourceIds: string[];
     sourceMode?: SubscriptionSourceMode;
     chainIds?: string[];
-  }): Promise<{ dto: SubscriptionDto; token: string }> {
+  }): Promise<{ dto: SubscriptionDto; token: string; ageToken: string }> {
     const keys = requireEncryptionKeys(env);
     const subs = await listStoredSubscriptions();
     const token = generateToken();
     const tokenHash = await sha256Hex(token);
+    const ageToken = generateToken();
+    const ageTokenHash = await sha256Hex(ageToken);
     const now = new Date().toISOString();
     const stored: StoredSubscription = {
       id: randomId(),
       name: input.name,
       tokenHash,
       tokenEnc: await encryptString(token, keys[0]),
+      ageTokenHash,
+      ageTokenEnc: await encryptString(ageToken, keys[0]),
       sourceIds: resolveSourceMode(input) === "all" ? [] : input.sourceIds,
       sourceMode: resolveSourceMode(input),
       chainIds: input.chainIds ?? [],
@@ -429,7 +469,8 @@ export function createStore(env: Env) {
     subs.push(stored);
     await writeSubscriptions(subs);
     await kv.put(tokenIndexKey(tokenHash), stored.id);
-    return { dto: await toSubscriptionDto(stored, ""), token };
+    await kv.put(ageTokenIndexKey(ageTokenHash), stored.id);
+    return { dto: await toSubscriptionDto(stored, ""), token, ageToken };
   }
 
   async function deleteSubscription(id: string): Promise<boolean> {
@@ -438,14 +479,15 @@ export function createStore(env: Env) {
     if (!target) return false;
     await writeSubscriptions(subs.filter((item) => item.id !== id));
     await kv.delete(tokenIndexKey(target.tokenHash));
+    if (target.ageTokenHash) await kv.delete(ageTokenIndexKey(target.ageTokenHash));
     await kv.delete(cacheKey(id));
     if (target.shortCode) await kv.delete(shortCodeKey(target.shortCode));
     return true;
   }
 
   /**
-   * 轮换 token。短链同样是一条访问凭据，轮换时一并撤销，
-   * 否则「旧链接立即失效」对已经泄露的短链不成立。
+   * 轮换 token。短链与 age 专用凭据同样是访问凭据，轮换时一并作废或重签，
+   * 确保泄露后的旧链接全部立即失效。
    */
   async function rotateSubscriptionToken(
     id: string,
@@ -460,10 +502,14 @@ export function createStore(env: Env) {
     const { shortCode } = previous;
     const token = generateToken();
     const tokenHash = await sha256Hex(token);
+    const ageToken = generateToken();
+    const ageTokenHash = await sha256Hex(ageToken);
     const rotated: StoredSubscription = {
       ...previous,
       tokenHash,
       tokenEnc: await encryptString(token, keys[0]),
+      ageTokenHash,
+      ageTokenEnc: await encryptString(ageToken, keys[0]),
       updatedAt: new Date().toISOString(),
     };
     delete rotated.shortCode;
@@ -471,6 +517,8 @@ export function createStore(env: Env) {
     await writeSubscriptions(subs);
     await kv.delete(tokenIndexKey(previous.tokenHash));
     await kv.put(tokenIndexKey(tokenHash), rotated.id);
+    if (previous.ageTokenHash) await kv.delete(ageTokenIndexKey(previous.ageTokenHash));
+    await kv.put(ageTokenIndexKey(ageTokenHash), rotated.id);
     if (shortCode) await kv.delete(shortCodeKey(shortCode));
     return toSubscriptionDto(rotated, origin);
   }
@@ -518,6 +566,15 @@ export function createStore(env: Env) {
     if (!id) return null;
     const subs = await listStoredSubscriptions();
     const target = subs.find((item) => item.id === id && item.tokenHash === tokenHash);
+    return target ?? null;
+  }
+
+  async function findSubscriptionByAgeToken(ageToken: string): Promise<StoredSubscription | null> {
+    const ageTokenHash = await sha256Hex(ageToken);
+    const id = await kv.get(ageTokenIndexKey(ageTokenHash), "text");
+    if (!id) return null;
+    const subs = await listStoredSubscriptions();
+    const target = subs.find((item) => item.id === id && item.ageTokenHash === ageTokenHash);
     return target ?? null;
   }
 
@@ -807,6 +864,7 @@ export function createStore(env: Env) {
     updateSubscription,
     rotateSubscriptionToken,
     findSubscriptionByToken,
+    findSubscriptionByAgeToken,
     createShortLink,
     revokeShortLink,
     rotateShortLink,

@@ -673,6 +673,15 @@ export async function getOrGenerateSubscriptionByShortCode(
   return sub ? getOrGenerateForStored(deps, sub) : { kind: "not-found" };
 }
 
+/** 按独立 age 凭据输出（`/age/<ageToken>`） */
+export async function getOrGenerateSubscriptionByAgeToken(
+  deps: PipelineDeps,
+  ageToken: string
+): Promise<GetOrGenerateResult> {
+  const sub = await deps.store.findSubscriptionByAgeToken(ageToken);
+  return sub ? getOrGenerateForStored(deps, sub) : { kind: "not-found" };
+}
+
 /**
  * 缓存命中时重建 subscription-userinfo。
  * 只读源的轻量摘要（不解密 payload），并批量读快照，

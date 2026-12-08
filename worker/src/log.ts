@@ -6,8 +6,8 @@
  * 日志会进 Cloudflare 的观测面板与 Logpush，等同于半公开位置。
  */
 
-/** 需要脱敏的路径前缀：`/sub/<token>` 与 `/s/<code>` 的凭据都在路径段里 */
-const REDACTED_PREFIXES = ["/sub/", "/s/"];
+/** 需要脱敏的路径前缀：`/sub/<token>`、`/s/<code>` 与 `/age/<ageToken>` 的凭据都在路径段里 */
+const REDACTED_PREFIXES = ["/sub/", "/s/", "/age/"];
 
 /** 把路径里的凭据替换成占位符；其余路径原样返回（admin 接口的 token 在 header 里，不在路径上） */
 export function sanitizeLogPath(path: string): string {

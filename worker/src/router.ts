@@ -33,6 +33,7 @@ import {
 import {
   buildCacheETag,
   getOrGenerateSubscription,
+  getOrGenerateSubscriptionByAgeToken,
   getOrGenerateSubscriptionByShortCode,
   loadSubscriptionNodes,
   previewConfig,
@@ -72,6 +73,7 @@ import {
   type SnapshotRecord,
   type SourceInput,
   type StoredSubscription,
+  type SubscriptionDto,
   type SubscriptionSourceMode,
 } from "./types";
 
@@ -544,7 +546,19 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     const body = await readJsonBody(request, BODY_LIMITS.sources);
     const inputs = await validateSources(body);
     const sources = await store.saveSources(inputs);
-    return json({ sources });
+    // 保存源会同步剔除订阅里指向已删除源的绑定，这里一并返回最新订阅列表供管理端立即更新。
+    // 若历史订阅因密钥丢失无法解密，不能让已经成功的源保存变成 500，降级省略 subscriptions 字段即可。
+    let subscriptions: SubscriptionDto[] | undefined;
+    try {
+      subscriptions = await store.listSubscriptions(url.origin);
+    } catch (err) {
+      console.warn(
+        `[subboost] 保存源后读取订阅失败，响应省略 subscriptions：${
+          err instanceof Error ? err.name : "Error"
+        }`
+      );
+    }
+    return json({ sources, ...(subscriptions ? { subscriptions } : {}) });
   }
 
   if (path === "/api/dashboard" && method === "GET") {
@@ -718,9 +732,23 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       throw new ApiError(400, "VALIDATION_ERROR", `最多允许 ${MAX_SUBSCRIPTIONS} 条订阅`);
     }
 
-    const { dto, token } = await store.createSubscription({ name, sourceIds, sourceMode, chainIds });
-    // 用本次创建的 token 组装链接，避免多订阅时误取列表首项
-    return json({ subscription: { ...dto, link: `${url.origin}/sub/${token}` } }, 201);
+    const { dto, token, ageToken } = await store.createSubscription({
+      name,
+      sourceIds,
+      sourceMode,
+      chainIds,
+    });
+    // 用本次创建的凭据组装链接，避免多订阅时误取列表首项
+    return json(
+      {
+        subscription: {
+          ...dto,
+          link: `${url.origin}/sub/${token}`,
+          ageLink: `${url.origin}/age/${ageToken}`,
+        },
+      },
+      201
+    );
   }
 
   const rotateMatch = /^\/api\/subscriptions\/([^/]+)\/rotate$/.exec(path);
@@ -875,19 +903,23 @@ function matchesETag(ifNoneMatch: string | null, etag: string): boolean {
   });
 }
 
-type SubscriptionFormat = "yaml" | "age" | "age-armor" | "b64" | "v2rayn";
+type SubscriptionFormat = "yaml" | "b64" | "v2rayn";
+type AgeSubscriptionFormat = "age" | "age-armor";
 
 /**
- * `?format=` 只认这四个非默认取值；其余值（含乱填）一律按默认 YAML 处理。
+ * 非 AGE 订阅入口的 `?format=` 只认这几个输出形态；其余值（含乱填或旧 `age`）一律按默认 YAML 处理。
  *
  * - `b64`：一行一个标准分享链接，整体 Base64；
  * - `v2rayn`：同上，但能无损表达的节点写成 v2rayN 内部链接（`v2rayn://`），
  *   保留端口跳跃间隔、上下行带宽等标准链接装不下的字段。
  */
 function parseSubscriptionFormat(value: string | null): SubscriptionFormat {
-  return value === "age" || value === "age-armor" || value === "b64" || value === "v2rayn"
-    ? value
-    : "yaml";
+  return value === "b64" || value === "v2rayn" ? value : "yaml";
+}
+
+/** `/age/<ageToken>` 只支持密文输出：`?format=armor` 或 `?format=age-armor` 返回 PEM 文本，其余一律二进制 */
+function parseAgeSubscriptionFormat(value: string | null): AgeSubscriptionFormat {
+  return value === "armor" || value === "age-armor" ? "age-armor" : "age";
 }
 
 type SubscriptionEntry = {
@@ -903,16 +935,14 @@ type SubscriptionEntry = {
 };
 
 /**
- * 订阅输出（`/sub/<token>` 与 `/s/<code>` 共用）。
- * 两种入口只在「怎么找到订阅」上不同，输出与错误处理必须完全一致，
- * 因此把解析动作交给调用方，其他逻辑留在这里。
+ * 非 AGE 订阅输出（`/sub/<token>` 与 `/s/<code>` 共用）。
+ * 配了合法公钥且打开 `AGE_ONLY` 时禁用全部非 AGE 入口，只允许走独立 `/age/<ageToken>`。
  */
 async function handleSubscription(request: Request, entry: SubscriptionEntry): Promise<Response> {
   const isHead = request.method.toUpperCase() === "HEAD";
-  // 只出密文模式：配了合法公钥且显式打开 AGE_ONLY 才生效；明文 YAML 与分享链接都拒绝
   const encryptedOnly = entry.age.status === "ok" && entry.age.only;
 
-  if (encryptedOnly && entry.format !== "age" && entry.format !== "age-armor") {
+  if (encryptedOnly) {
     // 在查订阅之前就拒绝，不泄漏某条订阅是否存在
     return textResponse("Encrypted output only", 403, undefined, isHead);
   }
@@ -959,15 +989,6 @@ async function handleSubscription(request: Request, entry: SubscriptionEntry): P
     );
   }
 
-  if (entry.format === "age" || entry.format === "age-armor") {
-    if (entry.age.status === "disabled") {
-      return textResponse("Age recipient not configured", 503, undefined, isHead);
-    }
-    if (entry.age.status === "invalid") {
-      return textResponse("Age recipient invalid", 503, undefined, isHead);
-    }
-  }
-
   let result: GetOrGenerateResult;
   try {
     result = await entry.resolve();
@@ -981,15 +1002,6 @@ async function handleSubscription(request: Request, entry: SubscriptionEntry): P
   }
   if (result.kind === "no-nodes") {
     return textResponse("No nodes available", 503, { "Retry-After": "600" }, isHead);
-  }
-
-  if (entry.age.status === "ok" && (entry.format === "age" || entry.format === "age-armor")) {
-    return await buildAgeSubscriptionResponse(
-      result,
-      entry.age.recipients,
-      entry.format,
-      isHead
-    );
   }
 
   if (entry.format === "b64") {
@@ -1020,11 +1032,49 @@ async function handleSubscription(request: Request, entry: SubscriptionEntry): P
   return withSecurityHeaders(response);
 }
 
-/** age 加密输出：`?format=age` 给二进制，`?format=age-armor` 给 PEM 文本 */
+/** AGE 专用入口（`/age/<ageToken>`）：只返回 age 密文，绝不因参数输出明文 */
+async function handleAgeSubscription(
+  request: Request,
+  entry: {
+    age: AgeResolution;
+    format: AgeSubscriptionFormat;
+    resolve: () => Promise<GetOrGenerateResult>;
+  }
+): Promise<Response> {
+  const isHead = request.method.toUpperCase() === "HEAD";
+  if (entry.age.status === "disabled") {
+    return textResponse("Age recipient not configured", 503, undefined, isHead);
+  }
+  if (entry.age.status === "invalid") {
+    return textResponse("Age recipient invalid", 503, undefined, isHead);
+  }
+
+  let result: GetOrGenerateResult;
+  try {
+    result = await entry.resolve();
+  } catch {
+    return textResponse("Internal error", 500, undefined, isHead);
+  }
+  if (result.kind === "not-found") {
+    return textResponse("Not found", 404, undefined, isHead);
+  }
+  if (result.kind === "no-nodes") {
+    return textResponse("No nodes available", 503, { "Retry-After": "600" }, isHead);
+  }
+
+  return await buildAgeSubscriptionResponse(
+    result,
+    entry.age.recipients,
+    entry.format,
+    isHead
+  );
+}
+
+/** age 加密输出：默认二进制，`?format=armor` 或 `?format=age-armor` 给 PEM 文本 */
 async function buildAgeSubscriptionResponse(
   result: Extract<GetOrGenerateResult, { kind: "ok" }>,
   recipients: string[],
-  format: Exclude<SubscriptionFormat, "yaml">,
+  format: AgeSubscriptionFormat,
   isHead: boolean
 ): Promise<Response> {
   let body: Uint8Array | string;
@@ -1172,6 +1222,31 @@ async function routeOnce(
             cache: negativeCache,
           }),
         findStored: () => pipelineDeps.store.findSubscriptionByShortCode(code),
+      });
+    }
+
+    if (path.startsWith("/age/")) {
+      let ageToken: string;
+      try {
+        ageToken = decodeURIComponent(path.slice("/age/".length));
+      } catch {
+        return textResponse("Not found", 404, undefined, isHead);
+      }
+      if (!ageToken || ageToken.includes("/")) {
+        return textResponse("Not found", 404, undefined, isHead);
+      }
+      const limited = await enforceSubscriptionRateLimit(request, env, ageToken, now);
+      if (limited) return limited;
+      const pipelineDeps = buildPipelineDeps(env, deps);
+      return await handleAgeSubscription(request, {
+        age: resolveAgeConfig(env),
+        format: parseAgeSubscriptionFormat(url.searchParams.get("format")),
+        resolve: () =>
+          guardSubscriptionLookup({
+            load: () => getOrGenerateSubscriptionByAgeToken(pipelineDeps, ageToken),
+            key: negativeCacheKey("age-token", ageToken),
+            cache: negativeCache,
+          }),
       });
     }
 

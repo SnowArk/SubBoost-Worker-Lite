@@ -18,6 +18,7 @@ const SUBSCRIPTION: SubscriptionDto = {
   sourceMode: "all",
   chainIds: [],
   link: "https://worker.example.com/sub/tokenvalue",
+  ageLink: "https://worker.example.com/age/agetokenvalue",
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: "2026-01-01T00:00:00.000Z",
 };
@@ -56,7 +57,7 @@ describe("SubscriptionAgeDialog", () => {
     );
 
     expect(
-      screen.getByText("https://worker.example.com/sub/tokenvalue?format=age")
+      screen.getByText("https://worker.example.com/age/agetokenvalue")
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: /复制加密链接/ })).toBeTruthy();
     expect(screen.queryByText(/还没配置 age 公钥/)).toBeNull();

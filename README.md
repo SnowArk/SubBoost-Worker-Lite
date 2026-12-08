@@ -16,7 +16,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Cloudflare%20Workers%20%2B%20KV-4B5563?style=flat-square" alt="平台：Cloudflare Workers + KV">
-  <img src="https://img.shields.io/badge/version-1.18.0-F59E0B?style=flat-square" alt="Version 1.18.0">
+  <img src="https://img.shields.io/badge/version-1.19.0-F59E0B?style=flat-square" alt="Version 1.19.0">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-22C55E?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.23.4-3776AB?style=flat-square" alt="Node 版本要求">
 </p>
@@ -143,7 +143,7 @@ npm run worker:deploy
 | `ADMIN_TOKEN` | Secret | 是 | 管理端登录与 `/api/*` 访问凭证，至少 32 位随机字符串 |
 | `ENCRYPTION_KEY` | Secret | 是 | KV 敏感字段（源凭据、订阅 token、节点快照与生成的配置缓存）的静态加密主密钥，至少 32 位随机字符串；支持多值以平滑轮换，第一把用于加密 |
 | `AGE_RECIPIENT` | Variable | 否 | age 收件公钥（全小写 `age1…` 或 `age1pq1…`，不可混用），逗号或空白分隔最多 8 把；留空则不启用加密输出 |
-| `AGE_ONLY` | Variable | 否 | 设为 `1` 或 `true` 时仅输出 age 密文，明文入口与一键导入返回 `403` |
+| `AGE_ONLY` | Variable | 否 | 设为 `1` 或 `true` 时禁用全部非 AGE 订阅入口（`/sub/*` 与 `/s/*` 返回 `403`），仅保留 `/age/<ageToken>` |
 | `APP_NAME` | Variable | 否 | 自定义管理端展示名称，默认 `SubBoost Lite` |
 | `DEFAULT_USER_AGENT` | Variable | 否 | 覆盖抓取上游订阅时的默认 `User-Agent` |
 | `CF_ACCESS_CLIENT_ID` | Secret | 否 | FlareSolverr 端点受 Cloudflare Access 保护时的 Service Token Client ID，与 `CF_ACCESS_CLIENT_SECRET` 成对配置后随每个 FlareSolverr 请求发送认证头 |
@@ -167,10 +167,10 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'
 | 请求路径 | 返回内容 | 适用场景 |
 | --- | --- | --- |
 | `GET /sub/<token>` | Clash / Mihomo YAML（带 `ETag`，支持 `304`） | 客户端常规自动更新 |
-| `GET /sub/<token>?format=age` | age v1 二进制密文（`application/octet-stream`） | 离线加密分发 |
-| `GET /sub/<token>?format=age-armor` | age v1 ASCII armor 文本 | 邮件 / 剪贴板传输密文 |
+| `GET /age/<ageToken>` | age v1 二进制密文（`application/octet-stream`） | 独立凭据的离线加密分发（永不出明文） |
+| `GET /age/<ageToken>?format=armor` | age v1 ASCII armor 文本 | 邮件 / 剪贴板传输密文 |
 | `GET /sub/<token>?target=<app>` | 浏览器返回导入落地页；客户端 / `curl` 返回 `302` 深链 | 跨设备快速拉起客户端 |
-| `GET /s/<code>` | 与原链接输出一致，可随时取消或轮换，且不影响原链接 | 扫码或分享短链接 |
+| `GET /s/<code>` | 与 `/sub/<token>` 输出一致，可随时取消或轮换，且不影响原链接 | 扫码或分享短链接 |
 
 ### 客户端深链导入
 
@@ -190,7 +190,7 @@ https://<your-worker>/sub/<token>?target=clash
 配置 `AGE_RECIPIENT` 公钥后，Worker 会用收件公钥将 YAML 加密为标准 age v1 密文，私钥始终保存在用户本机：
 
 ```bash
-curl -o sub.yaml.age 'https://<your-worker>/sub/<token>?format=age'
+curl -o sub.yaml.age 'https://<your-worker>/age/<ageToken>'
 age -d -i key.txt -o config.yaml sub.yaml.age
 ```
 

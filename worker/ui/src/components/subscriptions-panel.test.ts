@@ -36,6 +36,7 @@ const STATE: AppState = {
       sourceMode: "explicit",
       chainIds: [],
       link: "https://worker.example.com/sub/tokenvalue",
+      ageLink: "https://worker.example.com/age/agetokenvalue",
       createdAt: "2026-10-01T00:00:00.000Z",
       updatedAt: "2026-10-01T00:00:00.000Z",
     },
