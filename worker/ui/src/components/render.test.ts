@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.17.6" },
+  app: { name: "SubBoost Lite", version: "1.17.7" },
   sources: [
     {
       id: "s1",
@@ -92,7 +92,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.17.6");
+    expect(html).toContain("v1.17.7");
     expect(html).toContain("content");
   });
 
@@ -176,9 +176,9 @@ describe("admin UI rendering", () => {
     );
     expect(html).toContain("手动节点");
     expect(html).toContain("跳过");
-    expect(html).toContain("1 跳过");
+    expect(html).toContain("1 个源跳过");
     expect(html).toContain("已跳过 1 个源");
-    expect(html).toContain("15 节点");
+    expect(html).toContain("已重新生成 · 15 个节点");
     expect(html).not.toContain("125%");
   });
 

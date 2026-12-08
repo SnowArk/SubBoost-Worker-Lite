@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.17.7",
+    date: "2026-12-08",
+    title: "刷新状态页区分源占比与订阅生成结果",
+    sections: [
+      {
+        label: "变更",
+        items: [
+          "订阅行文案改为「已重新生成 · N 个节点」并去掉与占比无关的横条，源行的节点贡献占比条保持不变；「节点总数」的副行改为按「N 个源成功 · N 个订阅已生成」分别计数。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.17.6",
     date: "2026-12-07",
     title: "修复 FlareSolverr 返回的 HTML 包裹形态 success 被误判失败",

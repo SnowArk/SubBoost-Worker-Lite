@@ -93,7 +93,7 @@ function EntryRow({ entry, disabled = false }: { entry: RefreshEntry; disabled?:
             </Badge>
           ) : entry.kind === "subscription" ? (
             <span className="shrink-0 text-xs tabular-nums text-fg-45">
-              {entry.ok ? `${entry.nodeCount} 节点` : "生成失败"}
+              {entry.ok ? `已重新生成 · ${entry.nodeCount} 个节点` : "生成失败"}
             </span>
           ) : (
             <span className="shrink-0 text-xs tabular-nums text-fg-45">
@@ -102,7 +102,8 @@ function EntryRow({ entry, disabled = false }: { entry: RefreshEntry; disabled?:
           )}
         </div>
 
-        {entry.skipped ? null : (
+        {/* 占比条只属于源行（节点贡献占比）；订阅行没有占比语义，不放条 */}
+        {entry.skipped || entry.kind === "subscription" ? null : (
           <GrowBar
             className="mt-3"
             percent={entry.share}
@@ -178,6 +179,20 @@ export function StatusPanel({ state, onRefresh, refreshing, onReorderSources, on
   }, [status, state.sources, state.subscriptions]);
   const orderedSources = board ? orderRefreshEntries(board.sources, state.sources.map((source) => source.id)) : [];
   const orderedSubscriptions = board ? orderRefreshEntries(board.subscriptions, state.subscriptions.map((sub) => sub.id)) : [];
+  // 「节点总数」的副行按对象类型分开数：源讲抓取结果，订阅讲重新生成结果，不再混成一个总数
+  const sourceOkCount = orderedSources.filter((item) => !item.skipped && item.ok).length;
+  const sourceFailedCount = orderedSources.filter((item) => !item.skipped && !item.ok).length;
+  const sourceSkippedCount = orderedSources.filter((item) => item.skipped).length;
+  const subscriptionOkCount = orderedSubscriptions.filter((item) => item.ok).length;
+  const subscriptionTotal = orderedSubscriptions.length;
+  const nodeTotalHint = [
+    `${sourceOkCount} 个源成功`,
+    ...(sourceFailedCount > 0 ? [`${sourceFailedCount} 个源失败`] : []),
+    ...(sourceSkippedCount > 0 ? [`${sourceSkippedCount} 个源跳过`] : []),
+    subscriptionOkCount === subscriptionTotal
+      ? `${subscriptionTotal} 个订阅已生成`
+      : `${subscriptionOkCount}/${subscriptionTotal} 个订阅已生成`,
+  ].join(" · ");
   const handleRefresh = async () => {
     try {
       await onRefresh();
@@ -265,11 +280,7 @@ export function StatusPanel({ state, onRefresh, refreshing, onReorderSources, on
               <Metric
                 label="节点总数"
                 value={String(board.totalNodes)}
-                hint={
-                  board.skippedCount > 0
-                    ? `${board.okCount} 成功 / ${board.skippedCount} 跳过 / ${board.failedCount} 失败`
-                    : `${board.okCount} 成功 / ${board.failedCount} 失败`
-                }
+                hint={nodeTotalHint}
               />
             </div>
             {/* 刷新记录里可能留着已删除对象：提交前用 mergeReorder 剔除并把现存 id 补全 */}
