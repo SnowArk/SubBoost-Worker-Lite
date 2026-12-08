@@ -261,6 +261,7 @@ npx vite --config worker/ui/vite.config.ts --configLoader runner --port 5273
 | --- | --- |
 | [worker/README.md](./worker/README.md) | 手动部署流程、部署后验证、Workers Builds 排障与常见问题 |
 | [docs/age-encryption.md](./docs/age-encryption.md) | age 密钥对生成、多公钥配置、本地解密与互操作说明 |
+| [docs/custom-rules-api.md](./docs/custom-rules-api.md) | 自定义规则与分流组对外 HTTP API 对接文档（供浏览器扩展等使用） |
 | [docs/implementation/cf-worker-lite-plan.md](./docs/implementation/cf-worker-lite-plan.md) | Workers-only 精简形态的架构设计与取舍 |
 | [docs/implementation/cf-worker-lite-build.md](./docs/implementation/cf-worker-lite-build.md) | 移植记录、冲突处理与验收说明 |
 | [docs/frontend-guidelines.md](./docs/frontend-guidelines.md) | 管理端分层、主题令牌、组件规范与动效约束 |

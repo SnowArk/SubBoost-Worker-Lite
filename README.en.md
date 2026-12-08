@@ -172,6 +172,7 @@ To host a display-only preview as well, the repository root already ships `verce
 | --- | --- | --- |
 | Deployment and operations | Manual deploy steps, post-deploy verification, fork / Workers Builds flow, common errors | [worker/README.md](./worker/README.md) |
 | age delivery | Key generation, `AGE_RECIPIENT` setup, local decryption, FAQ | [docs/age-encryption.md](./docs/age-encryption.md) |
+| Custom rules & proxy groups API | HTTP API reference for adding/deduping rules and polling proxy groups | [docs/custom-rules-api.md](./docs/custom-rules-api.md) |
 | Implementation plan | Design trade-offs of the Workers-only form | [docs/implementation/cf-worker-lite-plan.md](./docs/implementation/cf-worker-lite-plan.md) |
 | Build notes | Conflicts resolved during the port and acceptance notes | [docs/implementation/cf-worker-lite-build.md](./docs/implementation/cf-worker-lite-build.md) |
 | Contributing | Issue / PR rules, local checks, UI color conventions | [docs/CONTRIBUTING.md](./docs/CONTRIBUTING.md) |
