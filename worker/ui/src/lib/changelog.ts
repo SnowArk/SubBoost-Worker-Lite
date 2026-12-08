@@ -37,6 +37,20 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.18.0",
+    date: "2026-12-08",
+    title: "支持 age 后量子混合公钥（age1pq1）",
+    sections: [
+      {
+        label: "新增",
+        items: [
+          "age 加密订阅新增支持 `age1pq1…` 后量子混合公钥（`mlkem768x25519`，基于纯 TypeScript 实现的 ML-KEM-768、X-Wing 与 HPKE Base 模式），可直接使用 `age-keygen -pq` 生成的公钥。",
+          "同一 `AGE_RECIPIENT` 支持配置多把 `age1pq1…` 公钥，但不允许与传统 `age1…` 公钥混用；混用时会按配置无效处理以保证后量子保密性。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.17.9",
     date: "2026-12-08",
     title: "修复双列表单字段高度不一致时的拉伸错位",

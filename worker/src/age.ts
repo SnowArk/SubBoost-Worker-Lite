@@ -1,4 +1,5 @@
 import { isAgeRecipient, MAX_AGE_RECIPIENTS } from "@subboost/server-core/crypto/age";
+import { decodeAnyAgeRecipient } from "@subboost/server-core/crypto/bech32";
 
 /**
  * 订阅的 age 加密通道配置。
@@ -65,6 +66,11 @@ export function resolveAgeConfig(env: Env): AgeResolution {
   }
   // 只要有一把是错的就整体判非法：避免用户以为加密生效、实际用的是另一把
   if (invalid.length > 0) return { status: "invalid", invalid, only };
+
+  // 不允许混用后量子（age1pq1…）与传统 X25519（age1…）公钥，避免传统分支拖垮后量子安全性
+  const types = new Set(valid.map((recipient) => decodeAnyAgeRecipient(recipient).type));
+  if (types.size > 1) return { status: "invalid", invalid: valid, only };
+
   return { status: "ok", recipients: valid, only };
 }
 

@@ -1,8 +1,10 @@
+import { validateXWingPublicKey, XWING_PK_BYTES, XWING_SEED_BYTES } from "./xwing";
+
 /**
- * Bech32（BIP173）编解码，age 的 `age1…` recipient 与 `AGE-SECRET-KEY-1…` identity 都用它。
+ * Bech32（BIP173）编解码，age 的 `age1…`、`age1pq1…` recipient 与私钥 identity 都用它。
  *
  * 与 BIP173 的两点差异，按 age 规范处理：
- * 1. data 部分不限制长度（age 的 PQ recipient 有几百字节）；
+ * 1. data 部分不限制长度（age 的 PQ recipient 为 1216 字节）；
  * 2. 只接受 bech32 常量 1，不接受 bech32m——否则会把 bech32m 串误判成 age 公钥。
  */
 
@@ -134,8 +136,22 @@ export function bech32Decode(value: string): { hrp: string; payload: Uint8Array 
 }
 
 const AGE_RECIPIENT_HRP = "age";
+const AGE_PQ_RECIPIENT_HRP = "age1pq";
 const AGE_SECRET_KEY_HRP = "age-secret-key-";
+const AGE_PQ_SECRET_KEY_HRP = "age-secret-key-pq-";
 const AGE_KEY_BYTES = 32;
+
+export type AgeKeyType = "x25519" | "mlkem768x25519";
+
+export type ParsedAgeRecipient = {
+  type: AgeKeyType;
+  publicKey: Uint8Array;
+};
+
+export type ParsedAgeSecretKey = {
+  type: AgeKeyType;
+  secretKey: Uint8Array;
+};
 
 /** 把 32 字节 X25519 公钥编码成 `age1…` */
 export function encodeAgeRecipient(publicKey: Uint8Array): string {
@@ -143,28 +159,95 @@ export function encodeAgeRecipient(publicKey: Uint8Array): string {
   return bech32Encode(AGE_RECIPIENT_HRP, publicKey);
 }
 
-/** 解析 `age1…`，返回 32 字节 X25519 公钥 */
-export function decodeAgeRecipient(recipient: string): Uint8Array {
-  // age 自己的前缀检查区分大小写：只认小写的 `age1`
+/** 把 1216 字节 X-Wing 公钥编码成 `age1pq1…` */
+export function encodeAgePqRecipient(publicKey: Uint8Array): string {
+  try {
+    validateXWingPublicKey(publicKey);
+  } catch (err) {
+    throw new Bech32Error(err instanceof Error ? err.message : "age PQ 公钥不合法");
+  }
+  return bech32Encode(AGE_PQ_RECIPIENT_HRP, publicKey);
+}
+
+/** 解析 `age1…` 或 `age1pq1…` 公钥，校验前缀与载荷长度/合法性 */
+export function decodeAnyAgeRecipient(recipient: string): ParsedAgeRecipient {
+  if (typeof recipient !== "string") throw new Bech32Error("bech32 值必须是字符串");
+  // age 自己的前缀检查区分大小写：只认全小写
   if (recipient.trim() !== recipient.trim().toLowerCase()) {
     throw new Bech32Error("age 公钥必须全小写");
   }
   const { hrp, payload } = bech32Decode(recipient);
-  if (hrp !== AGE_RECIPIENT_HRP) throw new Bech32Error("不是 age 公钥（hrp 必须是 age）");
-  if (payload.byteLength !== AGE_KEY_BYTES) throw new Bech32Error("age 公钥长度必须是 32 字节");
-  return payload;
+  if (hrp === AGE_RECIPIENT_HRP) {
+    if (payload.byteLength !== AGE_KEY_BYTES) throw new Bech32Error("age 公钥长度必须是 32 字节");
+    return { type: "x25519", publicKey: payload };
+  }
+  if (hrp === AGE_PQ_RECIPIENT_HRP) {
+    if (payload.byteLength !== XWING_PK_BYTES) {
+      throw new Bech32Error(`age PQ 公钥长度必须是 ${XWING_PK_BYTES} 字节`);
+    }
+    try {
+      validateXWingPublicKey(payload);
+    } catch (err) {
+      throw new Bech32Error(err instanceof Error ? err.message : "age PQ 公钥不合法");
+    }
+    return { type: "mlkem768x25519", publicKey: payload };
+  }
+  throw new Bech32Error("不是 age 公钥（hrp 必须是 age 或 age1pq）");
 }
 
-/** 解析 `AGE-SECRET-KEY-1…`，返回 32 字节私钥（仅测试与本地解密用） */
-export function decodeAgeSecretKey(secretKey: string): Uint8Array {
-  // age 只认大写的 `AGE-SECRET-KEY-1` 前缀
+/** 解析 `age1…`，返回 32 字节 X25519 公钥 */
+export function decodeAgeRecipient(recipient: string): Uint8Array {
+  const parsed = decodeAnyAgeRecipient(recipient);
+  if (parsed.type !== "x25519") {
+    throw new Bech32Error("不是传统 X25519 age 公钥（hrp 必须是 age）");
+  }
+  return parsed.publicKey;
+}
+
+/** 解析 `age1pq1…`，返回 1216 字节 MLKEM768-X25519 公钥 */
+export function decodeAgePqRecipient(recipient: string): Uint8Array {
+  const parsed = decodeAnyAgeRecipient(recipient);
+  if (parsed.type !== "mlkem768x25519") {
+    throw new Bech32Error("不是后量子 age 公钥（hrp 必须是 age1pq）");
+  }
+  return parsed.publicKey;
+}
+
+/** 解析 `AGE-SECRET-KEY-1…` 或 `AGE-SECRET-KEY-PQ-1…` 私钥 */
+export function decodeAnyAgeSecretKey(secretKey: string): ParsedAgeSecretKey {
+  if (typeof secretKey !== "string") throw new Bech32Error("bech32 值必须是字符串");
+  // age 只认全大写的私钥前缀
   if (secretKey.trim() !== secretKey.trim().toUpperCase()) {
     throw new Bech32Error("age 私钥必须全大写");
   }
   const { hrp, payload } = bech32Decode(secretKey);
-  if (hrp !== AGE_SECRET_KEY_HRP) {
-    throw new Bech32Error("不是 age 私钥（hrp 必须是 AGE-SECRET-KEY-）");
+  if (hrp === AGE_SECRET_KEY_HRP) {
+    if (payload.byteLength !== AGE_KEY_BYTES) throw new Bech32Error("age 私钥长度必须是 32 字节");
+    return { type: "x25519", secretKey: payload };
   }
-  if (payload.byteLength !== AGE_KEY_BYTES) throw new Bech32Error("age 私钥长度必须是 32 字节");
-  return payload;
+  if (hrp === AGE_PQ_SECRET_KEY_HRP) {
+    if (payload.byteLength !== XWING_SEED_BYTES) {
+      throw new Bech32Error(`age PQ 私钥种子长度必须是 ${XWING_SEED_BYTES} 字节`);
+    }
+    return { type: "mlkem768x25519", secretKey: payload };
+  }
+  throw new Bech32Error("不是 age 私钥（hrp 必须是 AGE-SECRET-KEY- 或 AGE-SECRET-KEY-PQ-）");
+}
+
+/** 解析 `AGE-SECRET-KEY-1…`，返回 32 字节 X25519 私钥（仅测试与本地解密用） */
+export function decodeAgeSecretKey(secretKey: string): Uint8Array {
+  const parsed = decodeAnyAgeSecretKey(secretKey);
+  if (parsed.type !== "x25519") {
+    throw new Bech32Error("不是传统 X25519 age 私钥（hrp 必须是 AGE-SECRET-KEY-）");
+  }
+  return parsed.secretKey;
+}
+
+/** 解析 `AGE-SECRET-KEY-PQ-1…`，返回 32 字节 X-Wing 种子（仅测试与本地解密用） */
+export function decodeAgePqSecretKey(secretKey: string): Uint8Array {
+  const parsed = decodeAnyAgeSecretKey(secretKey);
+  if (parsed.type !== "mlkem768x25519") {
+    throw new Bech32Error("不是后量子 age 私钥（hrp 必须是 AGE-SECRET-KEY-PQ-）");
+  }
+  return parsed.secretKey;
 }

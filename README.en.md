@@ -13,7 +13,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Cloudflare%20Workers%20%2B%20KV-4B5563?style=flat-square" alt="Platform: Cloudflare Workers + KV">
-  <img src="https://img.shields.io/badge/version-1.17.9-F59E0B?style=flat-square" alt="Version 1.17.9">
+  <img src="https://img.shields.io/badge/version-1.18.0-F59E0B?style=flat-square" alt="Version 1.18.0">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-22C55E?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.23.4-3776AB?style=flat-square" alt="Node version requirement">
 </p>
@@ -155,7 +155,7 @@ Both secrets are required; add them as Secret bindings in Worker → Settings �
 | --- | --- | --- |
 | `ADMIN_TOKEN` | Secret | Admin UI login token, 32+ random characters |
 | `ENCRYPTION_KEY` | Secret | Key for stored-field encryption (AES-256-GCM): source credentials, subscription tokens, node snapshots and generated caches; 32+ random characters, multiple values allowed for rotation (first one encrypts) |
-| `AGE_RECIPIENT` | Variable (optional) | age recipient key `age1…`; comma- or space-separated for multiple keys, empty disables encrypted output |
+| `AGE_RECIPIENT` | Variable (optional) | age recipient key (`age1…` or post-quantum `age1pq1…`, cannot mix both); comma- or space-separated for multiple keys, empty disables encrypted output |
 | `AGE_ONLY` | Variable (optional) | Set to `1` to serve age ciphertext only; plaintext subscription and one-tap import return 403 |
 
 Both secrets accept **multiple values** (comma or whitespace separated). Any matching `ADMIN_TOKEN` works, so you can rotate it without downtime; for `ENCRYPTION_KEY` the **first value encrypts and all values decrypt**, and each ciphertext carries a key id — put the new key first to rotate in place (old data stays readable, new writes use the new key). Replacing a single `ENCRYPTION_KEY` outright makes existing data undecryptable, so sources and subscriptions would have to be re-entered.

@@ -1,3 +1,4 @@
+import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { armorAge, dearmorAge } from "./age-armor";
 import { AGE_TEST_VECTORS, type AgeTestVector } from "./age-test-vectors";
@@ -11,9 +12,18 @@ import {
   parseAgeHeader,
   unwrapAgeFileKey,
 } from "./age";
-import { bech32Encode, decodeAgeRecipient, encodeAgeRecipient } from "./bech32";
+import {
+  bech32Encode,
+  decodeAgePqRecipient,
+  decodeAgePqSecretKey,
+  decodeAgeRecipient,
+  decodeAnyAgeRecipient,
+  encodeAgePqRecipient,
+  encodeAgeRecipient,
+} from "./bech32";
 import { fromBase64Padded, fromHex, toHex, utf8Decode, utf8Encode } from "./bytes";
 import { x25519PublicKeyFromSecret } from "./x25519";
+import { xwingKeyPairFromSeed } from "./xwing";
 
 /** 固定私钥：测试里不取 CSPRNG，保证用例可重复 */
 const SECRET_A = new Uint8Array(32).fill(7);
@@ -28,13 +38,22 @@ function identityOf(secret: Uint8Array): string {
   return bech32Encode("age-secret-key-", secret).toUpperCase();
 }
 
+function pqRecipientOf(seed: Uint8Array): string {
+  return encodeAgePqRecipient(xwingKeyPairFromSeed(seed).publicKey);
+}
+
+function pqIdentityOf(seed: Uint8Array): string {
+  return bech32Encode("age-secret-key-pq-", seed).toUpperCase();
+}
+
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes.slice().buffer);
   return toHex(new Uint8Array(digest));
 }
 
 function vectorFile(vector: AgeTestVector): Uint8Array {
-  return fromBase64Padded(vector.base64);
+  const bytes = fromBase64Padded(vector.base64);
+  return vector.compressed === "zlib" ? new Uint8Array(inflateSync(bytes)) : bytes;
 }
 
 function vectorContent(vector: AgeTestVector): Uint8Array {
@@ -46,9 +65,13 @@ function vectorContent(vector: AgeTestVector): Uint8Array {
 describe("age 官方向量（C2SP/CCTV testkit）", () => {
   const successVectors = AGE_TEST_VECTORS.filter((vector) => vector.expect === "success");
 
-  it("覆盖了单 recipient、多 recipient 与 armored 三种成功用例", () => {
+  it("覆盖了 X25519 与 mlkem768x25519 成功用例", () => {
     expect(successVectors.map((vector) => vector.name).sort()).toEqual([
       "armor_x25519",
+      "hybrid",
+      "hybrid_and_x25519",
+      "hybrid_grease",
+      "hybrid_multiple_recipients",
       "x25519",
       "x25519_multiple_recipients",
     ]);
@@ -58,6 +81,26 @@ describe("age 官方向量（C2SP/CCTV testkit）", () => {
     it(`${vector.name}：解密后明文的 SHA-256 与向量一致`, async () => {
       const plaintext = await decryptAgeFile(vectorContent(vector), vector.identities);
       expect(await sha256Hex(plaintext)).toBe(vector.payloadSha256Hex);
+    });
+  }
+
+  const pqNoMatchVectors = AGE_TEST_VECTORS.filter(
+    (vector) => vector.name.startsWith("hybrid") && vector.expect === "no match"
+  );
+  for (const vector of pqNoMatchVectors) {
+    it(`${vector.name}：无法匹配私钥时拒绝解密`, async () => {
+      await expect(decryptAgeFile(vectorContent(vector), vector.identities)).rejects.toThrow(
+        /私钥/
+      );
+    });
+  }
+
+  const pqHeaderFailureVectors = AGE_TEST_VECTORS.filter(
+    (vector) => vector.name.startsWith("hybrid") && vector.expect === "header failure"
+  );
+  for (const vector of pqHeaderFailureVectors) {
+    it(`${vector.name}：畸形或低阶点 header 必须报错`, async () => {
+      await expect(decryptAgeFile(vectorContent(vector), vector.identities)).rejects.toThrow();
     });
   }
 
@@ -208,13 +251,57 @@ describe("age armor", () => {
 });
 
 describe("isAgeRecipient", () => {
-  it("识别合法公钥并拒绝非法输入", () => {
+  it("识别合法 X25519 与后量子公钥并拒绝非法输入", () => {
     const recipient = recipientOf(SECRET_A);
+    const pqRecipient = pqRecipientOf(SECRET_A);
     expect(isAgeRecipient(recipient)).toBe(true);
+    expect(isAgeRecipient(pqRecipient)).toBe(true);
     expect(decodeAgeRecipient(recipient)).toEqual(x25519PublicKeyFromSecret(SECRET_A));
+    expect(decodeAgePqRecipient(pqRecipient)).toEqual(xwingKeyPairFromSeed(SECRET_A).publicKey);
+    expect(decodeAnyAgeRecipient(pqRecipient).type).toBe("mlkem768x25519");
+    expect(decodeAgePqSecretKey(pqIdentityOf(SECRET_A))).toEqual(SECRET_A);
     expect(isAgeRecipient("age1qqqqqqqq")).toBe(false);
+    expect(isAgeRecipient("age1pq1qqqqqqqq")).toBe(false);
     expect(isAgeRecipient("")).toBe(false);
     expect(isAgeRecipient(recipient.toUpperCase())).toBe(false);
+    expect(isAgeRecipient(pqRecipient.toUpperCase())).toBe(false);
     expect(isAgeRecipient(fromHex("00"))).toBe(false);
+  });
+});
+
+describe("age 后量子（mlkem768x25519）加解密", () => {
+  it("生成标准 mlkem768x25519 报文并可往返解密", async () => {
+    const pqA = pqRecipientOf(SECRET_A);
+    const pqB = pqRecipientOf(SECRET_B);
+    const file = await encryptAge({
+      plaintext: "proxies:\n  - name: 演示后量子节点\n    type: ss\n",
+      recipients: [pqA, pqB],
+    });
+    const header = parseAgeHeader(file);
+    expect(header.stanzas).toHaveLength(2);
+    for (const stanza of header.stanzas) {
+      expect(stanza.type).toBe("mlkem768x25519");
+      expect(stanza.args).toHaveLength(2);
+      expect(stanza.body.byteLength).toBe(32);
+    }
+    expect(utf8Decode(await decryptAgeFile(file, [pqIdentityOf(SECRET_A)]))).toContain(
+      "演示后量子节点"
+    );
+    expect(utf8Decode(await decryptAgeFile(file, [pqIdentityOf(SECRET_B)]))).toContain(
+      "演示后量子节点"
+    );
+    const armored = armorAge(file);
+    expect(utf8Decode(await decryptAgeFile(dearmorAge(armored), [pqIdentityOf(SECRET_A)]))).toContain(
+      "演示后量子节点"
+    );
+  });
+
+  it("禁止在同一次加密中混用 age1pq1 与传统 age1 公钥", async () => {
+    await expect(
+      encryptAge({
+        plaintext: "mixed",
+        recipients: [pqRecipientOf(SECRET_A), recipientOf(SECRET_B)],
+      })
+    ).rejects.toThrow(/混用/);
   });
 });

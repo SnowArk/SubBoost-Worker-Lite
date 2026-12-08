@@ -16,7 +16,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Cloudflare%20Workers%20%2B%20KV-4B5563?style=flat-square" alt="平台：Cloudflare Workers + KV">
-  <img src="https://img.shields.io/badge/version-1.17.9-F59E0B?style=flat-square" alt="Version 1.17.9">
+  <img src="https://img.shields.io/badge/version-1.18.0-F59E0B?style=flat-square" alt="Version 1.18.0">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-22C55E?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.23.4-3776AB?style=flat-square" alt="Node 版本要求">
 </p>
@@ -142,7 +142,7 @@ npm run worker:deploy
 | --- | --- | --- | --- |
 | `ADMIN_TOKEN` | Secret | 是 | 管理端登录与 `/api/*` 访问凭证，至少 32 位随机字符串 |
 | `ENCRYPTION_KEY` | Secret | 是 | KV 敏感字段（源凭据、订阅 token、节点快照与生成的配置缓存）的静态加密主密钥，至少 32 位随机字符串；支持多值以平滑轮换，第一把用于加密 |
-| `AGE_RECIPIENT` | Variable | 否 | age 收件公钥（全小写 `age1…`），逗号或空白分隔最多 8 把；留空则不启用加密输出 |
+| `AGE_RECIPIENT` | Variable | 否 | age 收件公钥（全小写 `age1…` 或 `age1pq1…`，不可混用），逗号或空白分隔最多 8 把；留空则不启用加密输出 |
 | `AGE_ONLY` | Variable | 否 | 设为 `1` 或 `true` 时仅输出 age 密文，明文入口与一键导入返回 `403` |
 | `APP_NAME` | Variable | 否 | 自定义管理端展示名称，默认 `SubBoost Lite` |
 | `DEFAULT_USER_AGENT` | Variable | 否 | 覆盖抓取上游订阅时的默认 `User-Agent` |

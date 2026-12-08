@@ -2,10 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   bech32Decode,
   bech32Encode,
+  decodeAgePqRecipient,
+  decodeAgePqSecretKey,
   decodeAgeRecipient,
   decodeAgeSecretKey,
+  decodeAnyAgeRecipient,
+  decodeAnyAgeSecretKey,
+  encodeAgePqRecipient,
   encodeAgeRecipient,
 } from "./bech32";
+import { xwingKeyPairFromSeed } from "./xwing";
 
 const PAYLOAD_32 = new Uint8Array(32).fill(5);
 
@@ -56,5 +62,40 @@ describe("bech32", () => {
     expect(() => decodeAgeRecipient(bech32Encode("age", new Uint8Array(16).fill(1)))).toThrow(
       /32 字节/
     );
+  });
+
+  it("age1pq1 与 AGE-SECRET-KEY-PQ-1 编解码与严格校验", () => {
+    const seed = new Uint8Array(32).fill(7);
+    const kp = xwingKeyPairFromSeed(seed);
+    const pqRecipient = encodeAgePqRecipient(kp.publicKey);
+    expect(pqRecipient.startsWith("age1pq1")).toBe(true);
+    expect(decodeAgePqRecipient(pqRecipient)).toEqual(kp.publicKey);
+    expect(decodeAnyAgeRecipient(pqRecipient)).toEqual({
+      type: "mlkem768x25519",
+      publicKey: kp.publicKey,
+    });
+
+    const pqSecret = bech32Encode("age-secret-key-pq-", seed).toUpperCase();
+    expect(decodeAgePqSecretKey(pqSecret)).toEqual(seed);
+    expect(decodeAnyAgeSecretKey(pqSecret)).toEqual({
+      type: "mlkem768x25519",
+      secretKey: seed,
+    });
+
+    // 互换或篡改前缀与长度均拒绝
+    expect(() => decodeAgeRecipient(pqRecipient)).toThrow(/传统 X25519/);
+    expect(() => decodeAgePqRecipient(encodeAgeRecipient(PAYLOAD_32))).toThrow(/后量子/);
+    expect(() => decodeAgeSecretKey(pqSecret)).toThrow(/传统 X25519/);
+    expect(() => decodeAgePqSecretKey(bech32Encode("age-secret-key-", seed).toUpperCase())).toThrow(
+      /后量子/
+    );
+    expect(() => bech32Decode(pqRecipient.slice(0, 10) + "a" + pqRecipient.slice(11))).toThrow();
+
+    // ML-KEM-768 系数 >= 3329 的 age1pq1 串也必须拒绝
+    const badPk = kp.publicKey.slice();
+    badPk[0] = 0x01;
+    badPk[1] = (badPk[1] & 0xf0) | 0x0d;
+    expect(() => encodeAgePqRecipient(badPk)).toThrow(/越界/);
+    expect(() => decodeAnyAgeRecipient(bech32Encode("age1pq", badPk))).toThrow(/越界/);
   });
 });

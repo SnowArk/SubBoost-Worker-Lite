@@ -4,7 +4,7 @@
 **收件人密钥**——Worker 用你的公钥把 YAML 加密成标准 [age](https://age-encryption.org) v1 文件，
 只有持有对应私钥的人（也就是你）能解开。
 
-- 公钥（`age1…`）配在 Worker 上，**私钥始终只在你本机**；
+- 公钥（`age1…` 或后量子混合公钥 `age1pq1…`）配在 Worker 上，**私钥始终只在你本机**；
 - Worker 只做加密，不提供解密接口，也不需要私钥；
 - 明文入口默认不受影响，加密是一条**可选**通道。
 
@@ -26,9 +26,14 @@ winget install FiloSottile.age
 age-keygen -o key.txt
 # 输出示例：
 # Public key: age1replacewithrealrecipientxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+# 如需后量子混合密钥（age v1.3+，X25519 + ML-KEM-768）：
+age-keygen -pq -o key.txt
+# 输出示例：
+# Public key: age1pq1...（私钥前缀为 AGE-SECRET-KEY-PQ-1...）
 ```
 
-`key.txt` 里同时包含公钥注释与私钥（`AGE-SECRET-KEY-1…`）。**这个文件不要提交、不要上传、
+`key.txt` 里同时包含公钥注释与私钥（`AGE-SECRET-KEY-1…` 或 `AGE-SECRET-KEY-PQ-1…`）。**这个文件不要提交、不要上传、
 不要贴进 Issue 或聊天**；它等同于你所有加密订阅的钥匙。
 
 需要多台设备各自独立解密时，生成多把密钥对，把各自的公钥都配上即可（见下文「多把公钥」）。
@@ -40,7 +45,7 @@ age-keygen -o key.txt
 
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
-| `AGE_RECIPIENT` | 是 | 收件公钥 `age1…`，全小写；多把用逗号或空白分隔，最多 8 把 |
+| `AGE_RECIPIENT` | 是 | 收件公钥 `age1…` 或 `age1pq1…`，全小写；多把用逗号或空白分隔，最多 8 把（不可混用两类公钥） |
 | `AGE_ONLY` | 否 | 设为 `1` / `true` 时只输出 age 密文，明文入口与一键导入一律 403 |
 
 也可以用 wrangler（值用公钥即可，它不是秘密）：
@@ -89,13 +94,14 @@ curl -sI 'https://<your-worker>/sub/<token>?format=age' | head -3
 
 ### 4. 部署时的注意事项
 
-- 公钥必须全小写。填成 `AGE1…` 或粘贴私钥都会被判非法。
+- 公钥必须全小写。填成 `AGE1…`、`AGE1PQ1…` 或粘贴私钥都会被判非法。
+- 传统公钥（`age1…`）与后量子混合公钥（`age1pq1…`）可以各自配置多把，但**不能混用在同一份 `AGE_RECIPIENT` 里**（按 age 规范，同一报文同时包含传统分支会抵消后量子保密性；混用时配置会被整体判无效）。
 - 公钥不是秘密：出现在 `/api/state`、分享弹窗指纹里都无害；泄露的是**私钥**才需要换密钥对。
 - 更换公钥后，已发出的旧密文仍能用旧私钥解开，新请求用新公钥加密。
 - `AGE_ONLY=1` 前请确认你接受「客户端不能自动更新」：Clash/Mihomo 系客户端不支持解密 age，
   只能手动解密后导入（见下一节）。该模式下明文入口与一键导入都会 403。
-- 加密是纯 JS 实现（ChaCha20-Poly1305 + X25519），不依赖运行时是否支持这些算法；
-  代价是 CPU：约 0.4 MB 配置约 35–45 ms，只在 `?format=age` 这条路径上发生。
+- 加密是纯 JS 实现（ChaCha20-Poly1305 + X25519 / ML-KEM-768），不依赖运行时是否支持这些算法；
+  只在 `?format=age` / `?format=age-armor` 路径上发生。
 
 ## 二、使用方：取密文并解密
 
@@ -134,11 +140,10 @@ armor 文本同样可以直接喂给 `age -d`（CLI 会自动识别 armor）。
 
 ## 三、互操作性
 
-输出严格遵循 [c2sp.org/age](https://c2sp.org/age) 的 v1 格式，已与官方 CLI `age v1.3.2`
-做过双向验证：
+输出严格遵循 [c2sp.org/age](https://c2sp.org/age) 的 v1 格式，支持 `X25519`（`age1…`）与 `mlkem768x25519`（`age1pq1…`，基于 HPKE + X-Wing），已与 C2SP/CCTV testkit 向量做过双向验证：
 
 - 本服务加密的文件，`age -d -i key.txt` 能解开（含 64 KiB / 64 KiB+1 / 200 KiB 等 STREAM 分块边界）；
-- 官方 `age -e -r age1…` 加密的文件，本实现也能解密；
+- 官方 `age -e -r age1…` 与 `age -e -r age1pq1…` 加密的文件，本实现也能解密；
 - ASCII armor、多 recipient 两种形态互通；
 - 无关私钥与篡改密文都会被拒绝。
 

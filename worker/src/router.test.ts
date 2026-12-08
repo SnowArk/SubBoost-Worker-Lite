@@ -87,7 +87,7 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.17.9" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.18.0" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(body.statusStaleAfterMs).toBe(24 * 60 * 60 * 1000);
@@ -1170,6 +1170,41 @@ describe("router age encrypted output", () => {
     );
     expect(invalid.status).toBe(503);
     expect(await invalid.text()).toBe("Age recipient invalid");
+  });
+
+  it("serves binary and armored ciphertext for age1pq1 post-quantum recipients", async () => {
+    const h = createHarness();
+    const { token } = await seedSubscription(h);
+    const { encodeAgePqRecipient } = await import("@subboost/server-core/crypto/bech32");
+    const { xwingKeyPairFromSeed } = await import("@subboost/server-core/crypto/xwing");
+    const pqSeed = new Uint8Array(32).fill(13);
+    const pqIdentity = bech32Encode("age-secret-key-pq-", pqSeed).toUpperCase();
+    const pqRecipient = encodeAgePqRecipient(xwingKeyPairFromSeed(pqSeed).publicKey);
+
+    const plainText = await (
+      await route(new Request(`https://worker.example.com/sub/${token}`), h.env, h.deps)
+    ).text();
+
+    const binaryResponse = await route(
+      new Request(`https://worker.example.com/sub/${token}?format=age`),
+      envWithAge(h, { AGE_RECIPIENT: pqRecipient }),
+      h.deps
+    );
+    expect(binaryResponse.status).toBe(200);
+    const decryptedBinary = await decryptAgeFile(
+      new Uint8Array(await binaryResponse.arrayBuffer()),
+      [pqIdentity]
+    );
+    expect(new TextDecoder().decode(decryptedBinary)).toBe(plainText);
+
+    const armorResponse = await route(
+      new Request(`https://worker.example.com/sub/${token}?format=age-armor`),
+      envWithAge(h, { AGE_RECIPIENT: pqRecipient }),
+      h.deps
+    );
+    expect(armorResponse.status).toBe(200);
+    const decryptedArmor = await decryptAgeFile(dearmorAge(await armorResponse.text()), [pqIdentity]);
+    expect(new TextDecoder().decode(decryptedArmor)).toBe(plainText);
   });
 
   it("exposes age capabilities on /api/state", async () => {

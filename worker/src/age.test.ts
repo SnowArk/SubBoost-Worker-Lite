@@ -5,13 +5,21 @@ import {
   parseAgeRecipients,
   resolveAgeConfig,
 } from "./age";
-import { bech32Encode, encodeAgeRecipient } from "@subboost/server-core/crypto/bech32";
+import {
+  bech32Encode,
+  encodeAgePqRecipient,
+  encodeAgeRecipient,
+} from "@subboost/server-core/crypto/bech32";
 import { x25519PublicKeyFromSecret } from "@subboost/server-core/crypto/x25519";
+import { xwingKeyPairFromSeed } from "@subboost/server-core/crypto/xwing";
 
 /** 固定私钥推出的两把公钥，保证用例可重复 */
 const SECRETS = [new Uint8Array(32).fill(1), new Uint8Array(32).fill(2)];
 const RECIPIENTS = SECRETS.map((secret) =>
   encodeAgeRecipient(x25519PublicKeyFromSecret(secret))
+);
+const PQ_RECIPIENTS = SECRETS.map((seed) =>
+  encodeAgePqRecipient(xwingKeyPairFromSeed(seed).publicKey)
 );
 
 function env(overrides: Partial<Env> = {}): Env {
@@ -103,8 +111,28 @@ describe("ageCapabilities", () => {
     });
   });
 
+  it("支持 age1pq1 后量子公钥及多把后量子公钥，禁止与传统公钥混用", () => {
+    expect(resolveAgeConfig(env({ AGE_RECIPIENT: PQ_RECIPIENTS[0] }))).toEqual({
+      status: "ok",
+      recipients: [PQ_RECIPIENTS[0]],
+      only: false,
+    });
+    expect(
+      resolveAgeConfig(env({ AGE_RECIPIENT: `${PQ_RECIPIENTS[0]},${PQ_RECIPIENTS[1]}` }))
+    ).toEqual({
+      status: "ok",
+      recipients: PQ_RECIPIENTS,
+      only: false,
+    });
+    expect(
+      resolveAgeConfig(env({ AGE_RECIPIENT: `${PQ_RECIPIENTS[0]} ${RECIPIENTS[0]}` })).status
+    ).toBe("invalid");
+  });
+
   it("私钥串不会被当成公钥收下", () => {
     const secretKey = bech32Encode("age-secret-key-", SECRETS[0]).toUpperCase();
+    const pqSecretKey = bech32Encode("age-secret-key-pq-", SECRETS[0]).toUpperCase();
     expect(resolveAgeConfig(env({ AGE_RECIPIENT: secretKey })).status).toBe("invalid");
+    expect(resolveAgeConfig(env({ AGE_RECIPIENT: pqSecretKey })).status).toBe("invalid");
   });
 });
