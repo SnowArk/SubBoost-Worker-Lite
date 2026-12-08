@@ -57,6 +57,14 @@ import { validatePublicHttpUrl } from "./ssrf";
 import { createStore, type Store } from "./store";
 import { normalizeProxyChains } from "@subboost/core/subscription/config-utils";
 import { validateConfigInput } from "@subboost/core/config/validate";
+import {
+  dedupeCustomRulesInConfig,
+  deleteCustomRulesFromConfig,
+  describeCustomRules,
+  describeProxyGroups,
+  matchConfigRules,
+  upsertCustomRulesInConfig,
+} from "@subboost/core/rules/custom-rule-api";
 import { isNewerVersion } from "@subboost/server-core/update/latest-version";
 import { REPOSITORY_RELEASES_URL } from "@subboost/server-core/repository";
 import { checkForUpdate } from "./update-check";
@@ -86,6 +94,24 @@ export type RouterDeps = {
 
 const APP_NAME_FALLBACK = "SubBoost Lite";
 const SUBSCRIPTION_NAME_MAX_LENGTH = 80;
+const API_CORS_HEADERS: Record<string, string> = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+  "access-control-allow-headers": "Authorization, Content-Type",
+  "access-control-max-age": "86400",
+};
+
+function withApiCors(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [key, value] of Object.entries(API_CORS_HEADERS)) {
+    headers.set(key, value);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
 
 function appName(env: Env): string {
   return env.APP_NAME?.trim() || APP_NAME_FALLBACK;
@@ -471,6 +497,10 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   const pipelineDeps = buildPipelineDeps(env, deps);
   const store = pipelineDeps.store;
 
+  if (method === "OPTIONS") {
+    return withSecurityHeaders(new Response(null, { status: 204 }));
+  }
+
   if (path === "/api/health" && method === "GET") {
     return json({ ok: true });
   }
@@ -681,6 +711,122 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     const result = await previewConfig(pipelineDeps, body.config);
     if (!result.ok) throw new ApiError(400, "VALIDATION_ERROR", result.error);
     return json(result.preview);
+  }
+
+  if (path === "/api/config/proxy-groups" && method === "GET") {
+    const includeDisabledParam = url.searchParams.get("includeDisabled");
+    const includeDisabled = includeDisabledParam === "1" || includeDisabledParam === "true";
+    const { config } = await store.getConfig();
+    return json(describeProxyGroups(config, { includeDisabled }));
+  }
+
+  if (path === "/api/config/custom-rules" && method === "GET") {
+    const { config } = await store.getConfig();
+    return json(describeCustomRules(config));
+  }
+
+  if (path === "/api/config/custom-rules" && method === "POST") {
+    const body = requireObjectBody(await readJsonBody(request, BODY_LIMITS.large));
+    const { config } = await store.getConfig();
+    const result = upsertCustomRulesInConfig(config, body);
+    if (!result.ok) {
+      throw new ApiError(400, "VALIDATION_ERROR", result.error);
+    }
+    if (result.changed) {
+      await store.putConfig(result.config);
+    }
+    return json({
+      changed: result.changed,
+      added: result.added,
+      updated: result.updated,
+      unchanged: result.unchanged,
+      ...result.state,
+    });
+  }
+
+  if (path === "/api/config/custom-rules" && method === "DELETE") {
+    const body = requireObjectBody(await readJsonBody(request, BODY_LIMITS.small));
+    const { config } = await store.getConfig();
+    const result = deleteCustomRulesFromConfig(config, body);
+    if (!result.ok) {
+      throw new ApiError(
+        result.status,
+        result.status === 404 ? "NOT_FOUND" : "VALIDATION_ERROR",
+        result.error
+      );
+    }
+    await store.putConfig(result.config);
+    return json({ deleted: result.deleted, ...result.state });
+  }
+
+  if (path === "/api/config/custom-rules/match" && (method === "GET" || method === "POST")) {
+    const input =
+      method === "GET"
+        ? {
+            url: url.searchParams.get("url") ?? undefined,
+            host: url.searchParams.get("host") ?? undefined,
+            port: url.searchParams.get("port") ?? undefined,
+          }
+        : (() => {
+            return readJsonBody(request, BODY_LIMITS.small).then((raw) => {
+              const body = requireObjectBody(raw);
+              return { url: body.url, host: body.host, port: body.port };
+            });
+          })();
+    const resolvedInput = await input;
+    const { config } = await store.getConfig();
+    const result = matchConfigRules(config, resolvedInput);
+    if (!result.ok) {
+      throw new ApiError(400, "VALIDATION_ERROR", result.error);
+    }
+    return json({
+      input: result.input,
+      exact: result.exact,
+      matched: result.matched,
+      matches: result.matches,
+      precedingRuleSets: result.precedingRuleSets,
+      fallback: result.fallback,
+      note: result.note,
+    });
+  }
+
+  if (path === "/api/config/custom-rules/dedupe" && method === "POST") {
+    const body = requireObjectBody(await readJsonBody(request, BODY_LIMITS.small));
+    const { config } = await store.getConfig();
+    const result = dedupeCustomRulesInConfig(config, { scope: body.scope });
+    if (!result.ok) {
+      throw new ApiError(400, "VALIDATION_ERROR", result.error);
+    }
+    if (result.changed) {
+      await store.putConfig(result.config);
+    }
+    return json({
+      changed: result.changed,
+      removedCount: result.removedCount,
+      removed: result.removed,
+      ...result.state,
+    });
+  }
+
+  const customRuleIdMatch = /^\/api\/config\/custom-rules\/([^/]+)$/.exec(path);
+  if (customRuleIdMatch && path !== "/api/config/custom-rules/match" && method === "DELETE") {
+    let id: string;
+    try {
+      id = decodeURIComponent(customRuleIdMatch[1]);
+    } catch {
+      throw new ApiError(404, "NOT_FOUND", "未找到匹配的自定义规则");
+    }
+    const { config } = await store.getConfig();
+    const result = deleteCustomRulesFromConfig(config, { id });
+    if (!result.ok) {
+      throw new ApiError(
+        result.status,
+        result.status === 404 ? "NOT_FOUND" : "VALIDATION_ERROR",
+        result.error
+      );
+    }
+    await store.putConfig(result.config);
+    return json({ deleted: result.deleted, ...result.state });
   }
 
   if (path === "/api/config" && method === "PUT") {
@@ -1251,14 +1397,18 @@ async function routeOnce(
     }
 
     if (path.startsWith("/api/")) {
-      return await handleApi(request, env, deps);
+      return withApiCors(await handleApi(request, env, deps));
     }
 
     return await env.ASSETS.fetch(request);
   } catch (err) {
-    if (err instanceof ApiError) return error(err);
+    if (err instanceof ApiError) {
+      const response = error(err);
+      return path.startsWith("/api/") ? withApiCors(response) : response;
+    }
     console.error("unhandled route error", err instanceof Error ? err.name : "Error");
-    return error(new ApiError(500, "INTERNAL_ERROR", "Internal error"));
+    const response = error(new ApiError(500, "INTERNAL_ERROR", "Internal error"));
+    return path.startsWith("/api/") ? withApiCors(response) : response;
   }
 }
 

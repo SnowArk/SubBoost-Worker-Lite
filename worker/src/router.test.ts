@@ -87,7 +87,7 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.19.0" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.20.0" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(body.statusStaleAfterMs).toBe(24 * 60 * 60 * 1000);
@@ -504,6 +504,292 @@ describe("router config", () => {
       h.deps
     );
     expect(response.status).toBe(401);
+  });
+});
+
+describe("router custom rules", () => {
+  it("handles CORS preflight without auth and sets CORS headers on API responses", async () => {
+    const h = createHarness();
+    const preflight = await route(
+      new Request("https://worker.example.com/api/config/custom-rules", {
+        method: "OPTIONS",
+        headers: {
+          origin: "chrome-extension://exampleid",
+          "access-control-request-method": "POST",
+          "access-control-request-headers": "authorization,content-type",
+        },
+      }),
+      h.env,
+      h.deps
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
+    expect(preflight.headers.get("access-control-allow-methods")).toContain("POST");
+    expect(preflight.headers.get("access-control-allow-headers")).toContain("Authorization");
+
+    const unauthorized = await route(apiRequest("/api/config/custom-rules", {}, null), h.env, h.deps);
+    expect(unauthorized.status).toBe(401);
+    expect(unauthorized.headers.get("access-control-allow-origin")).toBe("*");
+  });
+
+  it("lists, adds, upserts, matches, and deletes custom rules while updating subscription output", async () => {
+    const h = createHarness();
+    await h.store.saveSources([{ name: "manual", kind: "manual", manualText: SS }]);
+    const { token } = await h.store.createSubscription({ name: "sub", sourceIds: [] });
+
+    // 1. 初始读取返回空规则与可用分流组列表
+    const initialRes = await route(apiRequest("/api/config/custom-rules"), h.env, h.deps);
+    expect(initialRes.status).toBe(200);
+    const initialBody = (await initialRes.json()) as {
+      rules: unknown[];
+      lines: string[];
+      targets: Array<{ name: string; value: string }>;
+    };
+    expect(initialBody.rules).toEqual([]);
+    expect(initialBody.lines).toEqual([]);
+    expect(initialBody.targets.some((item) => item.name === "🚀 节点选择")).toBe(true);
+    expect(initialBody.targets.some((item) => item.name === "DIRECT")).toBe(true);
+
+    // 2. 通过规则文本新增规则（默认置顶，优先级最高）
+    const addRes = await route(
+      apiRequest("/api/config/custom-rules", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          lines: "DOMAIN-SUFFIX,example.com,DIRECT\nIP-CIDR,192.0.2.0/24,REJECT,no-resolve",
+        }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(addRes.status).toBe(200);
+    const addBody = (await addRes.json()) as {
+      changed: boolean;
+      added: Array<{ id: string; line: string; generatedLine: number }>;
+      lines: string[];
+    };
+    expect(addBody.changed).toBe(true);
+    expect(addBody.added).toHaveLength(2);
+    expect(addBody.added[0]).toMatchObject({ line: "DOMAIN-SUFFIX,example.com,DIRECT", generatedLine: 1 });
+    expect(addBody.lines).toEqual([
+      "DOMAIN-SUFFIX,example.com,DIRECT",
+      "IP-CIDR,192.0.2.0/24,REJECT,no-resolve",
+    ]);
+
+    // 3. 覆盖更新同一域名的目标分组
+    const upsertRes = await route(
+      apiRequest("/api/config/custom-rules", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          rule: { type: "DOMAIN-SUFFIX", value: "example.com", target: "🚀 节点选择" },
+        }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(upsertRes.status).toBe(200);
+    const upsertBody = (await upsertRes.json()) as {
+      changed: boolean;
+      updated: Array<{ id: string; line: string }>;
+      lines: string[];
+    };
+    expect(upsertBody.changed).toBe(true);
+    expect(upsertBody.updated).toHaveLength(1);
+    expect(upsertBody.updated[0].id).toBe(addBody.added[0].id);
+    expect(upsertBody.lines).toEqual([
+      "DOMAIN-SUFFIX,example.com,🚀 节点选择",
+      "IP-CIDR,192.0.2.0/24,REJECT,no-resolve",
+    ]);
+
+    // 4. 重复提交完全相同的规则：幂等且 changed 为 false
+    const retryRes = await route(
+      apiRequest("/api/config/custom-rules", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ lines: "DOMAIN-SUFFIX,example.com,🚀 节点选择" }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(retryRes.status).toBe(200);
+    expect(await retryRes.json()).toMatchObject({ changed: false });
+
+    // 5. 立即反映到订阅 YAML 生成结果
+    const subRes = await route(new Request(`https://worker.example.com/sub/${token}`), h.env, h.deps);
+    expect(subRes.status).toBe(200);
+    const parsedSub = yaml.load(await subRes.text()) as { rules: string[] };
+    expect(parsedSub.rules.slice(0, 2)).toEqual([
+      "DOMAIN-SUFFIX,example.com,🚀 节点选择",
+      "IP-CIDR,192.0.2.0/24,REJECT,no-resolve",
+    ]);
+
+    // 6. 查询页面匹配规则
+    const matchRes = await route(
+      apiRequest("/api/config/custom-rules/match?url=" + encodeURIComponent("https://sub.example.com/path")),
+      h.env,
+      h.deps
+    );
+    expect(matchRes.status).toBe(200);
+    expect(await matchRes.json()).toMatchObject({
+      exact: true,
+      matched: {
+        line: 1,
+        text: "DOMAIN-SUFFIX,example.com,🚀 节点选择",
+        target: "🚀 节点选择",
+      },
+    });
+
+    // 7. 按 id 删除与按规则行删除
+    const delById = await route(
+      apiRequest(`/api/config/custom-rules/${encodeURIComponent(addBody.added[0].id)}`, {
+        method: "DELETE",
+      }),
+      h.env,
+      h.deps
+    );
+    expect(delById.status).toBe(200);
+    expect(await delById.json()).toMatchObject({
+      lines: ["IP-CIDR,192.0.2.0/24,REJECT,no-resolve"],
+    });
+
+    const delByBody = await route(
+      apiRequest("/api/config/custom-rules", {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ type: "IP-CIDR", value: "192.0.2.0/24" }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(delByBody.status).toBe(200);
+    expect(await delByBody.json()).toMatchObject({ lines: [] });
+  });
+
+  it("returns 400 on invalid rules and 404 when deleting a non-existent rule", async () => {
+    const h = createHarness();
+    const invalidRes = await route(
+      apiRequest("/api/config/custom-rules", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ lines: "DOMAIN,example.com,UnknownGroup" }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(invalidRes.status).toBe(400);
+    expect(await invalidRes.json()).toMatchObject({ code: "VALIDATION_ERROR" });
+
+    const notFoundRes = await route(
+      apiRequest("/api/config/custom-rules/missing-id", { method: "DELETE" }),
+      h.env,
+      h.deps
+    );
+    expect(notFoundRes.status).toBe(404);
+    expect(await notFoundRes.json()).toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("returns enabled proxy groups, policies, and optional disabled groups for dropdown polling", async () => {
+    const h = createHarness();
+    const { config } = await h.store.getConfig();
+    await h.store.putConfig({
+      ...config,
+      enabledGroups: ["select", "ai", "final"],
+      customProxyGroups: [
+        { id: "media", name: "Media Hub", emoji: "📺", groupType: "select" },
+        { id: "paused", name: "Paused Group", emoji: "", enabled: false, groupType: "select" },
+      ],
+    });
+
+    const preflight = await route(
+      new Request("https://worker.example.com/api/config/proxy-groups", {
+        method: "OPTIONS",
+        headers: {
+          origin: "chrome-extension://exampleid",
+          "access-control-request-method": "GET",
+          "access-control-request-headers": "authorization",
+        },
+      }),
+      h.env,
+      h.deps
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
+
+    const activeRes = await route(apiRequest("/api/config/proxy-groups"), h.env, h.deps);
+    expect(activeRes.status).toBe(200);
+    expect(activeRes.headers.get("access-control-allow-origin")).toBe("*");
+    const activeBody = (await activeRes.json()) as {
+      groups: Array<{ id: string; name: string; value: string; enabled: boolean }>;
+      policies: Array<{ id: string; name: string; value: string }>;
+      targets: Array<{ name: string; value: string }>;
+      fallbackTarget: string;
+    };
+    expect(activeBody.groups.map((item) => item.name)).toEqual([
+      "🚀 节点选择",
+      "🐟 漏网之鱼",
+      "🤖 AI 服务",
+      "Media Hub",
+    ]);
+    expect(activeBody.policies.map((item) => item.name)).toEqual(["DIRECT", "REJECT"]);
+    expect(activeBody.targets.map((item) => item.name)).toEqual([
+      "🚀 节点选择",
+      "🐟 漏网之鱼",
+      "🤖 AI 服务",
+      "Media Hub",
+      "DIRECT",
+      "REJECT",
+    ]);
+    expect(activeBody.fallbackTarget).toBe("🐟 漏网之鱼");
+
+    const allRes = await route(apiRequest("/api/config/proxy-groups?includeDisabled=1"), h.env, h.deps);
+    expect(allRes.status).toBe(200);
+    const allBody = (await allRes.json()) as {
+      groups: Array<{ id: string; enabled: boolean }>;
+      targets: Array<{ value: string }>;
+    };
+    expect(allBody.groups.some((item) => item.id === "paused" && item.enabled === false)).toBe(true);
+    expect(allBody.groups.some((item) => item.id === "youtube" && item.enabled === false)).toBe(true);
+    expect(allBody.targets).toEqual(activeBody.targets);
+  });
+
+  it("deduplicates redundant and conflicting custom rules via POST /api/config/custom-rules/dedupe", async () => {
+    const h = createHarness();
+    const { config } = await h.store.getConfig();
+    await h.store.putConfig({
+      ...config,
+      customRules: [
+        { id: "win", type: "DOMAIN-SUFFIX", value: "example.com", target: "DIRECT" },
+        { id: "dup", type: "DOMAIN-SUFFIX", value: "example.com", target: "REJECT" },
+      ],
+    });
+
+    const badScope = await route(
+      apiRequest("/api/config/custom-rules/dedupe", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scope: "invalid" }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(badScope.status).toBe(400);
+
+    const res = await route(
+      apiRequest("/api/config/custom-rules/dedupe", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      changed: true,
+      removedCount: 1,
+      lines: ["DOMAIN-SUFFIX,example.com,DIRECT"],
+    });
   });
 });
 
