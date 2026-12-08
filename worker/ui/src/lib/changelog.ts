@@ -37,6 +37,28 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.20.0",
+    date: "2026-12-08",
+    title: "新增自定义规则增量管理、逐行编辑与去重能力",
+    sections: [
+      {
+        label: "新增",
+        items: [
+          "新增 `/api/config/custom-rules`、`/api/config/custom-rules/dedupe`、`/api/config/custom-rules/:id` 接口，支持通过规则行文本或结构化 JSON 查询、添加、覆盖更新、一键去重或删除自定义规则，默认置顶到最高优先级并自动同步 `ruleOrder`。",
+          "新增 `/api/config/proxy-groups` 接口（`GET`），返回当前已启用的内置、自定义、中转与链式分流组及内置策略（支持 `?includeDisabled=1` 查看全部），供浏览器扩展定期拉取并渲染分流组下拉框。",
+          "新增 `/api/config/custom-rules/match` 接口（`GET` / `POST`），支持传入网址或主机名直接匹配当前配置中的显式规则并列出前方未评估的规则集。",
+          "为 `/api/*` 管理接口开放 `OPTIONS` 预检与跨域响应头，方便浏览器扩展在未配置宿主权限时直接调用。",
+        ],
+      },
+      {
+        label: "变更",
+        items: [
+          "生成配置中的「自定义完整规则」改为逐行编辑：支持直接按行修改规则类型、匹配值、目标分流组、no-resolve 与优先级顺序（置顶/上移/下移），新增与批量导入均支持冲突覆盖与一键去重，同时保留可折叠的文本批量导入。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.19.0",
     date: "2026-12-08",
     title: "拆分独立 age 加密订阅地址与非 AGE 地址",
