@@ -204,6 +204,18 @@ describe("panel layout on mobile", () => {
     }
   });
 
+  it("stacks proxy group row actions below the text on mobile", () => {
+    const source = readWorkerUi("components/config-rules-groups.tsx");
+    // 内置分流组与自定义代理组的行头各一处：右侧按钮不收缩，与可收缩的文字区同行时永远不会换行，
+    // 名称、标签和说明会被挤成一字一行
+    const stacked = source.match(/flex flex-col gap-2[^\n"]*sm:flex-row sm:items-center sm:justify-between/gu);
+    expect(stacked).toHaveLength(2);
+    expect(source.match(/flex shrink-0 items-center gap-1 self-end sm:self-auto/gu)).toHaveLength(2);
+    expect(source, "行头不得回到「可收缩文字区 + 不收缩按钮」同行的写法").not.toMatch(
+      /flex flex-wrap items-center justify-between gap-2">\s*<div className="flex min-w-0 flex-1/gu
+    );
+  });
+
   it("keeps the dashboard KPIs in a two-column grid on phones", () => {
     const source = readWorkerUi("components/dashboard-panel.tsx");
     expect(source).toContain("grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4");

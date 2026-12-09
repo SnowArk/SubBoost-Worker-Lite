@@ -232,8 +232,9 @@ export function BuiltinProxyGroupsCard({
                         key={mod.id}
                         className="rounded-xl border border-ink/10 bg-surface px-3 py-2.5"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                        {/* 窄屏下右侧两个按钮不收缩，与文字同行会把名称、标签和说明挤成一字一行，所以上下堆叠 */}
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                          <div className="flex min-w-0 flex-1 items-start gap-2.5 sm:items-center">
                             <Switch
                               aria-label={`启用 ${displayName}`}
                               checked={enabled}
@@ -258,7 +259,7 @@ export function BuiltinProxyGroupsCard({
                             </div>
                           </div>
 
-                          <div className="flex shrink-0 items-center gap-1">
+                          <div className="flex shrink-0 items-center gap-1 self-end sm:self-auto">
                             {totalRulesCount > 0 ? (
                               <Button
                                 type="button"
@@ -513,9 +514,9 @@ export function CustomProxyGroupsCard({
               return (
                 <li
                   key={group.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ink/10 bg-ink/5 px-3 py-2.5"
+                  className="flex flex-col gap-2 rounded-xl border border-ink/10 bg-ink/5 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
                 >
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <div className="flex min-w-0 flex-1 items-start gap-2.5 sm:items-center">
                     <Switch
                       aria-label={`启用自定义代理组 ${group.name}`}
                       checked={enabled}
@@ -538,7 +539,7 @@ export function CustomProxyGroupsCard({
                       ) : null}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="flex shrink-0 items-center gap-1 self-end sm:self-auto">
                     <Button
                       type="button"
                       variant="outline"
