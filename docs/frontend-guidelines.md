@@ -237,6 +237,8 @@ packages/ui/src/        可复用能力：业务无关
 - **卡片头**：`flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4`，
   窄屏竖向堆叠，否则长标题会把主按钮挤成竖排文字。
 - **列表行操作**：窄屏换行到第二行并贴右（`self-end sm:self-auto`），不要与标题抢横向空间。
+  可收缩的文字区（`min-w-0 flex-1`）不要与不收缩的按钮（`shrink-0`）放进同一个 `flex-wrap` 行：
+  文字区能缩到 0，按钮就永远不会被换到下一行，文字会被挤成一字一行。
 - **固定底栏**：主区域必须留出等高下内边距（`pb-28`），否则最后一张卡被底栏挡住。
 - **安全区**：贴边固定元素用 `env(safe-area-inset-*)`（`viewport-fit=cover` 已在 `index.html` 声明）。
 - **长串**：订阅链接、错误信息这类无空格长串必须 `break-words` / `truncate`，
@@ -296,6 +298,7 @@ packages/ui/src/        可复用能力：业务无关
 | 15 | 列表空状态样式五花八门（虚线色、字号、内边距各异） | 各处手写 `rounded-xl border border-dashed` | 统一 `EmptyState`，可选 `icon` 与 `action` | `note-and-empty-state.test.ts` |
 | 16 | 说明文字字号在 10/11/12px 之间跳 | 任意值字号 `text-[11px]` 没有刻度约束 | `text-2xs`（11px）/ `text-xs` / `text-sm` | `ui-consistency-checker.test.ts` |
 | 17 | 生成配置页的「保存」偶尔按不动，像没点着 | Toast 视口是 `z-[100]` 的 `fixed` 层，桌面端落在右下角；有 Toast 时整块（含 padding 与卡片间距）都参与命中测试，正好压在未保存保存条上 | 视口 `pointer-events-none`、卡片 `pointer-events-auto`；保存条挂出时把视口抬到它上面（`body:has([data-config-save-bar="true"])`） | `packages/ui/src/components/ui/toaster.test.ts`、`worker/ui/src/components/config-panel.test.ts` |
+| 18 | 窄屏下分流组每一行的名称、标签、说明被挤成一字一行，单张卡片高得离谱 | 行头是 `flex-wrap` 行：左侧文字区 `min-w-0 flex-1` 能缩到 0，右侧操作按钮 `shrink-0` 不收缩，于是永远不换行 | 窄屏行头用 `flex-col`，操作区 `self-end` 换到第二行；文字区不与不收缩的按钮同行 | `mobile-layout.test.ts`「stacks proxy group row actions below the text on mobile」 |
 
 排错顺序建议：先在控制台跑 `AGENTS.md` 里那段合成层扫描脚本，再去 DevTools →
 Layers 看滚动期间哪些层被 squashed，最后才怀疑具体 CSS 数值。
