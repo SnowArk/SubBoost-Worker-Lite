@@ -334,3 +334,57 @@ describe("collectChainSourceIds", () => {
     expect(collectChainSourceIds([null as never])).toEqual([]);
   });
 });
+
+describe("resolveProxyChains 引用按名称重新匹配", () => {
+  const base = {
+    id: "chain-rebind",
+    name: "美国",
+    relayNodes: [ref(RELAY_SRC, TOKYO)],
+    exitGroupType: "select" as const,
+    relayGroupType: "url-test" as const,
+  };
+
+  it("节点内容变化后按原始名称找回落地，链照常生成并给出提醒", () => {
+    const [chain] = resolveProxyChains({
+      chains: [
+        {
+          ...base,
+          landingNodes: [{ sourceId: LANDING_SRC, nodeKey: "stale-fingerprint", nodeName: "落地-洛杉矶" }],
+        },
+      ],
+      nodes: NODES,
+    });
+
+    expect(chain).toMatchObject({ status: "ok", active: true, landingNodes: ["落地-洛杉矶"], reboundRefs: 1 });
+    expect(chain.warning).toContain("已按节点名称重新匹配");
+  });
+
+  it("引用没记原始名称时不做猜测，仍按失效处理", () => {
+    const [chain] = resolveProxyChains({
+      chains: [{ ...base, landingNodes: [{ sourceId: LANDING_SRC, nodeKey: "stale-fingerprint" }] }],
+      nodes: NODES,
+    });
+
+    expect(chain.status).toBe("empty-landing");
+    expect(chain.active).toBe(false);
+  });
+
+  it("原始名称在同一个源里不唯一时不重新匹配，避免接错节点", () => {
+    const duplicated = [
+      ...NODES,
+      ss("landing-3.example.com", "落地-洛杉矶", [LANDING_SRC]),
+    ];
+    const [chain] = resolveProxyChains({
+      chains: [
+        {
+          ...base,
+          landingNodes: [{ sourceId: LANDING_SRC, nodeKey: "stale-fingerprint", nodeName: "落地-洛杉矶" }],
+        },
+      ],
+      nodes: duplicated,
+    });
+
+    expect(chain.status).toBe("empty-landing");
+    expect(chain.reboundRefs).toBe(0);
+  });
+});

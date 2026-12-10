@@ -4,8 +4,10 @@
  * 草稿仍然是一份原始配置对象：这里的函数只读写顶层 `proxyChains`，其余字段
  * （包括旧的 `dialerProxyGroups`）原样透传，本页对它只读。
  *
- * 链的节点是引用（`{ sourceId, nodeKey }`），不是正则：
+ * 链的节点是引用（`{ sourceId, nodeKey, nodeName }`），不是正则：
  * - `nodeKey` 是节点内容指纹，节点改名后引用仍然有效；
+ * - `nodeName` 是节点在源里的原始名称，节点改了端口或密码导致指纹变化时，
+ *   生成端按它在同一个源里重新找到这个节点；
  * - 带上 `sourceId`，所以同一个源里的两个节点可以分别当「前置」和「落地」，
  *   跨源同名节点也不会撞在一起。
  *
@@ -69,7 +71,10 @@ export function readChainNodeRefs(value: unknown): ChainNodeRef[] {
   for (const item of value) {
     if (out.length >= MAX_CHAIN_NODES) break;
     if (!isChainNodeRef(item)) continue;
-    const ref = { sourceId: item.sourceId.trim(), nodeKey: item.nodeKey.trim() };
+    const nodeName = readString(item.nodeName);
+    const ref: ChainNodeRef = nodeName
+      ? { sourceId: item.sourceId.trim(), nodeKey: item.nodeKey.trim(), nodeName }
+      : { sourceId: item.sourceId.trim(), nodeKey: item.nodeKey.trim() };
     const key = refKey(ref);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -80,6 +85,14 @@ export function readChainNodeRefs(value: unknown): ChainNodeRef[] {
 
 export function refKey(ref: ChainNodeRef): string {
   return `${ref.sourceId}\u0000${ref.nodeKey}`;
+}
+
+/** 两个引用是否指向同一个节点：指纹一致，或原始名称一致（节点内容变化后指纹会过期） */
+export function sameChainNode(a: ChainNodeRef, b: ChainNodeRef): boolean {
+  if (a.sourceId !== b.sourceId) return false;
+  if (a.nodeKey === b.nodeKey) return true;
+  const name = readString(a.nodeName);
+  return name !== "" && name === readString(b.nodeName);
 }
 
 function normalizeGroupType(value: unknown, fallback: ProxyGroupGroupType): ProxyGroupGroupType {
@@ -268,16 +281,15 @@ export function toggleChainNode<T extends ProxyChain>(
   side: ChainNodeSide,
   ref: ChainNodeRef
 ): T[] {
-  const key = refKey(ref);
   return list.map((chain) => {
     if (chain.id !== id) return chain;
     const current = chainNodesOf(chain, side);
-    const exists = current.some((item) => refKey(item) === key);
+    const exists = current.some((item) => sameChainNode(item, ref));
     const next = exists
-      ? current.filter((item) => refKey(item) !== key)
+      ? current.filter((item) => !sameChainNode(item, ref))
       : current.length >= MAX_CHAIN_NODES
         ? current
-        : [...current, { sourceId: ref.sourceId, nodeKey: ref.nodeKey }];
+        : [...current, { ...ref }];
     return { ...chain, [chainNodesField(side)]: next };
   });
 }

@@ -362,6 +362,8 @@ export type ConfigPreviewChain = {
   /** 解析不到的节点引用数（源被删/停用或节点已不存在） */
   missingRefs: number;
   error?: string;
+  /** 不影响生成的提醒，例如引用的节点内容变化后已按名称重新匹配 */
+  warning?: string;
 };
 
 /** 用草稿配置试生成的结果（对应 worker/src/pipeline.ts 的 ConfigPreview） */

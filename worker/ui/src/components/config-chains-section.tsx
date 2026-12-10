@@ -36,6 +36,7 @@ import {
   refKey,
   removeChain,
   removeChainNode,
+  sameChainNode,
   toggleChain,
   toggleChainNode,
   validateChain,
@@ -185,11 +186,15 @@ export function ConfigChainsSection({
     [onLoadNodes]
   );
 
-  /** ref → 展示名：只在已加载的节点里找，找不到就是引用失效 */
+  /** ref → 展示名：只在已加载的节点里找，找不到就是引用失效。指纹过期时按原始名称找。 */
   const labelOfRef = React.useCallback((ref: ChainNodeRef): string | undefined => {
     const state = nodeCache.current.get(ref.sourceId);
     if (!state || state.status !== "ready") return undefined;
-    const node = state.data.nodes.find((item) => item.key === ref.nodeKey);
+    const node =
+      state.data.nodes.find((item) => item.key === ref.nodeKey) ??
+      state.data.nodes.find((item) =>
+        sameChainNode(ref, { sourceId: ref.sourceId, nodeKey: item.key, nodeName: item.originName })
+      );
     return node?.name;
   }, []);
 
@@ -510,6 +515,11 @@ function ChainCard({
         {preview?.error ? (
           <InlineNote variant="plain" alert>
             {preview.error}
+          </InlineNote>
+        ) : null}
+        {preview?.warning ? (
+          <InlineNote variant="plain" tone="warning">
+            {preview.warning}
           </InlineNote>
         ) : null}
         {/* 链名/落地错误展开时显示在正文里；收起后挪到这里，不至于藏起来 */}

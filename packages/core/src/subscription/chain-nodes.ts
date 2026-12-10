@@ -2,7 +2,7 @@ import { nodeRenameKey } from "../node-rename-key";
 import type { ChainNodeRef, ProxyChain, ProxyGroupGroupType } from "../types/config";
 import { isProxyGroupGroupType } from "../types/config";
 import type { ParsedNode } from "../types/node";
-import { getNodeSourceIds } from "./node-source-state";
+import { getNodeOriginName, getNodeSourceIds } from "./node-source-state";
 
 /**
  * 链式代理的节点解析。
@@ -42,7 +42,11 @@ export type ResolvedProxyChain = {
   active: boolean;
   /** 解析不到的引用数量 */
   missingRefs: number;
+  /** 内容指纹已变、按节点名称重新匹配回来的引用数量 */
+  reboundRefs: number;
   error?: string;
+  /** 不影响生成的提醒，例如引用被自动重新匹配 */
+  warning?: string;
 };
 
 export const CHAIN_RELAY_GROUP_SUFFIX = " · 前置";
@@ -59,6 +63,8 @@ export type ChainNodeSelection = {
   issues: ChainNodeRefIssue[];
   /** 落在链自己落地集合里、因此被剔除的前置引用数 */
   droppedSelfRelay: number;
+  /** 内容指纹已变、按节点名称重新匹配回来的引用数 */
+  reboundRefs: number;
 };
 
 function normalizeRefs(list: unknown): ChainNodeRef[] {
@@ -70,17 +76,21 @@ function normalizeRefs(list: unknown): ChainNodeRef[] {
     const record = item as Record<string, unknown>;
     const sourceId = typeof record.sourceId === "string" ? record.sourceId.trim() : "";
     const nodeKey = typeof record.nodeKey === "string" ? record.nodeKey.trim() : "";
+    const nodeName = typeof record.nodeName === "string" ? record.nodeName.trim() : "";
     if (!sourceId || !nodeKey) continue;
     const key = `${sourceId}\u0000${nodeKey}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ sourceId, nodeKey });
+    out.push(nodeName ? { sourceId, nodeKey, nodeName } : { sourceId, nodeKey });
   }
   return out;
 }
 
 /**
  * 按引用挑节点：节点必须来自引用里指定的源，且内容指纹一致。
+ *
+ * 指纹对不上但引用记了节点名称时，按名称在该源里重新匹配：节点改了端口、密码这类字段后
+ * 指纹会变，只靠指纹会让整条链静默消失。名称在该源里不唯一时不去猜，仍按失效处理。
  *
  * 顺序沿用传入的节点顺序（即订阅里节点的真实顺序），保证界面计数与生成结果一致。
  */
@@ -90,6 +100,7 @@ export function resolveChainNodes(
   getNodeKey: (node: ParsedNode) => string = nodeRenameKey
 ): ChainNodeSelection {
   const byRef = new Map<string, ParsedNode[]>();
+  const byName = new Map<string, ParsedNode[]>();
   for (const node of nodes) {
     const name = typeof node.name === "string" ? node.name : "";
     if (!name) continue;
@@ -105,6 +116,10 @@ export function resolveChainNodes(
       const list = byRef.get(indexKey);
       if (list) list.push(node);
       else byRef.set(indexKey, [node]);
+      const nameKey = `${sourceId}\u0000${getNodeOriginName(node)}`;
+      const nameList = byName.get(nameKey);
+      if (nameList) nameList.push(node);
+      else byName.set(nameKey, [node]);
     }
   }
 
@@ -114,12 +129,19 @@ export function resolveChainNodes(
   }
 
   const issues: ChainNodeRefIssue[] = [];
-  const picked: string[] = [];
   const seenNames = new Set<string>();
+  let reboundRefs = 0;
   const collect = (refs: ChainNodeRef[]): string[] => {
     const out: string[] = [];
     for (const ref of refs) {
-      const hit = byRef.get(`${ref.sourceId}\u0000${ref.nodeKey}`)?.[0];
+      let hit = byRef.get(`${ref.sourceId}\u0000${ref.nodeKey}`)?.[0];
+      if (!hit && ref.nodeName) {
+        const sameName = byName.get(`${ref.sourceId}\u0000${ref.nodeName}`) ?? [];
+        if (sameName.length === 1) {
+          hit = sameName[0];
+          reboundRefs += 1;
+        }
+      }
       if (!hit) {
         issues.push({
           ref,
@@ -147,8 +169,7 @@ export function resolveChainNodes(
     relay.push(name);
   }
 
-  void picked;
-  return { relay, landing, issues, droppedSelfRelay };
+  return { relay, landing, issues, droppedSelfRelay, reboundRefs };
 }
 
 function normalizeGroupType(value: unknown, fallback: ProxyGroupGroupType): ProxyGroupGroupType {
@@ -194,13 +215,20 @@ export function resolveProxyChains(options: ResolveProxyChainsOptions): Resolved
   const claimedLanding = new Set<string>();
 
   const pushInactive = (
-    base: Omit<ResolvedProxyChain, "status" | "active" | "missingRefs">,
+    base: Omit<ResolvedProxyChain, "status" | "active" | "missingRefs" | "reboundRefs">,
     status: ProxyChainStatus,
     error?: string,
     missingRefs = 0
   ) => {
     drafts.push({
-      resolved: { ...base, status, active: false, missingRefs, ...(error ? { error } : {}) },
+      resolved: {
+        ...base,
+        status,
+        active: false,
+        missingRefs,
+        reboundRefs: 0,
+        ...(error ? { error } : {}),
+      },
     });
   };
 
@@ -277,6 +305,7 @@ export function resolveProxyChains(options: ResolveProxyChainsOptions): Resolved
         status: missing > 0 ? "missing-refs" : "ok",
         active: true,
         missingRefs: missing,
+        reboundRefs: landingSelection.reboundRefs,
         ...(missing > 0 ? { error: `${missing} 个落地引用已失效，已跳过` } : {}),
       },
       relayRefs: normalizeRefs(chain.relayNodes),
@@ -319,6 +348,12 @@ export function resolveProxyChains(options: ResolveProxyChainsOptions): Resolved
       ...(errors.length > 0 ? { error: errors.join("；") } : {}),
     };
     if (errors.length === 0) delete draft.resolved.error;
+
+    const reboundRefs = draft.resolved.reboundRefs + selection.reboundRefs;
+    draft.resolved.reboundRefs = reboundRefs;
+    if (reboundRefs > 0) {
+      draft.resolved.warning = `${reboundRefs} 个引用的节点内容已变化，已按节点名称重新匹配`;
+    }
   }
 
   return drafts.map((draft) => draft.resolved);

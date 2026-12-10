@@ -274,7 +274,8 @@ function normalizeChainNodeRefs(value: unknown): ChainNodeRef[] {
     const key = `${sourceId}\u0000${nodeKey}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ sourceId, nodeKey });
+    const nodeName = toTrimmedString(item.nodeName);
+    out.push(nodeName ? { sourceId, nodeKey, nodeName } : { sourceId, nodeKey });
   }
   return out;
 }

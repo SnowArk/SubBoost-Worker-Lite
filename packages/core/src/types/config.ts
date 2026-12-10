@@ -370,6 +370,8 @@ export interface CustomProxyGroup {
 export interface ChainNodeRef {
   sourceId: string;
   nodeKey: string;
+  /** 节点在源里的原始名称。指纹对不上时按它在同一个源里重新匹配节点 */
+  nodeName?: string;
 }
 
 /** 每条链的前置/落地各自的节点上限：够用，也不会把配置撑爆 */

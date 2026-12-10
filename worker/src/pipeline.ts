@@ -657,6 +657,8 @@ export type ConfigPreview = {
     /** 解析不到（源被删/停用或节点已不存在）的引用数 */
     missingRefs: number;
     error?: string;
+    /** 不影响生成的提醒，例如引用的节点内容变化后按名称重新匹配 */
+    warning?: string;
   }>;
   /** 最终 rules 段，与订阅输出逐行一致 */
   rules: string[];
@@ -724,6 +726,7 @@ export async function previewConfig(
           missingRefs: chain.missingRefs,
           active: chain.active,
           ...(chain.error ? { error: chain.error } : {}),
+          ...(chain.warning ? { warning: chain.warning } : {}),
         })),
       },
     };

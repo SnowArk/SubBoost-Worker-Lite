@@ -9,6 +9,7 @@ import { Input } from "@subboost/ui/components/ui/input";
 import { InlineNote } from "@subboost/ui/components/ui/inline-note";
 import { ProtocolBadge } from "@subboost/ui/components/ui/protocol-badge";
 import { cn } from "@subboost/ui/lib/utils";
+import { sameChainNode } from "../lib/chain-editor";
 import type { ChainNodeRef } from "@subboost/core/types/config";
 import type { NodeSummary, SourceNodesResponse } from "../lib/types";
 
@@ -59,8 +60,8 @@ export function ChainNodePicker({
   const [limit, setLimit] = React.useState(NODE_PICKER_PAGE);
   const normalizedQuery = query.trim().toLowerCase();
 
-  const selectedKeys = React.useMemo(
-    () => new Set(selected.filter((ref) => ref.sourceId === sourceId).map((ref) => ref.nodeKey)),
+  const selectedRefs = React.useMemo(
+    () => selected.filter((ref) => ref.sourceId === sourceId),
     [selected, sourceId]
   );
 
@@ -114,7 +115,7 @@ export function ChainNodePicker({
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-2xs text-fg-45">
-          {`共 ${nodes.length} 个节点 · 已选 ${selectedKeys.size} 个`}
+          {`共 ${nodes.length} 个节点 · 已选 ${selectedRefs.length} 个`}
           {state.data.nodeCount > nodes.length ? `（仅列出前 ${nodes.length} 个）` : ""}
         </p>
         {nodes.length > 6 ? (
@@ -145,14 +146,22 @@ export function ChainNodePicker({
         // 选中态只改颜色，不位移：列表在滚动容器里，位移会让文字发虚
         <ul className="max-h-56 space-y-1 overflow-y-auto pr-1">
           {shown.map((node) => {
-            const checked = selectedKeys.has(node.key);
+            const checked = selectedRefs.some((ref) =>
+              sameChainNode(ref, {
+                sourceId: nodeSource.id,
+                nodeKey: node.key,
+                nodeName: node.originName,
+              })
+            );
             return (
               <li key={node.key}>
                 <button
                   type="button"
                   disabled={disabled}
                   aria-pressed={checked}
-                  onClick={() => onToggle({ sourceId: nodeSource.id, nodeKey: node.key })}
+                  onClick={() =>
+                    onToggle({ sourceId: nodeSource.id, nodeKey: node.key, nodeName: node.originName })
+                  }
                   className={cn(
                     "flex w-full items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs transition-[border-color,background-color] duration-200",
                     checked

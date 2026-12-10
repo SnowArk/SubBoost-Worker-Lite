@@ -364,7 +364,8 @@ describe("编辑操作", () => {
     fireEvent.click(nodeButton);
 
     const chains = (changes.at(-1)?.proxyChains ?? []) as Array<{ landingNodes: Array<{ nodeKey: string }> }>;
-    expect(chains[0].landingNodes).toEqual([{ sourceId: "s1", nodeKey: "key-landing" }]);
+    // 引用同时记下节点的原始名称，节点内容变化后生成端靠它把引用接回去
+    expect(chains[0].landingNodes).toEqual([{ sourceId: "s1", nodeKey: "key-landing", nodeName: "原 key-landing" }]);
 
     // 再点一次同一个列表项即移除：选完重渲染后 DOM 里还有一个 chip 的「移除 …」按钮，
     // 用 aria-pressed 只认列表项
@@ -387,8 +388,11 @@ describe("编辑操作", () => {
       relayNodes: Array<{ nodeKey: string }>;
       landingNodes: Array<{ nodeKey: string }>;
     }>;
+    // 前置是配置里原有的引用，没有记原始名称；落地是刚点选的，带原始名称
     expect(chains[0].relayNodes).toEqual([{ sourceId: "s1", nodeKey: "key-relay" }]);
-    expect(chains[0].landingNodes).toEqual([{ sourceId: "s1", nodeKey: "key-landing" }]);
+    expect(chains[0].landingNodes).toEqual([
+      { sourceId: "s1", nodeKey: "key-landing", nodeName: "原 key-landing" },
+    ]);
   });
 
   it("前置可与落地重叠时给出落地优先的提示", async () => {
