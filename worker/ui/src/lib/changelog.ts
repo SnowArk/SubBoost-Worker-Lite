@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.25.1",
+    date: "2026-12-11",
+    title: "落地与中转分组固定排在代理组列表最后",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "中转链生成的出口组与前置组、旧中转组固定排在代理组列表的最后，内置分流分组与自定义分组都排在它们之前；新增的分组不会再插到落地分组后面。排序列表（`proxyGroupOrder`）里的 `chain:` / `dialer:` 键不再参与定位。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.25.0",
     date: "2026-12-11",
     title: "规则集下载代理与中转链引用自动恢复",
