@@ -13,7 +13,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Cloudflare%20Workers%20%2B%20KV-4B5563?style=flat-square" alt="Platform: Cloudflare Workers + KV">
-  <img src="https://img.shields.io/badge/version-1.22.0-F59E0B?style=flat-square" alt="Version 1.22.0">
+  <img src="https://img.shields.io/badge/version-1.23.0-F59E0B?style=flat-square" alt="Version 1.23.0">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-22C55E?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.23.4-3776AB?style=flat-square" alt="Node version requirement">
 </p>
@@ -31,6 +31,7 @@
 | Guarded upstream fetching | Protocol, port and credential validation, private-range blocking, and per-hop redirect re-checks sharing one timeout and byte budget (3 hops, 10 MB per fetch by default) |
 | Several delivery forms | Plain YAML (`/sub/<token>`), dedicated age ciphertext (`/age/<ageToken>`, `?format=armor`), client deep links (`?target=`), or a 16-character short link at `/s/<code>` |
 | The admin UI ships inside the Worker | A token-protected SPA handles source and subscription management plus refresh status; proxy groups, proxy chains, rules and rule sets are editable in the UI, and the raw JSON stays editable too |
+| Per-subscription generation config | Every subscription follows one shared default config, and any subscription can switch to its own config that starts as a copy of the default; switching it off returns the subscription to the default |
 | Refresh health is visible | The status view reports both the last run and the last *successful* run, warns with the failure reason when a run fails or nothing has succeeded for 24 hours, and saves go through a field-type check that rejects obviously mistyped values before they reach KV |
 
 ## Architecture

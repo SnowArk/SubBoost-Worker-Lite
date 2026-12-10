@@ -141,7 +141,7 @@ export function createDemoBackend(options: { origin?: string } = {}): DemoBacken
       const boundSourceIds = subscription.sourceIndexes
         .map((index) => saved.sources[index]?.id)
         .filter((id): id is string => Boolean(id));
-      await send("/api/subscriptions", {
+      const createdResponse = await send("/api/subscriptions", {
         method: "POST",
         body: JSON.stringify({
           name: subscription.name,
@@ -149,6 +149,24 @@ export function createDemoBackend(options: { origin?: string } = {}): DemoBacken
           chainIds: subscription.chainKeys,
         }),
       });
+      if (!createdResponse.ok) {
+        throw new Error(`演示数据初始化失败：创建订阅返回 ${createdResponse.status}`);
+      }
+      if (subscription.customMixedPort) {
+        // 与管理端「打开自定义配置」走同一条路：先复制默认配置，再改一处看得出来的差异
+        const created = (await createdResponse.json()) as { subscription: { id: string } };
+        const state = (await (await send("/api/state")).json()) as AppState;
+        const patched = await send(`/api/subscriptions/${created.subscription.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            customConfigEnabled: true,
+            customConfig: { ...state.config, mixedPort: subscription.customMixedPort },
+          }),
+        });
+        if (!patched.ok) {
+          throw new Error(`演示数据初始化失败：保存订阅配置返回 ${patched.status}`);
+        }
+      }
     }
 
     await send("/api/refresh", { method: "POST" });

@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.22.0" },
+  app: { name: "SubBoost Lite", version: "1.23.0" },
   sources: [
     {
       id: "s1",
@@ -49,6 +49,7 @@ const STATE: AppState = {
       sourceMode: "all",
       chainIds: [],
       monitorNodeIds: [],
+      customConfigEnabled: false,
       link: "https://worker.example.com/sub/tokenvalue",
       ageLink: "https://worker.example.com/age/agetokenvalue",
       createdAt: "2026-10-01T00:00:00.000Z",
@@ -94,7 +95,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.22.0");
+    expect(html).toContain("v1.23.0");
     expect(html).toContain("content");
   });
 
@@ -609,7 +610,10 @@ describe("admin UI rendering", () => {
       })
     );
     expect(html).toContain("生成配置");
-    expect(html).toContain("当前使用默认配置");
+    // 「默认配置」是这份全局配置的名字，不能再写「当前使用默认配置」，否则与订阅跟随默认配置混为一谈
+    expect(html).toContain("默认配置");
+    expect(html).toContain("尚未修改，等于内置默认值");
+    expect(html).not.toContain("当前使用默认配置");
     // 规则与高级 JSON 是同一页上的两个子页
     expect(html).toContain('aria-label="生成配置分区"');
     expect(html).toContain("高级 JSON");
@@ -628,6 +632,60 @@ describe("admin UI rendering", () => {
     expect(html).not.toContain("MATCH,🐟 漏网之鱼");
     // 没有修改时不挂载保存条
     expect(html).not.toContain("data-config-save-bar");
+    // 默认配置这一侧没有「自定义配置」开关，可编辑对象通过「配置对象」下拉切换
+    expect(html).toContain('aria-label="配置对象"');
+    expect(html).not.toContain(">自定义配置</span>");
+  });
+
+  it("renders a subscription that follows the default config as read-only with the custom switch off", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(ConfigPanel, {
+        state: STATE,
+        section: "rules",
+        subscriptionId: "sub1",
+        onSectionChange: () => {},
+        onSave: noopAsync,
+        onReset: noopAsync,
+      })
+    );
+    expect(html).toContain("「默认订阅」的生成配置");
+    expect(html).toContain("当前使用默认配置");
+    // 跟随默认配置时没有可编辑的分区：只有打开开关后才会出现
+    expect(html).not.toContain('aria-label="生成配置分区"');
+    expect(html).not.toContain("分流代理组");
+    expect(html).toContain("这条订阅正在使用默认配置");
+    // 页面上唯一的开关就是「自定义配置」，处于关闭状态
+    expect(html).toContain(">自定义配置</span>");
+    expect(html.match(/role="switch"/gu)).toHaveLength(1);
+    expect(html).toMatch(/role="switch"[^>]*aria-checked="false"/u);
+    expect(html).not.toContain("data-config-save-bar");
+  });
+
+  it("renders a subscription with its own config from that config, not from the default one", () => {
+    const customConfig = { mixedPort: 7001, enabledGroups: ["select", "final"], ruleOrder: [] };
+    const html = renderToStaticMarkup(
+      React.createElement(ConfigPanel, {
+        state: {
+          ...STATE,
+          config: { mixedPort: 7897 },
+          subscriptions: [{ ...STATE.subscriptions[0], customConfigEnabled: true, customConfig }],
+        },
+        section: "base",
+        subscriptionId: "sub1",
+        onSectionChange: () => {},
+        onSave: noopAsync,
+        onReset: noopAsync,
+      })
+    );
+    expect(html).toContain("当前使用自定义配置");
+    // 混合端口读的是订阅自己的配置，不是默认配置的 7897
+    expect(html).toContain('value="7001"');
+    expect(html).not.toContain('value="7897"');
+    // 「自定义配置」开关排在分区前面，是页面上的第一个开关
+    const firstSwitch = html.indexOf('role="switch"');
+    expect(html.slice(firstSwitch, html.indexOf(">", firstSwitch))).toContain('aria-checked="true"');
+    // 默认配置那侧的「恢复默认」会删除整份配置；订阅这一侧换成只覆盖草稿的「重新加载默认配置」
+    expect(html).toContain("重新加载默认配置</button>");
   });
 
   it("renders the config base & DNS section", () => {

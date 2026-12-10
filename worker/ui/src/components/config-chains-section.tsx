@@ -54,6 +54,11 @@ export type ConfigChainsSectionProps = {
   sources: SourceDto[];
   /** 服务端预览里每条链的状态；还没预览过就不传 */
   previewChains?: ConfigPreviewChain[];
+  /**
+   * 编辑某条订阅自己的配置时传：这条订阅勾选了哪些链。
+   * 没勾选的链不会生成到当前订阅，试生成里也没有它的状态，卡片上要单独说明，不能显示成「正常」。
+   */
+  subscriptionChainIds?: string[];
   /** 读取某个源的节点（链的节点就是从这里挑的） */
   onLoadNodes?: (sourceId: string) => Promise<SourceNodesResponse>;
   onChange: (next: ConfigRecord) => void;
@@ -93,11 +98,23 @@ export function ConfigChainsSection({
   config,
   sources,
   previewChains,
+  subscriptionChainIds,
   onLoadNodes,
   onChange,
 }: ConfigChainsSectionProps) {
   const chains = React.useMemo(() => readChains(config), [config]);
-  const merged = React.useMemo(() => mergePreviewStatus(chains, previewChains), [chains, previewChains]);
+  const scopedChainIds = React.useMemo(
+    () => (subscriptionChainIds ? new Set(subscriptionChainIds) : null),
+    [subscriptionChainIds]
+  );
+  const merged = React.useMemo(
+    () =>
+      mergePreviewStatus(
+        chains,
+        scopedChainIds ? previewChains?.filter((entry) => scopedChainIds.has(entry.id)) : previewChains
+      ),
+    [chains, previewChains, scopedChainIds]
+  );
   const legacyGroups = React.useMemo(() => readLegacyDialerGroups(config), [config]);
   const enabledSources = React.useMemo(() => sources.filter((source) => source.enabled), [sources]);
   const sourceNames = React.useMemo(
@@ -262,6 +279,7 @@ export function ConfigChainsSection({
                   total={merged.length}
                   validation={validateChain(chain, chains, reservedGroupNames)}
                   preview={preview}
+                  unselected={scopedChainIds !== null && !scopedChainIds.has(chain.id)}
                   sources={sources}
                   enabledSources={enabledSources}
                   sourceNames={sourceNames}
@@ -326,6 +344,8 @@ type ChainCardProps = {
   total: number;
   validation: ReturnType<typeof validateChain>;
   preview: ConfigPreviewChain | null;
+  /** 订阅维度编辑时：这条链没有在「修改订阅」里勾选，不会生成到当前订阅 */
+  unselected: boolean;
   /** 全部源：已停用的也要能显示名字与「已停用」提示 */
   sources: SourceDto[];
   enabledSources: SourceDto[];
@@ -360,6 +380,7 @@ function ChainCard({
   total,
   validation,
   preview,
+  unselected,
   sources,
   enabledSources,
   sourceNames,
@@ -468,13 +489,24 @@ function ChainCard({
 
       {/* 状态行常驻：收起的卡片也要能看出这条链为什么不生成；桌面端左侧与链名对齐 */}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 pb-3 text-xs sm:pl-14" role="status">
-        <Badge variant={TONE_BADGE[status.tone]}>{status.label}</Badge>
-        {preview ? (
-          <span className="tabular-nums text-fg-60">
-            {`前置 ${preview.relayCount} 个节点 · 落地 ${preview.landingCount} 个节点`}
-          </span>
-        ) : null}
-        <span className="text-fg-45">{status.description}</span>
+        {unselected ? (
+          <>
+            <Badge variant="secondary">未勾选</Badge>
+            <span className="text-fg-45">
+              这条链没有在「订阅链接 → 修改订阅」里勾选，不会生成到当前订阅。
+            </span>
+          </>
+        ) : (
+          <>
+            <Badge variant={TONE_BADGE[status.tone]}>{status.label}</Badge>
+            {preview ? (
+              <span className="tabular-nums text-fg-60">
+                {`前置 ${preview.relayCount} 个节点 · 落地 ${preview.landingCount} 个节点`}
+              </span>
+            ) : null}
+            <span className="text-fg-45">{status.description}</span>
+          </>
+        )}
         {preview?.error ? (
           <InlineNote variant="plain" alert>
             {preview.error}

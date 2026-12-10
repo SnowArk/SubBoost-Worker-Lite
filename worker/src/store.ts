@@ -31,14 +31,24 @@ import {
   type StoredFlowerCloudActivation,
   type StoredSource,
   type StoredSubscription,
+  type SubscriptionConfig,
   type SubscriptionDto,
   type SubscriptionSourceMode,
   resolveSourceMode,
+  resolveSubscriptionConfig,
   type UpdateCheckRecord,
 } from "./types";
 
+// Workers 批量读上限是 100 个 key，超过就分片并发读（每片仍只算 1 次操作）
+const KV_BULK_READ_LIMIT = 100;
+
 export function tokenIndexKey(tokenHash: string): string {
   return `tokidx:${tokenHash}`;
+}
+
+/** 订阅自己的生成配置：`subcfg:<subscriptionId>`，与订阅记录分开存 */
+export function subscriptionConfigKey(subscriptionId: string): string {
+  return `subcfg:${subscriptionId}`;
 }
 
 export function ageTokenIndexKey(tokenHash: string): string {
@@ -427,9 +437,62 @@ export function createStore(env: Env) {
     return next;
   }
 
+  /**
+   * 订阅自己的生成配置：每个订阅一个 KV 键，明文 JSON（内容与默认配置一样不含节点凭据）。
+   * 读出来不是对象（记录损坏）时按不存在处理，由调用方回退默认配置。
+   */
+  async function getSubscriptionConfig(subscriptionId: string): Promise<SubscriptionConfig | null> {
+    const value = await readJson<unknown>(kv, subscriptionConfigKey(subscriptionId));
+    return isPlainObject(value) ? value : null;
+  }
+
+  /** 批量读取多个订阅的生成配置：N 个订阅只消耗 ⌈N/100⌉ 次 KV 操作 */
+  async function getSubscriptionConfigs(
+    subscriptionIds: string[]
+  ): Promise<Map<string, SubscriptionConfig>> {
+    const ids = [...new Set(subscriptionIds)];
+    const configs = new Map<string, SubscriptionConfig>();
+    for (let index = 0; index < ids.length; index += KV_BULK_READ_LIMIT) {
+      const chunk = ids.slice(index, index + KV_BULK_READ_LIMIT);
+      const values = await kv.get(
+        chunk.map((id) => subscriptionConfigKey(id)),
+        "json"
+      );
+      for (const [key, value] of values) {
+        if (!isPlainObject(value)) continue;
+        configs.set(key.slice(subscriptionConfigKey("").length), value);
+      }
+    }
+    return configs;
+  }
+
+  async function putSubscriptionConfig(
+    subscriptionId: string,
+    config: SubscriptionConfig
+  ): Promise<void> {
+    await kv.put(subscriptionConfigKey(subscriptionId), JSON.stringify(config));
+  }
+
+  async function deleteSubscriptionConfig(subscriptionId: string): Promise<void> {
+    await kv.delete(subscriptionConfigKey(subscriptionId));
+  }
+
+  /** 订阅此刻生效的配置：开了自定义配置就读它自己的那份，否则用默认配置 */
+  async function effectiveSubscriptionConfig(
+    sub: Pick<StoredSubscription, "id" | "customConfigEnabled">
+  ): Promise<SubscriptionConfig> {
+    const { config } = await getConfig();
+    return resolveSubscriptionConfig(
+      sub,
+      config,
+      sub.customConfigEnabled ? await getSubscriptionConfig(sub.id) : null
+    );
+  }
+
   async function toSubscriptionDto(
     stored: StoredSubscription,
-    origin: string
+    origin: string,
+    customConfig: SubscriptionConfig | null | undefined
   ): Promise<SubscriptionDto> {
     const keys = requireEncryptionKeys(env);
     let token: string;
@@ -447,6 +510,7 @@ export function createStore(env: Env) {
         "订阅数据解密失败，请重新创建订阅（ENCRYPTION_KEY 可能已更换）"
       );
     }
+    const customConfigEnabled = stored.customConfigEnabled === true;
     return {
       id: stored.id,
       name: stored.name,
@@ -454,6 +518,8 @@ export function createStore(env: Env) {
       sourceMode: resolveSourceMode(stored),
       chainIds: stored.chainIds ?? [],
       monitorNodeIds: stored.monitorNodeIds ?? [],
+      customConfigEnabled,
+      ...(customConfigEnabled && customConfig ? { customConfig } : {}),
       link: `${origin}/sub/${token}`,
       ageLink: `${origin}/age/${ageToken}`,
       // 创建订阅时 origin 为空，此时不产出半截短链
@@ -463,10 +529,34 @@ export function createStore(env: Env) {
     };
   }
 
+  /** 订阅列表的 DTO：开启了自定义配置的订阅用一次批量读带出各自的配置 */
+  async function toSubscriptionDtos(
+    subs: StoredSubscription[],
+    origin: string
+  ): Promise<SubscriptionDto[]> {
+    const configs = await getSubscriptionConfigs(
+      subs.filter((item) => item.customConfigEnabled).map((item) => item.id)
+    );
+    return Promise.all(
+      subs.map((item) => toSubscriptionDto(item, origin, configs.get(item.id)))
+    );
+  }
+
+  /** 单条订阅的 DTO：只在开启了自定义配置时多读一次它自己的配置 */
+  async function toSubscriptionDtoWithConfig(
+    stored: StoredSubscription,
+    origin: string
+  ): Promise<SubscriptionDto> {
+    const customConfig = stored.customConfigEnabled
+      ? await getSubscriptionConfig(stored.id)
+      : null;
+    return toSubscriptionDto(stored, origin, customConfig);
+  }
+
   async function listSubscriptions(origin: string): Promise<SubscriptionDto[]> {
     requireEncryptionKeys(env);
     const stored = await ensureSubscriptionAgeTokens(await listStoredSubscriptions());
-    return Promise.all(stored.map((item) => toSubscriptionDto(item, origin)));
+    return toSubscriptionDtos(stored, origin);
   }
 
   /** 仅调整订阅数组顺序，不改 token、更新时间与缓存。 */
@@ -477,7 +567,7 @@ export function createStore(env: Env) {
       ids
     );
     await writeSubscriptions(stored);
-    return Promise.all(stored.map((item) => toSubscriptionDto(item, origin)));
+    return toSubscriptionDtos(stored, origin);
   }
 
   async function writeSubscriptions(subs: StoredSubscription[]): Promise<void> {
@@ -516,7 +606,7 @@ export function createStore(env: Env) {
     await writeSubscriptions(subs);
     await kv.put(tokenIndexKey(tokenHash), stored.id);
     await kv.put(ageTokenIndexKey(ageTokenHash), stored.id);
-    return { dto: await toSubscriptionDto(stored, ""), token, ageToken };
+    return { dto: await toSubscriptionDto(stored, "", null), token, ageToken };
   }
 
   async function deleteSubscription(id: string): Promise<boolean> {
@@ -528,6 +618,7 @@ export function createStore(env: Env) {
     if (target.ageTokenHash) await kv.delete(ageTokenIndexKey(target.ageTokenHash));
     await kv.delete(cacheKey(id));
     if (target.shortCode) await kv.delete(shortCodeKey(target.shortCode));
+    await kv.delete(subscriptionConfigKey(id));
     return true;
   }
 
@@ -566,12 +657,15 @@ export function createStore(env: Env) {
     if (previous.ageTokenHash) await kv.delete(ageTokenIndexKey(previous.ageTokenHash));
     await kv.put(ageTokenIndexKey(ageTokenHash), rotated.id);
     if (shortCode) await kv.delete(shortCodeKey(shortCode));
-    return toSubscriptionDto(rotated, origin);
+    return toSubscriptionDtoWithConfig(rotated, origin);
   }
 
   /**
-   * 更新订阅的名称、所含源与所含链。链接与 token 保持不变，
-   * 但源/链集合变化会改变生成的 YAML，因此必须清掉该订阅的缓存。
+   * 更新订阅的名称、所含源、所含链与生成配置。链接与 token 保持不变，
+   * 但任何会改变输出的字段变化都会改变生成的 YAML，因此必须清掉该订阅的缓存。
+   *
+   * 开启自定义配置时若没有随请求提交配置内容，就复制一份当前的默认配置：
+   * 订阅从「与默认配置完全一致」开始，再由用户按需修改。
    */
   async function updateSubscription(
     id: string,
@@ -581,6 +675,8 @@ export function createStore(env: Env) {
       sourceMode?: SubscriptionSourceMode;
       chainIds?: string[];
       monitorNodeIds?: string[];
+      customConfigEnabled?: boolean;
+      customConfig?: SubscriptionConfig;
     },
     origin: string
   ): Promise<SubscriptionDto | null> {
@@ -593,6 +689,14 @@ export function createStore(env: Env) {
     // 只传 sourceIds 的老客户端没有模式概念：沿用当前模式，别把 explicit 的空绑定
     // 解释成「全部启用源」——那等于悄悄扩大订阅范围
     const sourceMode = patch.sourceMode ?? resolveSourceMode(previous);
+    const customConfigEnabled = patch.customConfigEnabled ?? previous.customConfigEnabled === true;
+    let customConfig: SubscriptionConfig | null = null;
+    if (customConfigEnabled) {
+      customConfig =
+        patch.customConfig ??
+        (previous.customConfigEnabled ? await getSubscriptionConfig(id) : null) ??
+        (await getConfig()).config;
+    }
     const updated: StoredSubscription = {
       ...previous,
       sourceMode,
@@ -600,12 +704,17 @@ export function createStore(env: Env) {
       ...(patch.name !== undefined ? { name: patch.name } : {}),
       ...(patch.chainIds !== undefined ? { chainIds: patch.chainIds } : {}),
       ...(patch.monitorNodeIds !== undefined ? { monitorNodeIds: patch.monitorNodeIds } : {}),
+      ...(customConfigEnabled ? { customConfigEnabled: true } : {}),
       updatedAt: new Date().toISOString(),
     };
+    if (!customConfigEnabled) delete updated.customConfigEnabled;
     subs[index] = updated;
     await writeSubscriptions(subs);
+    // 开关与配置分两次写入：任一次失败时，另一次留下的状态都按「跟随默认配置」生成，不会出错
+    if (customConfig) await putSubscriptionConfig(id, customConfig);
+    else await deleteSubscriptionConfig(id);
     await kv.delete(cacheKey(id));
-    return toSubscriptionDto(updated, origin);
+    return toSubscriptionDto(updated, origin, customConfig);
   }
 
   async function findSubscriptionByToken(token: string): Promise<StoredSubscription | null> {
@@ -637,7 +746,7 @@ export function createStore(env: Env) {
     if (index < 0) return null;
 
     const previous = subs[index];
-    if (previous.shortCode) return toSubscriptionDto(previous, origin);
+    if (previous.shortCode) return toSubscriptionDtoWithConfig(previous, origin);
 
     let code = "";
     for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -658,7 +767,7 @@ export function createStore(env: Env) {
     };
     subs[index] = updated;
     await writeSubscriptions(subs);
-    return toSubscriptionDto(updated, origin);
+    return toSubscriptionDtoWithConfig(updated, origin);
   }
 
   /** 撤销短链：清订阅记录里的短码并删索引。本来没有短链时幂等返回当前状态。 */
@@ -668,7 +777,7 @@ export function createStore(env: Env) {
     if (index < 0) return null;
 
     const previous = subs[index];
-    if (!previous.shortCode) return toSubscriptionDto(previous, origin);
+    if (!previous.shortCode) return toSubscriptionDtoWithConfig(previous, origin);
 
     const { shortCode } = previous;
     const updated: StoredSubscription = {
@@ -679,7 +788,7 @@ export function createStore(env: Env) {
     subs[index] = updated;
     await writeSubscriptions(subs);
     await kv.delete(shortCodeKey(shortCode));
-    return toSubscriptionDto(updated, origin);
+    return toSubscriptionDtoWithConfig(updated, origin);
   }
 
   /**
@@ -716,7 +825,7 @@ export function createStore(env: Env) {
     subs[index] = updated;
     await writeSubscriptions(subs);
     if (previousCode && previousCode !== code) await kv.delete(shortCodeKey(previousCode));
-    return toSubscriptionDto(updated, origin);
+    return toSubscriptionDtoWithConfig(updated, origin);
   }
 
   /**
@@ -756,9 +865,6 @@ export function createStore(env: Env) {
     const raw = await kv.get(snapshotKey(sourceId), "text");
     return decryptJson<SnapshotRecord>(snapshotKey(sourceId), raw, keys);
   }
-
-  // Workers 批量读上限是 100 个 key，超过就分片并发读（每片仍只算 1 次操作）
-  const KV_BULK_READ_LIMIT = 100;
 
   /**
    * 批量读取多个源的快照，返回与 sourceIds 等长的数组（缺失为 null）。
@@ -917,6 +1023,11 @@ export function createStore(env: Env) {
     revokeShortLink,
     rotateShortLink,
     findSubscriptionByShortCode,
+    getSubscriptionConfig,
+    getSubscriptionConfigs,
+    putSubscriptionConfig,
+    deleteSubscriptionConfig,
+    effectiveSubscriptionConfig,
     getConfig,
     putConfig,
     resetConfig,

@@ -35,6 +35,7 @@ const STATE: AppState = {
       sourceMode: "explicit",
       chainIds: [],
       monitorNodeIds: [],
+      customConfigEnabled: false,
       link: "https://worker.example.com/sub/tokenvalue",
       ageLink: "https://worker.example.com/age/agetokenvalue",
       createdAt: "2026-10-01T00:00:00.000Z",
@@ -138,6 +139,33 @@ function stubApi(
           sources: state.status?.sources ?? [],
           subscriptions: [{ subscriptionId, ok: true, nodeCount: 6, filteredCount: 1 }],
         },
+      });
+    }
+    // 修改订阅：与 Worker 一致，把开关与配置内容落到这条订阅上并整条带回
+    const patchSubscription = /^\/api\/subscriptions\/([^/]+)$/.exec(path);
+    if (patchSubscription && method === "PATCH") {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        customConfigEnabled?: boolean;
+        customConfig?: Record<string, unknown>;
+      };
+      const current = state.subscriptions.find((item) => item.id === patchSubscription[1]);
+      return jsonResponse({
+        subscription: {
+          ...current,
+          customConfigEnabled: body.customConfigEnabled ?? current?.customConfigEnabled,
+          customConfig: body.customConfig ?? current?.customConfig,
+        },
+      });
+    }
+    if (path === "/api/config/preview" && method === "POST") {
+      return jsonResponse({
+        sourceCount: 0,
+        snapshotCount: 0,
+        nodeCount: 0,
+        proxyGroupCount: 0,
+        ruleProviderCount: 0,
+        chains: [],
+        rules: [],
       });
     }
     return jsonResponse({ error: "not found" }, 404);
@@ -323,5 +351,37 @@ describe("刷新状态页面单独刷新与全部刷新", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "全部刷新" }));
     await waitFor(() => expect(api.refreshes()).toHaveLength(1));
+  });
+});
+
+describe("订阅自己的生成配置", () => {
+  it("订阅卡片上的配置按钮打开这条订阅的生成配置页", async () => {
+    window.location.hash = "#/subscriptions";
+    stubApi();
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑 默认订阅 的生成配置" }));
+
+    await waitFor(() => expect(window.location.hash).toBe("#/config/rules/sub1"));
+    expect(await screen.findByText("「默认订阅」的生成配置")).toBeTruthy();
+    // 跟随默认配置的订阅：页面上只有「自定义配置」开关，还没有可编辑的分区
+    expect(screen.getByText("当前使用默认配置")).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "规则" })).toBeNull();
+  });
+
+  it("打开自定义配置并保存时走修改订阅接口，不碰默认配置", async () => {
+    window.location.hash = "#/config/rules/sub1";
+    const api = stubApi();
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("switch", { name: "自定义配置" }));
+    await screen.findByRole("tab", { name: "规则" });
+    fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
+
+    await waitFor(() =>
+      expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/subscriptions/sub1" })
+    );
+    // 默认配置的保存与重置接口都不该出现：这次保存只属于这一条订阅
+    expect(api.calls.filter((call) => call.path === "/api/config")).toHaveLength(0);
+    await waitFor(() => expect(screen.getByText("当前使用自定义配置")).toBeTruthy());
   });
 });

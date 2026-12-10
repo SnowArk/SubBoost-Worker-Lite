@@ -253,11 +253,21 @@ export type StoredSubscription = {
    * 前者决定「这个源拉哪些服务器」，这里决定「这条订阅用哪些节点」，取交集。
    */
   monitorNodeIds?: string[];
+  /**
+   * 是否使用订阅自己的生成配置；缺省表示跟随默认配置。
+   *
+   * 配置内容不放在这条记录里，而是单独存一个 KV 键（见 `subscriptionConfigKey`）：
+   * 订阅列表在客户端每次拉取时都要整份解析，配置跟着一起放会让所有订阅的读取都变慢。
+   */
+  customConfigEnabled?: boolean;
   createdAt: string;
   updatedAt: string;
   // 已生成的短链码（不加密：随机生成的公开定位符，不是秘密材料）
   shortCode?: string;
 };
+
+/** 生成配置的 JSON 对象形态，与 `meta:config` 里保存的内容同构 */
+export type SubscriptionConfig = Record<string, unknown>;
 
 
 export type SubscriptionDto = {
@@ -271,11 +281,29 @@ export type SubscriptionDto = {
   ageLink: string;
   /** 订阅级监控节点白名单；空 = 该源全部监控节点 */
   monitorNodeIds: string[];
+  /** 是否使用订阅自己的生成配置；false 表示跟随默认配置 */
+  customConfigEnabled: boolean;
+  /** 订阅自己的生成配置；只在 `customConfigEnabled` 为 true 时有值 */
+  customConfig?: SubscriptionConfig;
   // 已生成短链时才有值：`${origin}/s/${shortCode}`
   shortLink?: string;
   createdAt: string;
   updatedAt: string;
 };
+
+/**
+ * 订阅实际参与生成的配置：开启自定义配置且读得到时用它自己的，否则用默认配置。
+ *
+ * 自定义配置读不到（记录损坏或被误删）时回退默认配置，订阅照常生成，
+ * 不会因为少了一份配置就对客户端返回错误。
+ */
+export function resolveSubscriptionConfig(
+  sub: Pick<StoredSubscription, "customConfigEnabled">,
+  defaultConfig: SubscriptionConfig,
+  customConfig: SubscriptionConfig | null | undefined
+): SubscriptionConfig {
+  return sub.customConfigEnabled && customConfig ? customConfig : defaultConfig;
+}
 
 export type SnapshotRecord = {
   sourceId: string;

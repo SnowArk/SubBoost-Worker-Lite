@@ -327,6 +327,188 @@ describe("页面布局与折叠", () => {
   });
 });
 
+describe("订阅自己的生成配置", () => {
+  const SUBSCRIPTION: AppState["subscriptions"][number] = {
+    id: "sub1",
+    name: "默认订阅",
+    sourceIds: [],
+    sourceMode: "all",
+    chainIds: [],
+    monitorNodeIds: [],
+    customConfigEnabled: false,
+    link: "https://worker.example.com/sub/tokenvalue",
+    ageLink: "https://worker.example.com/age/agetokenvalue",
+    createdAt: "2026-10-01T00:00:00.000Z",
+    updatedAt: "2026-10-01T00:00:00.000Z",
+  };
+
+  function stateWith(overrides: Partial<typeof SUBSCRIPTION> = {}): AppState {
+    return { ...STATE, subscriptions: [{ ...SUBSCRIPTION, ...overrides }] };
+  }
+
+  function customSwitch(): HTMLElement {
+    return screen.getByRole("switch", { name: "自定义配置" });
+  }
+
+  /**
+   * jsdom 没有 ResizeObserver：Radix Switch 的尺寸测量依赖它，
+   * 不补替身的话点开关时会抛 ResizeObserver is not defined。
+   */
+  class ResizeObserverStub {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("跟随默认配置的订阅打开开关后，按默认配置的副本开始编辑并连开关一起保存", async () => {
+    const onSave = vi.fn(async () => {});
+    const onSaveSubscription = vi.fn(async () => {});
+    const onDirtyChange = vi.fn();
+    const { container } = renderPanel({
+      state: stateWith(),
+      subscriptionId: "sub1",
+      onSave,
+      onSaveSubscription,
+      onDirtyChange,
+    });
+    // 没打开自定义配置：没有分区、没有保存条，页头「保存」也不可用，且不露出全局「恢复默认」
+    expect(screen.queryByRole("tab", { name: "规则" })).toBeNull();
+    expect(screen.queryByLabelText("新规则匹配值")).toBeNull();
+    expect(screen.queryByRole("button", { name: "恢复默认" })).toBeNull();
+    expect(saveBar(container)).toBeNull();
+    expect((screen.getAllByRole("button", { name: "保存" })[0] as HTMLButtonElement).disabled).toBe(true);
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+
+    fireEvent.click(customSwitch());
+    expect(screen.getByRole("tab", { name: "规则" })).toBeTruthy();
+    expect(screen.getByLabelText("新规则匹配值")).toBeTruthy();
+    expect(saveBar(container)).not.toBeNull();
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(true));
+
+    fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
+    await waitFor(() => expect(onSaveSubscription).toHaveBeenCalledTimes(1));
+    expect(onSaveSubscription).toHaveBeenCalledWith("sub1", {
+      customConfigEnabled: true,
+      customConfig: STATE.config,
+    });
+    // 订阅维度的保存不能碰默认配置
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("已开启的订阅按它自己的配置编辑，试生成与保存都带着这条订阅", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const customConfig = { ...STATE.config, mixedPort: 7001 };
+    const onSaveSubscription = vi.fn(async () => {});
+    const onPreview = vi.fn(async () => PREVIEW);
+    renderPanel({
+      state: stateWith({ customConfigEnabled: true, customConfig }),
+      section: "base",
+      subscriptionId: "sub1",
+      onSaveSubscription,
+      onPreview,
+    });
+    // 默认配置的端口是 7897，页面上读到的是订阅自己配置里的 7001
+    expect((screen.getByLabelText("混合端口") as HTMLInputElement).value).toBe("7001");
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+    expect(onPreview).toHaveBeenCalledWith(customConfig, { subscriptionId: "sub1" });
+
+    vi.useRealTimers();
+    fireEvent.change(screen.getByLabelText("混合端口"), { target: { value: "7002" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
+    await waitFor(() =>
+      expect(onSaveSubscription).toHaveBeenCalledWith("sub1", {
+        customConfigEnabled: true,
+        customConfig: { ...customConfig, mixedPort: 7002 },
+      })
+    );
+  });
+
+  it("关闭开关后保存，只提交关闭、不带配置内容", async () => {
+    const onSave = vi.fn(async () => {});
+    const onSaveSubscription = vi.fn(async () => {});
+    const customConfig = { ...STATE.config, mixedPort: 7001 };
+    renderPanel({
+      state: stateWith({ customConfigEnabled: true, customConfig }),
+      subscriptionId: "sub1",
+      onSave,
+      onSaveSubscription,
+    });
+    expect(screen.getByRole("tab", { name: "规则" })).toBeTruthy();
+
+    fireEvent.click(customSwitch());
+    await confirmInDialog("关闭自定义配置");
+    // 分区随之消失，保存条明说这次保存的含义
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "规则" })).toBeNull());
+    expect(screen.getByText("保存后这条订阅改用默认配置")).toBeTruthy();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
+    await waitFor(() => expect(onSaveSubscription).toHaveBeenCalledWith("sub1", { customConfigEnabled: false }));
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("关掉再打开时草稿恢复成已保存的自定义配置，而不是默认配置的副本", async () => {
+    const customConfig = { ...STATE.config, mixedPort: 7001 };
+    const { container } = renderPanel({
+      state: stateWith({ customConfigEnabled: true, customConfig }),
+      section: "base",
+      subscriptionId: "sub1",
+      onSaveSubscription: async () => {},
+    });
+    fireEvent.click(customSwitch());
+    await confirmInDialog("关闭自定义配置");
+    // 等开关真正翻到关闭再点，否则第二次点击仍按「已打开」的状态去关
+    await waitFor(() => expect(customSwitch().getAttribute("aria-checked")).toBe("false"));
+    fireEvent.click(customSwitch());
+    await waitFor(() => expect((screen.getByLabelText("混合端口") as HTMLInputElement).value).toBe("7001"));
+    // 回到已保存的状态：没有东西需要保存
+    expect(saveBar(container)).toBeNull();
+  });
+
+  it("放弃修改后回到跟随默认配置的状态", async () => {
+    const { container } = renderPanel({
+      state: stateWith(),
+      subscriptionId: "sub1",
+      onSaveSubscription: async () => {},
+    });
+    fireEvent.click(customSwitch());
+    expect(screen.getByRole("tab", { name: "规则" })).toBeTruthy();
+
+    fireEvent.click(within(saveBar(container)!).getByRole("button", { name: "放弃" }));
+    await confirmInDialog("放弃修改");
+    // 确认框退场期间页面被标成 aria-hidden，等它卸载后再按角色查询
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "规则" })).toBeNull());
+    expect(customSwitch().getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("正在编辑的订阅被删除后回到默认配置", () => {
+    const onTargetChange = vi.fn();
+    renderPanel({ state: stateWith(), subscriptionId: "missing-sub", onTargetChange });
+    expect(onTargetChange).toHaveBeenCalledWith("");
+    // 回退期间页面按默认配置展示，不留在一个不存在的编辑对象上
+    expect(screen.getByRole("tab", { name: "规则" })).toBeTruthy();
+    expect(screen.queryByText("当前使用默认配置")).toBeNull();
+  });
+
+  it("全局默认配置已修改时，未开自定义配置的订阅页也不展示全局恢复默认按钮", () => {
+    renderPanel({
+      state: { ...stateWith(), configIsDefault: false },
+      subscriptionId: "sub1",
+    });
+    expect(screen.queryByRole("button", { name: "恢复默认" })).toBeNull();
+  });
+});
+
 describe("离开确认与导航", () => {
   const navItems = [
     { id: "dashboard", label: "仪表板" },
@@ -362,5 +544,13 @@ describe("离开确认与导航", () => {
     fireEvent.click(screen.getAllByRole("tab", { name: /仪表板/u })[0]);
     await act(async () => {});
     expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "auto" });
+  });
+
+  it("主区域层级高于页脚，避免页内底部固定保存条被页脚遮挡", () => {
+    const { container } = renderShell(() => true);
+    const main = container.querySelector("main");
+    const footer = container.querySelector("footer");
+    expect(main?.className).toContain("z-20");
+    expect(footer?.className).toContain("z-10");
   });
 });

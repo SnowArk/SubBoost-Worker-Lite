@@ -413,8 +413,8 @@ export function AppShell({
         </div>
       ) : null}
 
-      {/* 底部 tab 栏是 fixed 的，主区域必须留出等高的下内边距，否则最后一张卡被挡住 */}
-      <main id="main-content" tabIndex={-1} className="relative z-10 mx-auto max-w-6xl px-3 pb-28 pt-4 focus:outline-none sm:px-6 sm:pb-6 sm:pt-6">
+      {/* 底部 tab 栏是 fixed 的，主区域必须留出等高的下内边距，否则最后一张卡被挡住；主区域层级高于页脚，避免页内底部固定保存条在短页面上被页脚遮挡 */}
+      <main id="main-content" tabIndex={-1} className="relative z-20 mx-auto max-w-6xl px-3 pb-28 pt-4 focus:outline-none sm:px-6 sm:pb-6 sm:pt-6">
         {/* key 换页时重新挂载，触发一次 pageIn 入场；动画只动 opacity */}
         <div key={activeNav ?? "page"} className={cn("page-content animate-page-in space-y-4 sm:space-y-6")}>
           {children}

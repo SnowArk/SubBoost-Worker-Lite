@@ -8,6 +8,7 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  Settings,
   Trash2,
 } from "lucide-react";
 import { Icon } from "@subboost/ui/components/ui/icon";
@@ -41,6 +42,8 @@ import type {
   SubscriptionMonitorNodesResponse,
   SubscriptionSourceMode,
 } from "../lib/types";
+import { effectiveConfigOf } from "../lib/types";
+import { readChainOptions } from "../lib/chain-editor";
 import { EMPTY_SUBSCRIPTION_NODE_NAME } from "@subboost/core/subscription/empty-subscription-node";
 import { SubscriptionAgeDialog } from "./subscription-age-dialog";
 import { SubscriptionShareDialog } from "./subscription-share-dialog";
@@ -51,11 +54,15 @@ export type SubscriptionUpdatePatch = {
   sourceMode?: SubscriptionSourceMode;
   chainIds?: string[];
   monitorNodeIds?: string[];
+  /** 是否使用这条订阅自己的生成配置；不传表示保持现状 */
+  customConfigEnabled?: boolean;
+  /** 这条订阅自己的生成配置；只在 customConfigEnabled 为 true 时提交 */
+  customConfig?: Record<string, unknown>;
 };
 
 export type SubscriptionsPanelProps = {
   state: AppState;
-  /** 可勾选的链：链在订阅里就是一个源 */
+  /** 默认配置里的链：跟随默认配置的订阅可勾选的就是这些 */
   chains?: ChainOption[];
   onCreate: (input: {
     name: string;
@@ -67,8 +74,10 @@ export type SubscriptionsPanelProps = {
   onReorder?: (ids: string[]) => Promise<void>;
   onRotate: (id: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
-  /** 修改已创建订阅的名称与所含源/链（链接不变） */
+  /** 修改已创建订阅的名称、所含源、链与生成配置开关（链接不变） */
   onUpdate?: (id: string, patch: SubscriptionUpdatePatch) => Promise<void>;
+  /** 打开某条订阅自己的生成配置：卡片上的配置按钮 */
+  onEditConfig?: (subscriptionId: string) => void;
   /** 为订阅生成短链（已有短链时幂等返回同一条） */
   onCreateShortLink?: (id: string) => Promise<void>;
   /** 取消订阅短链，原 token 链接不受影响 */
@@ -174,6 +183,7 @@ export function SubscriptionsPanel({
   onRevokeShortLink,
   onRotateShortLink,
   onLoadMonitorNodes,
+  onEditConfig,
 }: SubscriptionsPanelProps) {
   const { toast } = useToast();
   const [open, setOpen] = React.useState(false);
@@ -181,6 +191,8 @@ export function SubscriptionsPanel({
   const [name, setName] = React.useState("");
   const [selected, setSelected] = React.useState<string[]>([]);
   const [selectedChains, setSelectedChains] = React.useState<string[]>([]);
+  /** 弹窗里的「自定义生成配置」开关；新建的订阅一律跟随默认配置，这个状态只对修改有意义 */
+  const [customConfigOn, setCustomConfigOn] = React.useState(false);
   /** 订阅级监控节点白名单：空 = 该源全部监控节点 */
   const [selectedMonitorNodes, setSelectedMonitorNodes] = React.useState<string[]>([]);
   /** 可勾选的监控节点候选：打开弹窗时按订阅现绑定的监控源拉一次 */
@@ -232,15 +244,39 @@ export function SubscriptionsPanel({
     [state.subscriptions, ageId]
   );
 
-  /** 现存链的 id 集合：与源一样，用来过滤掉已被删除的引用 */
-  const knownChainIds = React.useMemo(
-    () => new Set((chains ?? []).map((chain) => chain.id)),
-    [chains]
+  /** 正在修改的那条订阅；新建时为空 */
+  const editingSubscription = editingId ? subscriptionById.get(editingId) ?? null : null;
+
+  /**
+   * 一条订阅此刻生效的配置里有哪几条链：开了自定义配置的就是它自己配置里的，
+   * 其余订阅用的是默认配置里的链。订阅勾选的 `chainIds` 认的是这份配置里的 id。
+   */
+  const savedChainsOf = React.useCallback(
+    (subscription: SubscriptionDto): ChainOption[] =>
+      readChainOptions(effectiveConfigOf(subscription, state.config)),
+    [state.config]
   );
-  const chainNameById = React.useMemo(
-    () => new Map((chains ?? []).map((chain) => [chain.id, chain.name])),
-    [chains]
+  /**
+   * 弹窗里可选的链按「保存后生效的配置」算。刚打开自定义配置的订阅生效的是一份默认配置的副本，
+   * 关掉之后生效的是默认配置，两种情况都等于默认配置里的链；只有原本就开着自定义配置的订阅
+   * 才用它自己配置里的链。
+   */
+  const dialogChains = React.useMemo(() => {
+    if (!editingSubscription || !customConfigOn) return chains ?? [];
+    return readChainOptions(effectiveConfigOf(editingSubscription, state.config));
+  }, [editingSubscription, customConfigOn, chains, state.config]);
+  const dialogChainIds = React.useMemo(
+    () => new Set(dialogChains.map((chain) => chain.id)),
+    [dialogChains]
   );
+  /** 关掉自定义配置后，默认配置里不存在的已勾选链：保存后不再生成，必须提前说清楚 */
+  const lostChainNames = React.useMemo(() => {
+    if (!editingSubscription || !editingSubscription.customConfigEnabled || customConfigOn) return [];
+    const nameOf = new Map(savedChainsOf(editingSubscription).map((chain) => [chain.id, chain.name]));
+    return selectedChains
+      .filter((chainId) => !dialogChainIds.has(chainId))
+      .map((chainId) => nameOf.get(chainId) || chainId);
+  }, [editingSubscription, customConfigOn, selectedChains, dialogChainIds, savedChainsOf]);
   const sourceNameById = React.useMemo(
     () => new Map(state.sources.map((source) => [source.id, source.name])),
     [state.sources]
@@ -296,6 +332,7 @@ export function SubscriptionsPanel({
     setSelectedMonitorNodes([]);
     setMonitorNodeOptions([]);
     setBindAllSources(true);
+    setCustomConfigOn(false);
     setDanglingCount(0);
     setError("");
     setOpen(true);
@@ -306,13 +343,15 @@ export function SubscriptionsPanel({
       subscription.sourceIds,
       knownSourceIds
     );
+    const savedChainIds = new Set(savedChainsOf(subscription).map((chain) => chain.id));
     setEditingId(subscription.id);
     setName(subscription.name);
     // 已删除的源不能进勾选态，否则保存时会把看不见的 id 一起提交
     setSelected(bound);
     setBindAllSources(subscription.sourceMode === "all");
+    setCustomConfigOn(subscription.customConfigEnabled);
     // 已删除的链同理：后端会以「链不存在」400
-    setSelectedChains(subscription.chainIds.filter((chainId) => knownChainIds.has(chainId)));
+    setSelectedChains(subscription.chainIds.filter((chainId) => savedChainIds.has(chainId)));
     setSelectedMonitorNodes(subscription.monitorNodeIds ?? []);
     setMonitorNodeOptions([]);
     setDanglingCount(dangling);
@@ -353,7 +392,7 @@ export function SubscriptionsPanel({
     // 「全部启用源」下 sourceIds 恒为空——空数组正是这个模式在存储里的表示。
     const sourceMode: SubscriptionSourceMode = bindAllSources ? "all" : "explicit";
     const sourceIds = bindAllSources ? [] : selected.filter((id) => knownSourceIds.has(id));
-    const chainIds = selectedChains.filter((id) => knownChainIds.has(id));
+    const chainIds = selectedChains.filter((id) => dialogChainIds.has(id));
     // 监控白名单只保留这次真的在候选列表里出现过的值，避免留下已下线的服务器
     const knownMonitorValues = new Set(
       monitorNodeOptions.map((node) => node.serverId ?? node.name)
@@ -373,11 +412,15 @@ export function SubscriptionsPanel({
           sourceMode,
           chainIds,
           monitorNodeIds,
+          // 开关没动就不提交：服务端收到 false 会去删一份并不存在的自定义配置
+          ...(editingSubscription && customConfigOn !== editingSubscription.customConfigEnabled
+            ? { customConfigEnabled: customConfigOn }
+            : {}),
         });
         toast({
           variant: "success",
           title: "已更新订阅",
-          description: "链接保持不变，下次访问即按新源与链生成。",
+          description: "链接保持不变，下次访问即按新的源、链与生成配置生成。",
         });
       } else {
         await onCreate({ name: name.trim(), sourceIds, sourceMode, chainIds });
@@ -516,10 +559,12 @@ export function SubscriptionsPanel({
   /** 勾进订阅的链：链在这里就是一个源，带链路图标与「链」标记区别于真实源 */
   const renderBoundChains = (subscription: SubscriptionDto) => {
     if (subscription.chainIds.length === 0) return null;
+    // 链名取自这条订阅生效的配置：开了自定义配置的订阅，它的链不在默认配置里
+    const nameOf = new Map(savedChainsOf(subscription).map((chain) => [chain.id, chain.name]));
     return (
       <div className="flex min-w-0 flex-wrap items-center gap-1">
         {subscription.chainIds.slice(0, 2).map((id) => {
-          const label = chainNameById.get(id) ?? "已删除的链";
+          const label = nameOf.get(id) ?? "已删除的链";
           return (
             <Badge key={id} variant="outline" title={`链式代理 · ${label}`} className="min-w-0 max-w-[min(100%,11rem)]">
               <Icon icon={Link2} size="xs" className="shrink-0 text-fg-45" />
@@ -541,7 +586,7 @@ export function SubscriptionsPanel({
       <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
         <div className="space-y-1">
           <CardTitle>订阅链接</CardTitle>
-          <p className="text-xs text-fg-45">随时修改名称或所含源，链接本身不会变化。</p>
+          <p className="text-xs text-fg-45">随时修改名称、所含源，或给某条订阅单独设置生成配置，链接本身不会变化。</p>
         </div>
         <Button
           onClick={openCreate}
@@ -577,6 +622,8 @@ export function SubscriptionsPanel({
                       <span className="min-w-0 max-w-full truncate text-sm font-medium text-fg">
                         {subscription.name}
                       </span>
+                      {/* 只给用了自定义配置的订阅打标记：其余订阅跟随默认配置，逐条标注只会变成噪声 */}
+                      {subscription.customConfigEnabled ? <Badge variant="outline">自定义配置</Badge> : null}
                       {renderBoundSources(subscription)}
                       {renderBoundChains(subscription)}
                     </div>
@@ -668,6 +715,15 @@ export function SubscriptionsPanel({
                         className={cn(copiedId === subscription.id ? "hidden" : undefined)}
                       />
                     </IconButton>
+                    {onEditConfig ? (
+                      <IconButton
+                        label={`编辑 ${subscription.name} 的生成配置`}
+                        variant="ghost"
+                        onClick={() => onEditConfig(subscription.id)}
+                      >
+                        <Icon icon={Settings} />
+                      </IconButton>
+                    ) : null}
                     {onUpdate ? (
                       <IconButton
                         label={`修改 ${subscription.name} 的源`}
@@ -820,17 +876,45 @@ export function SubscriptionsPanel({
               )}
             </div>
 
+            {/* 生成配置放在链的前面：下面的链列表按这里的开关决定取哪份配置里的链 */}
+            {editingId ? (
+              <div className="space-y-2">
+                <p className="text-sm font-medium text-fg-80">生成配置</p>
+                <SwitchField
+                  checked={customConfigOn}
+                  onCheckedChange={setCustomConfigOn}
+                  label="自定义生成配置"
+                  description={
+                    customConfigOn
+                      ? "这条订阅按它自己的配置生成，不再跟随默认配置。关掉后改用默认配置。"
+                      : "这条订阅正在使用默认配置。打开后会复制一份当前的默认配置，之后可以单独修改。"
+                  }
+                />
+                {customConfigOn ? (
+                  <p className="text-xs text-fg-45">
+                    保存后，点这条订阅卡片上的配置按钮，或到「生成配置」页选择这条订阅，就能修改它自己的配置。
+                  </p>
+                ) : null}
+                {lostChainNames.length > 0 ? (
+                  <InlineNote tone="warning">
+                    关掉后改用的默认配置里没有这些已勾选的链，保存后这条订阅不再生成它们：
+                    {lostChainNames.join("、")}。
+                  </InlineNote>
+                ) : null}
+              </div>
+            ) : null}
+
             {/* 链式代理：建好的链在这里就是一个源，只有勾选它的订阅才生成 */}
             <div className="space-y-2">
               <p className="text-sm font-medium text-fg-80">链式代理（节点）</p>
               <p className="text-xs text-fg-45">
                 链在配置里就是一个节点，勾选后整条链会生成到这条订阅里；没勾的链不会出现。
               </p>
-              {(chains ?? []).length === 0 ? (
+              {dialogChains.length === 0 ? (
                 <p className="text-xs text-fg-45">还没有链式代理，去「生成配置 → 链式代理」创建。</p>
               ) : (
                 <div className="grid gap-2">
-                  {(chains ?? []).map((chain) => {
+                  {dialogChains.map((chain) => {
                     const checked = selectedChains.includes(chain.id);
                     return (
                       <button

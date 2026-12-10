@@ -27,7 +27,7 @@ import {
   type ProxyGroupGroupType,
 } from "@subboost/core/types/config";
 import type { ConfigRecord } from "./rule-editor";
-import type { ConfigPreviewChain } from "./types";
+import type { ChainOption, ConfigPreviewChain } from "./types";
 
 export type { ConfigRecord };
 export { CHAIN_RELAY_GROUP_SUFFIX };
@@ -122,6 +122,25 @@ export function readChains(config: ConfigRecord): ProxyChain[] {
     if (chain) chains.push(chain);
   });
   return chains;
+}
+
+/**
+ * 订阅弹窗里可勾选的链：只取原始 id、名称与启用状态。
+ *
+ * id 必须与配置里写的完全一致，不能走 `readChains` 的补 id 去重：
+ * 订阅的 `chainIds` 与服务端校验认的都是原始 id。
+ */
+export function readChainOptions(config: Record<string, unknown> | null | undefined): ChainOption[] {
+  const raw = config?.[CHAINS_FIELD];
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+    .map((item) => ({
+      id: typeof item.id === "string" ? item.id.trim() : "",
+      name: typeof item.name === "string" ? item.name.trim() : "",
+      enabled: item.enabled !== false,
+    }))
+    .filter((item) => item.id);
 }
 
 // ---------------------------------------------------------------------------

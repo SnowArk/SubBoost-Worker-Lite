@@ -95,6 +95,7 @@ import {
   type SnapshotRecord,
   type SourceInput,
   type StoredSubscription,
+  type SubscriptionConfig,
   type SubscriptionDto,
   type SubscriptionSourceMode,
 } from "./types";
@@ -167,15 +168,15 @@ function readOrderIds(body: unknown): string[] {
  *
  * 链存在配置里，`chain:<id>` 又是规则目标的引用键，所以未知 id 必须显式拒绝：
  * 静默忽略会让用户以为勾上了，实际什么都没生成。
+ * `config` 是这条订阅保存后实际生效的那份：链可以只定义在它的自定义配置里。
  */
-async function validateChainIds(store: Store, input: unknown): Promise<string[]> {
+function validateChainIds(input: unknown, config: Record<string, unknown>): string[] {
   if (input === undefined) return [];
   if (!Array.isArray(input)) {
     throw new ApiError(400, "VALIDATION_ERROR", "chainIds 必须是数组");
   }
   const chainIds = [...new Set(input.filter((value): value is string => typeof value === "string"))];
   if (chainIds.length === 0) return chainIds;
-  const { config } = await store.getConfig();
   const known = new Set(normalizeProxyChains(config.proxyChains).map((chain) => chain.id));
   const unknown = chainIds.filter((chainId) => !known.has(chainId));
   if (unknown.length > 0) {
@@ -186,6 +187,79 @@ async function validateChainIds(store: Store, input: unknown): Promise<string[]>
     );
   }
   return chainIds;
+}
+
+/**
+ * `/api/config/*` 的操作对象。
+ *
+ * 不带 `subscriptionId` 时是默认配置；带了就是某条订阅的配置：
+ * 读出生效的那份（没开自定义配置时即默认配置），写入则开启或更新它的自定义配置。
+ */
+type ConfigTarget = {
+  subscriptionId: string | null;
+  config: Record<string, unknown>;
+};
+
+async function readConfigTarget(store: Store, url: URL): Promise<ConfigTarget> {
+  const subscriptionId = url.searchParams.get("subscriptionId");
+  if (!subscriptionId) return { subscriptionId: null, config: (await store.getConfig()).config };
+  const stored = (await store.listStoredSubscriptions()).find((item) => item.id === subscriptionId);
+  if (!stored) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
+  return { subscriptionId, config: await store.effectiveSubscriptionConfig(stored) };
+}
+
+async function writeConfigTarget(
+  store: Store,
+  target: ConfigTarget,
+  config: Record<string, unknown>
+): Promise<void> {
+  if (target.subscriptionId === null) {
+    await store.putConfig(config);
+    return;
+  }
+  await store.updateSubscription(
+    target.subscriptionId,
+    { customConfigEnabled: true, customConfig: config },
+    ""
+  );
+}
+
+/**
+ * 读取修改订阅请求里的生成配置字段。
+ *
+ * `customConfigEnabled` 是开关，`customConfig` 是整份配置内容，字段校验与 `PUT /api/config` 同一套。
+ * 配置内容只在开启时才有意义：关闭时带着配置、或在没开启的情况下只提交配置，都是自相矛盾的请求。
+ */
+function readCustomConfigPatch(
+  body: Record<string, unknown>,
+  previous: StoredSubscription
+): { customConfigEnabled?: boolean; customConfig?: SubscriptionConfig } {
+  if (body.customConfigEnabled !== undefined && typeof body.customConfigEnabled !== "boolean") {
+    throw new ApiError(400, "VALIDATION_ERROR", "customConfigEnabled 必须是布尔值");
+  }
+  const customConfigEnabled = body.customConfigEnabled as boolean | undefined;
+
+  if (body.customConfig === undefined) {
+    return customConfigEnabled === undefined ? {} : { customConfigEnabled };
+  }
+  if (!isPlainObject(body.customConfig)) {
+    throw new ApiError(400, "VALIDATION_ERROR", "customConfig 必须是 JSON 对象");
+  }
+  // 生成侧对脏值一律回退默认值，所以必须在写入前拦下明显不对的类型
+  const validation = validateConfigInput(body.customConfig);
+  if (!validation.ok) {
+    const detail = validation.issues
+      .map((item) => (item.path ? `${item.path} ${item.message}` : item.message))
+      .join("；");
+    throw new ApiError(400, "VALIDATION_ERROR", `配置校验失败：${detail}`);
+  }
+  if (customConfigEnabled === false) {
+    throw new ApiError(400, "VALIDATION_ERROR", "关闭自定义配置时不能同时提交 customConfig");
+  }
+  if (customConfigEnabled !== true && previous.customConfigEnabled !== true) {
+    throw new ApiError(400, "VALIDATION_ERROR", "请先开启自定义配置，再提交配置内容");
+  }
+  return { ...(customConfigEnabled === undefined ? {} : { customConfigEnabled }), customConfig: validation.config };
 }
 
 /**
@@ -946,7 +1020,15 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     if (!isPlainObject(body.config)) {
       throw new ApiError(400, "VALIDATION_ERROR", "config 必须是 JSON 对象");
     }
-    const result = await previewConfig(pipelineDeps, body.config);
+    // 带 subscriptionId 时按这条订阅的节点范围与链勾选试生成，与它实际下发的结果一致
+    const subscriptionId = stringField(body.subscriptionId).trim();
+    let subscription: StoredSubscription | undefined;
+    if (subscriptionId) {
+      const stored = (await store.listStoredSubscriptions()).find((item) => item.id === subscriptionId);
+      if (!stored) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
+      subscription = stored;
+    }
+    const result = await previewConfig(pipelineDeps, body.config, subscription ? { subscription } : {});
     if (!result.ok) throw new ApiError(400, "VALIDATION_ERROR", result.error);
     return json(result.preview);
   }
@@ -954,24 +1036,24 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   if (path === "/api/config/proxy-groups" && method === "GET") {
     const includeDisabledParam = url.searchParams.get("includeDisabled");
     const includeDisabled = includeDisabledParam === "1" || includeDisabledParam === "true";
-    const { config } = await store.getConfig();
+    const { config } = await readConfigTarget(store, url);
     return json(describeProxyGroups(config, { includeDisabled }));
   }
 
   if (path === "/api/config/custom-rules" && method === "GET") {
-    const { config } = await store.getConfig();
+    const { config } = await readConfigTarget(store, url);
     return json(describeCustomRules(config));
   }
 
   if (path === "/api/config/custom-rules" && method === "POST") {
     const body = requireObjectBody(await readJsonBody(request, BODY_LIMITS.large));
-    const { config } = await store.getConfig();
-    const result = upsertCustomRulesInConfig(config, body);
+    const target = await readConfigTarget(store, url);
+    const result = upsertCustomRulesInConfig(target.config, body);
     if (!result.ok) {
       throw new ApiError(400, "VALIDATION_ERROR", result.error);
     }
     if (result.changed) {
-      await store.putConfig(result.config);
+      await writeConfigTarget(store, target, result.config);
     }
     return json({
       changed: result.changed,
@@ -984,8 +1066,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
 
   if (path === "/api/config/custom-rules" && method === "DELETE") {
     const body = requireObjectBody(await readJsonBody(request, BODY_LIMITS.small));
-    const { config } = await store.getConfig();
-    const result = deleteCustomRulesFromConfig(config, body);
+    const target = await readConfigTarget(store, url);
+    const result = deleteCustomRulesFromConfig(target.config, body);
     if (!result.ok) {
       throw new ApiError(
         result.status,
@@ -993,7 +1075,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
         result.error
       );
     }
-    await store.putConfig(result.config);
+    await writeConfigTarget(store, target, result.config);
     return json({ deleted: result.deleted, ...result.state });
   }
 
@@ -1012,7 +1094,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
             });
           })();
     const resolvedInput = await input;
-    const { config } = await store.getConfig();
+    const { config } = await readConfigTarget(store, url);
     const result = matchConfigRules(config, resolvedInput);
     if (!result.ok) {
       throw new ApiError(400, "VALIDATION_ERROR", result.error);
@@ -1030,13 +1112,13 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
 
   if (path === "/api/config/custom-rules/dedupe" && method === "POST") {
     const body = requireObjectBody(await readJsonBody(request, BODY_LIMITS.small));
-    const { config } = await store.getConfig();
-    const result = dedupeCustomRulesInConfig(config, { scope: body.scope });
+    const target = await readConfigTarget(store, url);
+    const result = dedupeCustomRulesInConfig(target.config, { scope: body.scope });
     if (!result.ok) {
       throw new ApiError(400, "VALIDATION_ERROR", result.error);
     }
     if (result.changed) {
-      await store.putConfig(result.config);
+      await writeConfigTarget(store, target, result.config);
     }
     return json({
       changed: result.changed,
@@ -1054,8 +1136,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     } catch {
       throw new ApiError(404, "NOT_FOUND", "未找到匹配的自定义规则");
     }
-    const { config } = await store.getConfig();
-    const result = deleteCustomRulesFromConfig(config, { id });
+    const target = await readConfigTarget(store, url);
+    const result = deleteCustomRulesFromConfig(target.config, { id });
     if (!result.ok) {
       throw new ApiError(
         result.status,
@@ -1063,7 +1145,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
         result.error
       );
     }
-    await store.putConfig(result.config);
+    await writeConfigTarget(store, target, result.config);
     return json({ deleted: result.deleted, ...result.state });
   }
 
@@ -1109,7 +1191,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       ? rawSourceIds.filter((value): value is string => typeof value === "string")
       : [];
     const sourceMode = parseSourceMode(body.sourceMode, sourceIds.length === 0 ? "all" : "explicit");
-    const chainIds = await validateChainIds(store, body.chainIds);
+    // 新建的订阅一律跟随默认配置，可勾选的链也就是默认配置里的链
+    const chainIds = validateChainIds(body.chainIds, (await store.getConfig()).config);
     const monitorNodeIds = validateMonitorNodeIds(body.monitorNodeIds);
 
     const existing = await store.listStoredSubscriptions();
@@ -1172,17 +1255,22 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
 
   const subscriptionIdMatch = /^\/api\/subscriptions\/([^/]+)$/.exec(path);
 
-  // 随时修改订阅的名称、所含源与绑定方式；链接不变，但会丢弃旧缓存以便按新源重新生成
+  // 随时修改订阅的名称、所含源、绑定方式与生成配置；链接不变，但会丢弃旧缓存以便按新设置重新生成
   if (subscriptionIdMatch && method === "PATCH") {
     const id = decodeURIComponent(subscriptionIdMatch[1]);
-    const body = requireObjectBody(await readJsonBody(request, BODY_LIMITS.small));
+    // 请求体可能带着整份生成配置，上限与 PUT /api/config 对齐
+    const body = requireObjectBody(await readJsonBody(request, BODY_LIMITS.large));
+    const previous = (await store.listStoredSubscriptions()).find((item) => item.id === id);
+    if (!previous) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
     const patch: {
       name?: string;
       sourceIds?: string[];
       sourceMode?: SubscriptionSourceMode;
       chainIds?: string[];
       monitorNodeIds?: string[];
-    } = {};
+      customConfigEnabled?: boolean;
+      customConfig?: SubscriptionConfig;
+    } = readCustomConfigPatch(body, previous);
 
     if (body.sourceMode !== undefined) {
       patch.sourceMode = parseSourceMode(body.sourceMode, "all");
@@ -1218,7 +1306,12 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     }
 
     if (body.chainIds !== undefined) {
-      patch.chainIds = await validateChainIds(store, body.chainIds);
+      // 链按保存后生效的配置校验：这次请求可能同时改了自定义配置的开关或内容
+      const nextEnabled = patch.customConfigEnabled ?? previous.customConfigEnabled === true;
+      const nextConfig =
+        patch.customConfig ??
+        (await store.effectiveSubscriptionConfig({ ...previous, customConfigEnabled: nextEnabled }));
+      patch.chainIds = validateChainIds(body.chainIds, nextConfig);
     }
 
     if (body.monitorNodeIds !== undefined) {

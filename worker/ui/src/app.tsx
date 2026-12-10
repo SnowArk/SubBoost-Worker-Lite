@@ -22,6 +22,7 @@ import {
   type AppRoute,
   type ConfigSection,
 } from "./lib/routes";
+import { readChainOptions } from "./lib/chain-editor";
 import type {
   AppState,
   ChainOption,
@@ -66,7 +67,7 @@ function readRouteFromHash(): AppRoute {
   return parseAppHash(window.location.hash);
 }
 
-/** 「生成配置」有未保存的修改时，离开前先确认 */
+/** 「生成配置」有未保存的修改时，离开当前这份配置（换页或换编辑对象）前先确认 */
 function confirmDiscardConfigChanges(): Promise<boolean> {
   return confirmDialog({
     title: "放弃未保存的配置修改？",
@@ -233,9 +234,18 @@ export function App() {
     const onHashChange = () => {
       const next = parseAppHash(window.location.hash);
       const current = routeRef.current;
-      if (next.page === current.page && next.configSection === current.configSection) return;
-      if (current.page === "config" && next.page !== "config" && configDirtyRef.current) {
-        // 浏览器前进/后退离开生成配置：先把地址栏放回去，确认放弃后再真正离开
+      if (
+        next.page === current.page &&
+        next.configSection === current.configSection &&
+        next.configSubscriptionId === current.configSubscriptionId
+      ) {
+        return;
+      }
+      // 换页，或在生成配置页里换一个编辑对象，都会丢掉当前草稿
+      const leavesEditor =
+        next.page !== "config" || next.configSubscriptionId !== current.configSubscriptionId;
+      if (current.page === "config" && leavesEditor && configDirtyRef.current) {
+        // 浏览器前进/后退离开当前这份配置：先把地址栏放回去，确认放弃后再真正离开
         window.history.replaceState(null, "", formatAppHash(current));
         void confirmDiscardConfigChanges()
           .then((confirmed) => {
@@ -270,42 +280,68 @@ export function App() {
   }, []);
 
   /** 返回 false 表示没有换页（例如在确认框里选择了留下），外壳据此决定是否回到顶部 */
-  const navigate = React.useCallback((next: string): boolean | Promise<boolean> => {
-    if (!isPageId(next)) return false;
-    const current = routeRef.current;
-    if (next === current.page) return true;
+  const navigate = React.useCallback(
+    (next: string, options?: { configSubscriptionId?: string }): boolean | Promise<boolean> => {
+      if (!isPageId(next)) return false;
+      const current = routeRef.current;
+      // 编辑对象只对生成配置页有意义，进其他页面时一律清掉
+      const configSubscriptionId = next === "config" ? options?.configSubscriptionId ?? "" : "";
+      if (next === current.page && configSubscriptionId === current.configSubscriptionId) return true;
 
-    const go = () => {
-      const nextRoute: AppRoute = { page: next, configSection: DEFAULT_CONFIG_SECTION };
-      // 用 View Transition 包住页面状态更新，实现新旧页面的交叉过渡而不是硬切
-      runPageTransition(() => {
-        routeRef.current = nextRoute;
-        setRoute(nextRoute);
-        const hash = formatAppHash(nextRoute);
-        if (typeof window !== "undefined" && window.location.hash !== hash) {
-          window.location.hash = hash;
-        }
-      });
-      return true;
-    };
+      const go = () => {
+        const nextRoute: AppRoute = { page: next, configSection: DEFAULT_CONFIG_SECTION, configSubscriptionId };
+        // 用 View Transition 包住页面状态更新，实现新旧页面的交叉过渡而不是硬切
+        runPageTransition(() => {
+          routeRef.current = nextRoute;
+          setRoute(nextRoute);
+          const hash = formatAppHash(nextRoute);
+          if (typeof window !== "undefined" && window.location.hash !== hash) {
+            window.location.hash = hash;
+          }
+        });
+        return true;
+      };
 
-    if (current.page === "config" && configDirtyRef.current) {
-      return confirmDiscardConfigChanges().then((confirmed) => {
-        if (!confirmed) return false;
-        configDirtyRef.current = false;
-        return go();
-      });
-    }
-    return go();
-  }, []);
+      if (current.page === "config" && configDirtyRef.current) {
+        return confirmDiscardConfigChanges().then((confirmed) => {
+          if (!confirmed) return false;
+          configDirtyRef.current = false;
+          return go();
+        });
+      }
+      return go();
+    },
+    []
+  );
 
   /** 子页切换不新增历史记录：前进/后退仍然是在页面之间走 */
   const handleConfigSectionChange = React.useCallback((section: ConfigSection) => {
-    const nextRoute: AppRoute = { page: "config", configSection: section };
+    const nextRoute: AppRoute = {
+      page: "config",
+      configSection: section,
+      configSubscriptionId: routeRef.current.configSubscriptionId,
+    };
     routeRef.current = nextRoute;
     setRoute(nextRoute);
     if (typeof window !== "undefined") {
       window.history.replaceState(null, "", formatAppHash(nextRoute));
+    }
+  }, []);
+
+  /**
+   * 在生成配置页里换一个编辑对象（默认配置或某条订阅）。
+   * 换对象新增一条历史记录：浏览器的后退会回到上一份配置，子页保持不变。
+   */
+  const handleConfigTargetChange = React.useCallback((subscriptionId: string) => {
+    const nextRoute: AppRoute = {
+      page: "config",
+      configSection: routeRef.current.configSection,
+      configSubscriptionId: subscriptionId,
+    };
+    routeRef.current = nextRoute;
+    setRoute(nextRoute);
+    if (typeof window !== "undefined") {
+      window.history.pushState(null, "", formatAppHash(nextRoute));
     }
   }, []);
 
@@ -406,6 +442,14 @@ export function App() {
   const handleRefreshSubscription = React.useCallback(
     (subscriptionId: string) => handleRefreshEntry("subscription", subscriptionId),
     [handleRefreshEntry]
+  );
+
+  /** 订阅卡片上的配置按钮：到生成配置页编辑这条订阅自己的配置 */
+  const handleOpenSubscriptionConfig = React.useCallback(
+    (subscriptionId: string) => {
+      void navigate("config", { configSubscriptionId: subscriptionId });
+    },
+    [navigate]
   );
 
   /**
@@ -620,25 +664,18 @@ export function App() {
   };
 
   const handlePreviewConfig = React.useCallback(
-    async (config: Record<string, unknown>) =>
-      client.send<ConfigPreview>("POST", "/api/config/preview", { config }),
+    async (config: Record<string, unknown>, options?: { subscriptionId?: string }) =>
+      client.send<ConfigPreview>("POST", "/api/config/preview", {
+        config,
+        // 带上订阅时按它的节点范围试生成，摘要与这条订阅实际下发的一致
+        ...(options?.subscriptionId ? { subscriptionId: options.subscriptionId } : {}),
+      }),
     [client]
   );
   if (!token) return <TokenGate onAuthenticated={handleAuthenticated} />;
 
-  /* 可勾进订阅的链：链建好后就是一个源，这里把配置里的链投影成选项（不用 useMemo：本行在早返回之后） */
-  const chainOptions: ChainOption[] = (() => {
-    const raw = state?.config?.proxyChains;
-    if (!Array.isArray(raw)) return [];
-    return raw
-      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
-      .map((item) => ({
-        id: typeof item.id === "string" ? item.id.trim() : "",
-        name: typeof item.name === "string" ? item.name.trim() : "",
-        enabled: item.enabled !== false,
-      }))
-      .filter((item) => item.id);
-  })();
+  // 可勾进订阅的链：默认配置里的链投影成选项。订阅开了自定义配置时，弹窗自己改取它那份配置里的链
+  const chainOptions: ChainOption[] = readChainOptions(state?.config);
 
   const navItems = NAV_ITEMS.map((item) =>
     item.id === "sources" && state
@@ -712,6 +749,7 @@ export function App() {
                 onRotateShortLink={handleRotateShortLink}
                 onDelete={handleDeleteSubscription}
                 onLoadMonitorNodes={handleLoadSubscriptionMonitorNodes}
+                onEditConfig={handleOpenSubscriptionConfig}
               />
             ) : null}
             {page === "status" ? (
@@ -730,8 +768,11 @@ export function App() {
               <ConfigPanel
                 state={state}
                 section={route.configSection}
+                subscriptionId={route.configSubscriptionId}
                 onSectionChange={handleConfigSectionChange}
+                onTargetChange={handleConfigTargetChange}
                 onSave={handleSaveConfig}
+                onSaveSubscription={handleUpdateSubscription}
                 onReset={handleResetConfig}
                 onPreview={handlePreviewConfig}
                 onDirtyChange={handleConfigDirtyChange}

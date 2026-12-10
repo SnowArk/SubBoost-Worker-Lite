@@ -72,6 +72,18 @@ describe("演示模式后端", () => {
     expect(state.status?.sources.filter((item) => item.skipped)).toHaveLength(1);
   });
 
+  it("第二条演示订阅使用自己的生成配置，输出里的混合端口与跟随默认配置的订阅不同", async () => {
+    const backend = createBackend();
+    const state = await readJson<AppState>(await backend.dispatch("/api/state"));
+    expect(state.subscriptions.map((item) => item.customConfigEnabled)).toEqual([false, true]);
+    expect(state.subscriptions[1].customConfig?.mixedPort).toBe(7899);
+
+    const own = await (await backend.dispatch(state.subscriptions[1].link)).text();
+    const plain = await (await backend.dispatch(state.subscriptions[0].link)).text();
+    expect(own).toContain("mixed-port: 7899");
+    expect(plain).not.toContain("mixed-port: 7899");
+  });
+
   it("仪表板统计与订阅出站内容都来自真实路由", async () => {
     const backend = createBackend();
     const stats = await readJson<DashboardStats>(await backend.dispatch("/api/dashboard"));

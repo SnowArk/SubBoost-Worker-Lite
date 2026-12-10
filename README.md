@@ -16,7 +16,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Cloudflare%20Workers%20%2B%20KV-4B5563?style=flat-square" alt="平台：Cloudflare Workers + KV">
-  <img src="https://img.shields.io/badge/version-1.22.0-F59E0B?style=flat-square" alt="Version 1.22.0">
+  <img src="https://img.shields.io/badge/version-1.23.0-F59E0B?style=flat-square" alt="Version 1.23.0">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-22C55E?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.23.4-3776AB?style=flat-square" alt="Node 版本要求">
 </p>
@@ -41,6 +41,7 @@
 - **订阅源绑定模式**：每条订阅可绑定全部启用源或指定子集；删除上游源后绑定范围自动收敛，不会意外放宽为全量节点。
 - **节点命名模板与地区识别**：支持源级命名模板变量 `{name}`、`{protocol}`、`{ip}`、`{domain}`、`{server}`、`{port}`、`{sourceName}`、`{flag}`、`{region}`、`{regionCode}`、`{index}`（写 `{index:2}` 左补零成 `01`）；其中 `{flag}`、中文 `{region}` 与 `{regionCode}` 由 Worker 内置离线 IPv4 地区库查询补齐，并支持单节点覆写改名。服务器监控源另有 `{monitorName}`、`{monitorUsed}`、`{monitorTotal}`、`{monitorLeft}`、`{monitorPercent}`，改名时名字结尾的「｜ 已用/总量」始终保留。
 - **可视化生成配置**：内置 SPA 提供 **概览 / 上游源 / 订阅链接 / 刷新状态 / 生成配置** 五个视图。生成配置支持分流规则与自定义域名、拖拽式节点排序画布（支持交换落点与位置锁定）、链式代理编排，以及实时联动校验的高级 JSON 编辑；保存前会校验字段类型，把明显写错的配置直接挡在写入之前。
+- **按订阅单独设置生成配置**：所有订阅共用一份「默认配置」，每条订阅也可以打开自定义配置，从一份默认配置的副本开始单独修改；关闭后回到默认配置。
 - **刷新状态可见性**：刷新状态页除「最近刷新」外还给出「上次成功」时间，最近一次刷新失败或超过 24 小时没有成功刷新时会显示告警并带上失败原因，定时任务连续失败不再看起来像正常运行。
 
 ### 安全与零运维运行

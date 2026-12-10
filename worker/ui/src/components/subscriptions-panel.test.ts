@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import * as React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppState } from "../lib/types";
 import { SubscriptionsPanel } from "./subscriptions-panel";
@@ -36,6 +36,7 @@ const STATE: AppState = {
       sourceMode: "explicit",
       chainIds: [],
       monitorNodeIds: [],
+      customConfigEnabled: false,
       link: "https://worker.example.com/sub/tokenvalue",
       ageLink: "https://worker.example.com/age/agetokenvalue",
       createdAt: "2026-10-01T00:00:00.000Z",
@@ -167,6 +168,110 @@ describe("SubscriptionsPanel 没有可用绑定源", () => {
       sourceMode: "explicit",
       chainIds: [],
     monitorNodeIds: [],
+    });
+  });
+});
+
+describe("SubscriptionsPanel 订阅自己的生成配置", () => {
+  const DEFAULT_CHAINS = [{ id: "c-default", name: "默认链", enabled: true }];
+  const CUSTOM_CONFIG = {
+    proxyChains: [{ id: "c-custom", name: "自定义链", enabled: true }],
+  };
+
+  function customSubscription() {
+    return {
+      ...STATE.subscriptions[0],
+      customConfigEnabled: true,
+      customConfig: CUSTOM_CONFIG,
+      chainIds: ["c-custom"],
+    };
+  }
+
+  it("卡片只给用了自定义配置的订阅打标记，配置按钮上报这条订阅", () => {
+    const onEditConfig = vi.fn();
+    render(
+      React.createElement(SubscriptionsPanel, {
+        state: { ...STATE, subscriptions: [{ ...customSubscription(), id: "own", name: "自己的配置" }, STATE.subscriptions[0]] },
+        onCreate: noopAsync,
+        onRotate: noopAsync,
+        onDelete: noopAsync,
+        onEditConfig,
+      })
+    );
+
+    expect(screen.getAllByText("自定义配置")).toHaveLength(1);
+    // 链名取自订阅自己生效的配置：默认配置里没有这条链，不能显示成「已删除的链」
+    expect(screen.getByText("自定义链")).toBeTruthy();
+    expect(screen.queryByText("已删除的链")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑 自己的配置 的生成配置" }));
+    expect(onEditConfig).toHaveBeenCalledWith("own");
+  });
+
+  it("修改弹窗里打开自定义生成配置并保存，只在开关变化时提交开关", async () => {
+    const onUpdate = vi.fn(noopAsync);
+    render(
+      React.createElement(SubscriptionsPanel, {
+        state: STATE,
+        chains: DEFAULT_CHAINS,
+        onCreate: noopAsync,
+        onRotate: noopAsync,
+        onDelete: noopAsync,
+        onUpdate,
+      })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "修改 默认订阅 的源" }));
+    fireEvent.click(await screen.findByRole("switch", { name: /自定义生成配置/ }));
+    // 打开后告诉用户去哪里改这条订阅自己的配置
+    expect(await screen.findByText(/点这条订阅卡片上的配置按钮/u)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
+
+    await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1));
+    expect(onUpdate).toHaveBeenCalledWith("sub1", {
+      name: "默认订阅",
+      sourceIds: ["s1"],
+      sourceMode: "explicit",
+      chainIds: [],
+      monitorNodeIds: [],
+      customConfigEnabled: true,
+    });
+  });
+
+  it("开了自定义配置的订阅，弹窗里的链取它自己配置里的；关掉后换回默认配置的链并说明丢失", async () => {
+    const onUpdate = vi.fn(noopAsync);
+    render(
+      React.createElement(SubscriptionsPanel, {
+        state: { ...STATE, subscriptions: [customSubscription()] },
+        chains: DEFAULT_CHAINS,
+        onCreate: noopAsync,
+        onRotate: noopAsync,
+        onDelete: noopAsync,
+        onUpdate,
+      })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "修改 默认订阅 的源" }));
+    const dialog = await screen.findByRole("dialog");
+
+    // 后端按订阅生效的配置校验链：把默认配置里的链放进来反而会被 400
+    const customChain = await within(dialog).findByText("自定义链");
+    expect(within(dialog).queryByText("默认链")).toBeNull();
+    expect(customChain.closest("button")?.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(within(dialog).getByRole("switch", { name: /自定义生成配置/ }));
+    await within(dialog).findByText("默认链");
+    expect(within(dialog).queryByText("自定义链")).toBeNull();
+    expect(within(dialog).getByText(/关掉后改用的默认配置里没有这些已勾选的链/u)).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存修改" }));
+    await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1));
+    // 默认配置里没有的链不再提交，否则保存会被「链不存在」拒绝
+    expect(onUpdate).toHaveBeenCalledWith("sub1", {
+      name: "默认订阅",
+      sourceIds: ["s1"],
+      sourceMode: "explicit",
+      chainIds: [],
+      monitorNodeIds: [],
+      customConfigEnabled: false,
     });
   });
 });

@@ -100,16 +100,18 @@ export const DEMO_SOURCES: SourceInput[] = [
 /**
  * 订阅种子。sourceIndexes 指向 DEMO_SOURCES 的下标，留空表示「包含全部已启用源」；
  * chainIds 在落库拿到真实链 id 之后再解析，用来展示「链只在勾选它的订阅里生成」。
+ * customMixedPort 有值时这条订阅打开自定义生成配置，用来展示「按订阅单独配置」。
  */
 export const DEMO_SUBSCRIPTIONS: Array<{
   name: string;
   sourceIndexes: number[];
   chainKeys: string[];
+  customMixedPort?: number;
 }> = [
   // 第一条订阅挂上演示链：能看到链路生效
   { name: "演示订阅 · 全部线路", sourceIndexes: [], chainKeys: ["demo-local-chain", "demo-unused-chain"] },
-  // 第二条只选主线路、不挂链：同样的链不会出现在它的配置里
-  { name: "演示订阅 · 仅主线路", sourceIndexes: [0], chainKeys: [] },
+  // 第二条只选主线路、不挂链：同样的链不会出现在它的配置里，并使用自己的混合端口
+  { name: "演示订阅 · 仅主线路", sourceIndexes: [0], chainKeys: [], customMixedPort: 7899 },
 ];
 
 /** 改名后的展示名，测试与文档复用同一处定义 */

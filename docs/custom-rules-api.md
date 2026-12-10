@@ -1,8 +1,8 @@
 # 自定义规则与分流组对外接口文档
 
-- **文档版本**：`v1.0.0`
-- **适用服务端版本**：`SubBoost Worker Lite >= 1.20.0`
-- **最后更新**：`2026-12-08`
+- **文档版本**：`v1.1.0`
+- **适用服务端版本**：`SubBoost Worker Lite >= 1.20.0`（`subscriptionId` 查询参数自 `1.23.0` 起支持）
+- **最后更新**：`2026-12-10`
 
 本文档面向浏览器扩展、桌面脚本及其他第三方集成方，说明如何通过 HTTP API 查询分流组、增删改查自定义完整规则、清理重复规则以及查询网址命中的显式规则。
 
@@ -65,10 +65,25 @@ Authorization: Bearer <ADMIN_TOKEN>
 | `400` | `BAD_REQUEST` | 请求体不是合法 JSON 或 JSON 对象 |
 | `400` | `VALIDATION_ERROR` | 参数缺失、规则语法不合法或指定目标分组不存在/未启用 |
 | `401` | `UNAUTHORIZED` | 缺少或错误的 Bearer 令牌 |
-| `404` | `NOT_FOUND` | 指定的规则 `id` 或规则条件未匹配到任何条目 |
+| `404` | `NOT_FOUND` | 指定的规则 `id` 或规则条件未匹配到任何条目；或 `subscriptionId` 指向的订阅不存在 |
 | `413` | `PAYLOAD_TOO_LARGE` | 请求体超出大小上限 |
 | `429` | `RATE_LIMITED` | 超出请求频率或鉴权失败次数限制（响应头含 `Retry-After`） |
 | `503` | `CONFIGURATION_ERROR` | 服务端未配置管理端访问令牌 |
+
+### 6. 操作对象：默认配置或某条订阅的配置
+
+本文档中的全部接口默认操作**默认配置**：没有单独设置生成配置的订阅都按它生成。
+
+自服务端 `1.23.0` 起，每条订阅可以打开自己的生成配置（下称「订阅配置」）。在任一接口上加查询参数 `subscriptionId`，即可改为操作该订阅的配置：
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `subscriptionId` | string | 否 | 订阅 ID，取自 `GET /api/state` 返回的 `subscriptions[].id`。不传时操作默认配置 |
+
+- **读取**（`GET /api/config/proxy-groups`、`GET /api/config/custom-rules`、`match`）：返回这条订阅当前实际生效的配置。订阅没有打开自定义配置时，它生效的就是默认配置，返回内容与不带参数时相同。
+- **写入**（`POST`、`DELETE`、`POST /api/config/custom-rules/dedupe`）：先读出这条订阅当前生效的配置，在其上完成修改，再保存为这条订阅自己的配置并打开它的自定义开关。默认配置不会被修改，其它订阅不受影响。
+- `subscriptionId` 指向的订阅不存在时返回 `404 NOT_FOUND`，错误体为 `{"error":"订阅不存在","code":"NOT_FOUND"}`。
+- 写入后这条订阅不再跟随默认配置的后续修改。要让它回到默认配置，在管理端「修改订阅」弹窗里关闭「自定义生成配置」。
 
 ---
 
@@ -83,6 +98,8 @@ Authorization: Bearer <ADMIN_TOKEN>
 | `/api/config/custom-rules` | `DELETE` | 按 `id` 列表、类型与值或规则行文本批量删除规则 |
 | `/api/config/custom-rules/:id` | `DELETE` | 按规则 `id` 删除单条自定义规则 |
 | `/api/config/custom-rules/match` | `GET` / `POST` | 按网址或主机名检查命中的显式规则与未判定规则集 |
+
+以上接口都支持 `subscriptionId` 查询参数，用来改为操作某一条订阅自己的配置，规则与实测示例见「一、通用约定 → 6. 操作对象」与「三、接口详情 → 7. 指定某条订阅写入规则」。
 
 ---
 
@@ -670,6 +687,46 @@ Authorization: Bearer <ADMIN_TOKEN>
 
 ---
 
+### 7. 指定某条订阅写入规则
+
+本文档全部接口都支持 `subscriptionId` 查询参数，规则见「一、通用约定 → 6. 操作对象」。下面是一次实测，订阅此前跟随默认配置、没有自己的配置：
+
+```http
+POST /api/config/custom-rules?subscriptionId=<subscriptionId> HTTP/1.1
+Authorization: Bearer <ADMIN_TOKEN>
+Content-Type: application/json
+
+{
+  "lines": "DOMAIN-SUFFIX,example.com,DIRECT"
+}
+```
+
+响应 `200 OK`（节选：`rules`、`lines`、`targets`、`ruleMode` 等其余字段与不带参数时结构相同，内容为这条订阅配置下的结果）：
+
+```json
+{
+  "changed": true,
+  "added": [
+    {
+      "id": "custom-rule-1796874716720-whzgol",
+      "type": "DOMAIN-SUFFIX",
+      "value": "example.com",
+      "target": "DIRECT",
+      "targetName": "DIRECT",
+      "noResolve": false,
+      "line": "DOMAIN-SUFFIX,example.com,DIRECT",
+      "generatedLine": 1
+    }
+  ],
+  "updated": [],
+  "unchanged": []
+}
+```
+
+写入后，不带参数的 `GET /api/config/custom-rules` 返回的默认配置规则与写入前相同，新增的这条规则只在带 `subscriptionId` 的查询里出现。
+
+---
+
 ## 四、浏览器扩展推荐接入流程
 
 1. **定期同步分流组下拉列表**：后台或弹出弹窗时调用 `GET /api/config/proxy-groups`，使用 `data.targets` 渲染下拉框（选项显示用 `item.name`，提交值用 `item.value`）。
@@ -694,4 +751,5 @@ Authorization: Bearer <ADMIN_TOKEN>
 
 | 版本 | 日期 | 变更说明 |
 | --- | --- | --- |
+| `v1.1.0` | `2026-12-10` | 全部接口新增 `subscriptionId` 查询参数，用来读写某一条订阅自己的配置；补充操作对象说明、`404` 的适用情形与实测示例 |
 | `v1.0.0` | `2026-12-08` | 初始版本，整理 `proxy-groups`、`custom-rules` 增删改查、`dedupe` 去重与 `match` 匹配接口说明及实测示例 |

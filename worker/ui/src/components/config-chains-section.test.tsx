@@ -543,6 +543,18 @@ describe("状态文案", () => {
     expect(first.getByRole("status").textContent).not.toContain("个节点");
   });
 
+  it("编辑某条订阅自己的配置时，没勾选的链不显示成可用，改为说明未勾选", () => {
+    const { container } = renderSection({ subscriptionChainIds: ["c1"] });
+    const [first, second] = cards(container).map((card) => within(card));
+    // 勾选的链照常显示试生成结果
+    expect(first.getByRole("status").textContent).toContain("正常");
+    expect(first.getByRole("status").textContent).toContain("落地 2 个节点");
+    // 试生成只算勾选的链：c2 不在结果里，预览数据带着它也不能当成这条订阅的状态
+    expect(second.getByRole("status").textContent).toContain("未勾选");
+    expect(second.getByRole("status").textContent).toContain("修改订阅");
+    expect(second.getByRole("status").textContent).not.toContain("已停用");
+  });
+
   it("本地校验与预览互不替代：没选落地就在状态行报错", () => {
     const { container } = renderSection({
       config: { proxyChains: [{ id: "c1", name: "落地美国", relayNodes: [], landingNodes: [] }] },

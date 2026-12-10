@@ -51,9 +51,11 @@ import {
   type StatusRecord,
   type StoredSubscription,
   type SubscriptionCanvasNodes,
+  type SubscriptionConfig,
   type SubscriptionRefreshStatus,
   type SubscriptionSourceMode,
   resolveSourceMode,
+  resolveSubscriptionConfig,
 } from "./types";
 
 
@@ -241,10 +243,28 @@ async function runWithConcurrency<T, R>(
 }
 
 /**
+ * 订阅实际参与生成的配置。
+ *
+ * 开启了自定义配置的订阅多读一次它自己的配置；没开启的订阅直接用默认配置，
+ * 读取次数与引入订阅级配置之前完全一致，客户端每次拉订阅都要走这条路径。
+ */
+async function loadSubscriptionConfig(
+  deps: PipelineDeps,
+  sub: Pick<StoredSubscription, "id" | "customConfigEnabled">,
+  defaultConfig: SubscriptionConfig
+): Promise<SubscriptionConfig> {
+  if (!sub.customConfigEnabled) return defaultConfig;
+  return resolveSubscriptionConfig(sub, defaultConfig, await deps.store.getSubscriptionConfig(sub.id));
+}
+
+/**
  * 该订阅实际要生成哪些链。
  *
  * 链在订阅里就是一个「源」：只有 `chainIds` 里点名的链才会进这条订阅的配置，
  * 全局链不会漏进每一条订阅。停用的链保留在结果里，由解析层给出 `disabled` 状态。
+ *
+ * `config` 必须是这条订阅实际生效的配置（见 `loadSubscriptionConfig`）：
+ * 传默认配置会漏掉自定义配置里的链，表现为用户勾了链却没生成。
  */
 export function selectSubscriptionChains(
   config: Record<string, unknown>,
@@ -460,13 +480,17 @@ export async function generateSubscription(
   sub: StoredSubscription,
   opts: {
     onDemand: boolean;
-    // 调用方已读过配置时直接传入，避免同一次请求里重复读 KV
+    // 调用方已读过默认配置时直接传入，避免同一次请求里重复读 KV
     config?: Record<string, unknown>;
+    // 调用方已经算出这条订阅的生效配置时直接传入，跳过配置读取
+    resolvedConfig?: SubscriptionConfig;
   }
 ): Promise<GenerateSubscriptionResult> {
   const { store } = deps;
   // 配置要先读：链是订阅级选择，得先知道这个订阅挂了哪些链，才能把它们的源并进目标集合
-  const config = opts.config ?? (await store.getConfig()).config;
+  const config =
+    opts.resolvedConfig ??
+    (await loadSubscriptionConfig(deps, sub, opts.config ?? (await store.getConfig()).config));
   const chains = selectSubscriptionChains(config, sub);
   const sources = await store.listSources();
   const targets = targetSources(sub, sources, collectChainSourceIds(chains));
@@ -565,7 +589,7 @@ export async function loadSubscriptionNodes(
   options: { order?: "saved" | "source" } = {}
 ): Promise<SubscriptionCanvasNodes> {
   const { store } = deps;
-  const { config } = await store.getConfig();
+  const config = await loadSubscriptionConfig(deps, sub, (await store.getConfig()).config);
   const chains = selectSubscriptionChains(config, sub);
   const sources = await store.listSources();
   const targets = targetSources(sub, sources, collectChainSourceIds(chains));
@@ -645,27 +669,31 @@ export type ConfigPreviewResult =
 /**
  * 用一份草稿配置试生成，供管理端保存前校验与展示最终规则。
  *
- * 只读：节点取自全部已启用源的现有快照（加上草稿里链所引用的源），不抓上游、不写快照/缓存/状态。
+ * 只读：节点取自现有快照，不抓上游、不写快照/缓存/状态。
  * 生成失败（例如基础 YAML 写错）作为结果返回；KV 读失败等基础设施错误照常向上抛。
  *
- * 预览口径是「全部启用链」：草稿阶段要看得到每条链的状态，
+ * 不指定订阅时是「全部启用源 + 全部链」的草稿级视图：草稿阶段要看得到每条链的状态，
  * 而实际下发时只生成订阅 `chainIds` 里点名的那几条。
+ * 指定订阅时换成这条订阅的口径：节点是它实际会用到的，链只算它勾选的那几条。
  */
 export async function previewConfig(
   deps: PipelineDeps,
-  config: Record<string, unknown>
+  config: Record<string, unknown>,
+  options: { subscription?: StoredSubscription } = {}
 ): Promise<ConfigPreviewResult> {
   const draftChains = normalizeProxyChains(config.proxyChains);
   // 链引用的源即使被停用也要读快照：链的节点可能恰好来自这些源
   const summaries = await deps.store.listSourceSummaries();
-  // 预览是草稿级视图，没有订阅绑定语义，一律按「全部启用源」看
-  const targets = targetSources({ sourceIds: [], sourceMode: "all" }, summaries, collectChainSourceIds(draftChains));
+  const chains = options.subscription ? selectSubscriptionChains(config, options.subscription) : draftChains;
+  const targets = options.subscription
+    ? targetSources(options.subscription, summaries, collectChainSourceIds(chains))
+    : targetSources({ sourceIds: [], sourceMode: "all" }, summaries, collectChainSourceIds(draftChains));
   const snapshots = await deps.store.getSnapshots(targets.map((source) => source.id));
   const nodes = orderNodes(config, mergeSnapshotNodes(targets, snapshots));
 
   const generateOptions = buildGenerateOptionsFromConfig(normalizeConfigForGeneration(config), {
     nodes,
-    proxyChains: draftChains,
+    proxyChains: chains,
   });
 
   try {
@@ -716,7 +744,8 @@ async function getOrGenerateForStored(
   sub: StoredSubscription
 ): Promise<GetOrGenerateResult> {
   const { store } = deps;
-  const { config } = await store.getConfig();
+  const { config: defaultConfig } = await store.getConfig();
+  const config = await loadSubscriptionConfig(deps, sub, defaultConfig);
 
   // 监控源的流量不体现在配置里：哈希必须带上快照新鲜度，否则定时刷新拉到新数字后
   // 缓存永远命中，客户端会一直拿到第一次生成的剩余流量。
@@ -745,7 +774,7 @@ async function getOrGenerateForStored(
   }
 
   try {
-    const generated = await generateSubscription(deps, sub, { onDemand: true, config });
+    const generated = await generateSubscription(deps, sub, { onDemand: true, resolvedConfig: config });
     if (generated.kind === "no-nodes") {
       // 可用节点为 0 时按 F6 返回 503，不复用旧缓存
       return { kind: "no-nodes" };
@@ -1022,12 +1051,16 @@ export async function refreshSingleSource(
           ok: true,
           nodeCount: result.snapshot.nodeCount,
         };
-        const [{ config }, subs] = await Promise.all([
+        const [{ config: defaultConfig }, subs] = await Promise.all([
           store.getConfig(),
           store.listStoredSubscriptions(),
         ]);
         for (const sub of subs) {
-          const chains = selectSubscriptionChains(config, sub);
+          // 链定义在各自生效的配置里，要先按订阅取出配置才能判断它是否用到这个源
+          const chains = selectSubscriptionChains(
+            await loadSubscriptionConfig(deps, sub, defaultConfig),
+            sub
+          );
           const used = targetSources(sub, sources, collectChainSourceIds(chains));
           if (!used.some((item) => item.id === target.id)) continue;
           try {

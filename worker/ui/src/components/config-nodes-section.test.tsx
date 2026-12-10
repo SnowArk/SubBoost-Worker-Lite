@@ -13,8 +13,8 @@ import { ConfigNodesSection } from "./config-nodes-section";
  */
 
 const SUBSCRIPTIONS: SubscriptionDto[] = [
-  { id: "sub-1", name: "订阅一", sourceIds: ["s1"], sourceMode: "explicit", chainIds: [], monitorNodeIds: [], link: "", ageLink: "", createdAt: "", updatedAt: "" },
-  { id: "sub-2", name: "订阅二", sourceIds: ["s2"], sourceMode: "explicit", chainIds: [], monitorNodeIds: [], link: "", ageLink: "", createdAt: "", updatedAt: "" },
+  { id: "sub-1", name: "订阅一", sourceIds: ["s1"], sourceMode: "explicit", chainIds: [], monitorNodeIds: [], customConfigEnabled: false, link: "", ageLink: "", createdAt: "", updatedAt: "" },
+  { id: "sub-2", name: "订阅二", sourceIds: ["s2"], sourceMode: "explicit", chainIds: [], monitorNodeIds: [], customConfigEnabled: false, link: "", ageLink: "", createdAt: "", updatedAt: "" },
 ];
 
 const KEY_A = "a".repeat(16);
@@ -115,6 +115,30 @@ describe("节点排序画布", () => {
     ).toBeTruthy();
     expect(items[0].startsWith("香港 011")).toBe(true);
     expect(items[1].startsWith("日本 012")).toBe(true);
+  });
+
+  it("编辑某条订阅自己的配置时画布固定为它：没有订阅可选，也不改写默认配置那边的记忆", async () => {
+    window.localStorage.setItem(SELECTION_STORAGE_KEY, "sub-2");
+    const load = vi.fn(async (id: string) => response(id, SUB_ONE_NODES));
+    render(
+      <>
+        <ConfigNodesSection
+          config={{}}
+          subscriptions={[SUBSCRIPTIONS[0]]}
+          fixedSubscriptionId="sub-1"
+          onLoadSubscriptionNodes={load}
+          onChange={vi.fn()}
+        />
+        <ConfirmDialogHost />
+      </>
+    );
+
+    await screen.findByText("香港 01");
+    expect(load.mock.calls[0][0]).toBe("sub-1");
+    expect(screen.queryByRole("radiogroup", { name: "选择订阅" })).toBeNull();
+    expect(screen.getByText(/顺序也只作用于它/u)).toBeTruthy();
+    // 这份顺序只属于当前订阅，不能把「上次选的订阅」改成它
+    expect(window.localStorage.getItem(SELECTION_STORAGE_KEY)).toBe("sub-2");
   });
 
   it("订阅是单选：换一条后只显示它的节点，并记住选择", async () => {

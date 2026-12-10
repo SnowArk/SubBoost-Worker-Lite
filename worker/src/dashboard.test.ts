@@ -46,6 +46,7 @@ function subscription(overrides: Partial<SubscriptionDto> = {}): SubscriptionDto
     sourceMode: "all",
     chainIds: [],
     monitorNodeIds: [],
+    customConfigEnabled: false,
     link: "https://worker.example.com/sub/token",
     ageLink: "https://worker.example.com/age/agetoken",
     createdAt: "2026-10-01T00:00:00.000Z",

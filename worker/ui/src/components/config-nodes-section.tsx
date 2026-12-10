@@ -41,6 +41,11 @@ export type ConfigNodesSectionProps = {
   config: ConfigRecord;
   /** 全部订阅：一次只加载其中一条（不改变订阅包含的源） */
   subscriptions: SubscriptionDto[];
+  /**
+   * 固定只排这一条订阅：编辑某条订阅自己的配置时没有订阅可选，
+   * 也不读写「上次选的订阅」这段记忆，免得把默认配置那边的记忆改掉。
+   */
+  fixedSubscriptionId?: string;
   /** 读取所选订阅合并后的节点；`order: "source"` 用于「重置为源顺序」 */
   onLoadSubscriptionNodes?: (
     subscriptionId: string,
@@ -86,18 +91,23 @@ function useNarrowLayout(): boolean {
  *
  * 订阅是**单选**：一次只铺一条订阅的节点。选中的订阅只决定加载范围，
  * 不改变订阅本身包含的源——不同订阅的节点集合本来就不同，这一点不能靠画布决定。
- * 顺序本身是全局一条：其它订阅的节点按源顺序排在已排序节点之后。
+ * 默认配置里的顺序是所有跟随默认配置的订阅共用的一条：其它订阅的节点按源顺序排在已排序节点之后。
+ * 编辑某条订阅自己的配置时画布固定为它，顺序也只作用于它。
  */
 export function ConfigNodesSection({
   config,
   subscriptions,
+  fixedSubscriptionId,
   onLoadSubscriptionNodes,
   onChange,
 }: ConfigNodesSectionProps) {
+  const fixed = Boolean(fixedSubscriptionId);
   const savedOrder = React.useMemo(() => readNodeOrder(config), [config]);
   const savedSignature = savedOrder.join(",");
 
-  const [selectedId, setSelectedId] = React.useState<string | null>(() => initialSelection(subscriptions));
+  const [selectedId, setSelectedId] = React.useState<string | null>(
+    () => fixedSubscriptionId ?? initialSelection(subscriptions)
+  );
   const [columns, setColumns] = React.useState<GridColumns>(() => readGridColumns());
   // 「自动补位」是交互偏好，跟浏览器走、不进配置；没存过按开启处理
   const [autoFill, setAutoFill] = React.useState(() => readAutoFill());
@@ -120,17 +130,19 @@ export function ConfigNodesSection({
   const requested = React.useRef(new Set<string>());
   const narrow = useNarrowLayout();
 
-  // 订阅被删掉后同步选择与记忆
+  // 订阅被删掉后同步选择与记忆；固定某条订阅时选择不随列表变化
   React.useEffect(() => {
+    if (fixedSubscriptionId) return;
     setSelectedId((current) => {
       if (current && subscriptions.some((item) => item.id === current)) return current;
       return subscriptions[0]?.id ?? null;
     });
-  }, [subscriptions]);
+  }, [subscriptions, fixedSubscriptionId]);
 
   React.useEffect(() => {
+    if (fixedSubscriptionId) return;
     saveSelectedSubscription(selectedId);
-  }, [selectedId]);
+  }, [selectedId, fixedSubscriptionId]);
 
   const loadOne = React.useCallback(
     async (subscriptionId: string, options?: { order?: "saved" | "source" }) => {
@@ -280,40 +292,45 @@ export function ConfigNodesSection({
           <CardTitle>节点排序</CardTitle>
           <p className="text-xs leading-relaxed text-fg-45">
             拖拽卡片决定节点的先后，保存后写进 <span className="font-mono text-2xs">proxies</span> 段与各组内的节点顺序，
-            客户端「排序=默认」看到的就是这份顺序。一次只排一条订阅的节点，其它订阅的节点按源顺序排在已排序节点之后。
+            客户端「排序=默认」看到的就是这份顺序。
+            {fixed
+              ? "这里只排当前订阅的节点，顺序也只作用于它。"
+              : "一次只排一条订阅的节点，其它订阅的节点按源顺序排在已排序节点之后。"}
           </p>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div
-            role="radiogroup"
-            aria-label="选择订阅"
-            tabIndex={-1}
-            onKeyDown={handleRadioKeyDown}
-            className="flex flex-wrap items-center gap-2"
-          >
-            {subscriptions.length === 0 ? (
-              <p className="text-xs text-fg-45">还没有订阅，先去「订阅链接」建一条。</p>
-            ) : (
-              subscriptions.map((subscription) => {
-                const active = subscription.id === selectedId;
-                return (
-                  <Button
-                    key={subscription.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    tabIndex={active || !selectedId ? 0 : -1}
-                    size="sm"
-                    variant={active ? "secondary" : "ghost"}
-                    onClick={() => setSelectedId(subscription.id)}
-                    className={cn("max-w-full", active && "border-focus-ring")}
-                  >
-                    <span className="truncate">{subscription.name}</span>
-                  </Button>
-                );
-              })
-            )}
-          </div>
+          {fixed ? null : (
+            <div
+              role="radiogroup"
+              aria-label="选择订阅"
+              tabIndex={-1}
+              onKeyDown={handleRadioKeyDown}
+              className="flex flex-wrap items-center gap-2"
+            >
+              {subscriptions.length === 0 ? (
+                <p className="text-xs text-fg-45">还没有订阅，先去「订阅链接」建一条。</p>
+              ) : (
+                subscriptions.map((subscription) => {
+                  const active = subscription.id === selectedId;
+                  return (
+                    <Button
+                      key={subscription.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      tabIndex={active || !selectedId ? 0 : -1}
+                      size="sm"
+                      variant={active ? "secondary" : "ghost"}
+                      onClick={() => setSelectedId(subscription.id)}
+                      className={cn("max-w-full", active && "border-focus-ring")}
+                    >
+                      <span className="truncate">{subscription.name}</span>
+                    </Button>
+                  );
+                })
+              )}
+            </div>
+          )}
 
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-wrap items-center gap-2">
@@ -395,7 +412,7 @@ export function ConfigNodesSection({
               <span className="tabular-nums text-warning-note-fg">
                 · 另有 {coverage.truncated} 个超出画布上限，按源顺序排在末尾
               </span>
-            ) : (
+            ) : fixed ? null : (
               <span>· 其它订阅的节点不在画布中，输出时按源顺序排在末尾</span>
             )}
           </p>
