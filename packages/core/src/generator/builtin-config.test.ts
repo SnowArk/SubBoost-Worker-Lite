@@ -109,6 +109,8 @@ describe("内置配置：分流代理组与规则", () => {
           { id: "geo", type: "GEOSITE", value: "cn", target: "DIRECT" },
           { id: "geoip", type: "GEOIP", value: "CN", target: "DIRECT" },
           { id: "proc", type: "PROCESS-NAME", value: "curl", target: "DIRECT" },
+          { id: "net", type: "NETWORK", value: "udp", target: "DIRECT" },
+          { id: "and", type: "AND", value: "((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP))", target: "DIRECT" },
         ],
         customRuleSets: [
           {
@@ -129,6 +131,8 @@ describe("内置配置：分流代理组与规则", () => {
     expect(rules.some((rule) => rule.startsWith("GEOSITE,"))).toBe(false);
     expect(rules.some((rule) => rule.startsWith("GEOIP,"))).toBe(false);
     expect(rules.some((rule) => rule.startsWith("PROCESS-NAME,"))).toBe(false);
+    expect(rules.some((rule) => rule.startsWith("NETWORK,"))).toBe(false);
+    expect(rules.some((rule) => rule.startsWith("AND,"))).toBe(false);
     expect(rules.at(-1)).toBe("MATCH,🐟 漏网之鱼");
     expect(config["find-process-mode"]).toBeUndefined();
     expect(config["geodata-mode"]).toBeUndefined();

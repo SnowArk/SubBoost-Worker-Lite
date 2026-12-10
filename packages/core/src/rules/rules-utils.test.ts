@@ -13,7 +13,10 @@ import {
   ensureCustomRulesHaveIds,
   getCustomRuleOrderKey,
   isCustomRuleType,
+  isLogicalRuleType,
   listEditableRuleOrderKeys,
+  splitRuleLine,
+  validateCustomRuleValue,
 } from "./custom-rule-utils";
 
 describe("custom rule helpers", () => {
@@ -251,5 +254,41 @@ describe("CN rule candidate helpers", () => {
     expect(parents.some((parent) => parent.parentRuleId === "youtube")).toBe(false);
     expect(localCandidates.every((candidate) => candidate.parentModuleId === "youtube")).toBe(true);
     expect(localCandidates.every((candidate) => candidate.path.startsWith("geosite/"))).toBe(true);
+  });
+});
+
+describe("logical and network custom rules", () => {
+  it("splits rule lines by top-level commas while preserving parentheses and quotes", () => {
+    expect(splitRuleLine("AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP)),DIRECT")).toEqual({
+      ok: true,
+      parts: ["AND", "((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP))", "DIRECT"],
+    });
+    expect(splitRuleLine('AND,((PROCESS-NAME,"my,app.exe"),(NETWORK,udp)),DIRECT')).toEqual({
+      ok: true,
+      parts: ["AND", '((PROCESS-NAME,"my,app.exe"),(NETWORK,udp))', "DIRECT"],
+    });
+    expect(splitRuleLine("AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP)")).toEqual({
+      ok: false,
+      error: "括号未闭合",
+    });
+  });
+
+  it("validates NETWORK, AND, OR, and NOT expressions including nested conditions", () => {
+    expect(isLogicalRuleType("AND")).toBe(true);
+    expect(isLogicalRuleType("NETWORK")).toBe(false);
+
+    expect(validateCustomRuleValue("NETWORK", "udp")).toBeNull();
+    expect(validateCustomRuleValue("NETWORK", "TCP")).toBeNull();
+    expect(validateCustomRuleValue("NETWORK", "icmp")).toContain("tcp 或 udp");
+
+    expect(validateCustomRuleValue("AND", "((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP))")).toBeNull();
+    expect(validateCustomRuleValue("AND", "((NETWORK,udp),(NOT,(GEOIP,CN)))")).toBeNull();
+    expect(validateCustomRuleValue("OR", "((DOMAIN,example.com),(DOMAIN-SUFFIX,example.org))")).toBeNull();
+    expect(validateCustomRuleValue("NOT", "((GEOIP,CN))")).toBeNull();
+
+    expect(validateCustomRuleValue("AND", "(PROCESS-NAME,tailscaled.exe),(NETWORK,UDP)")).toContain("外层括号");
+    expect(validateCustomRuleValue("AND", "((NETWORK,UDP))")).toContain("至少需要 2 个");
+    expect(validateCustomRuleValue("NOT", "((GEOIP,CN),(DST-PORT,443))")).toContain("只能包含 1 个");
+    expect(validateCustomRuleValue("AND", "((PROCESS-NAME,tailscaled.exe),(NETWORK,icmp))")).toContain("tcp 或 udp");
   });
 });

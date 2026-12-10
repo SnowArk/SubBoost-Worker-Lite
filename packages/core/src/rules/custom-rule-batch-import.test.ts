@@ -53,4 +53,21 @@ describe("batch import current selections", () => {
     expect(allocateRuleSetId("../udemy,one", [])).toBe("-udemy-one");
     expect(allocateRuleSetId("...", [])).toBe("ruleset");
   });
+
+  it("parses logical AND/OR/NOT rules without splitting commas inside parentheses", () => {
+    const result = parse(
+      [
+        "- AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP)),DIRECT",
+        "OR,((DOMAIN,example.com),(DOMAIN-SUFFIX,example.org)),Proxy",
+        "NOT,((GEOIP,CN)),",
+      ].join("\n"),
+      { defaultType: "DOMAIN-SUFFIX", defaultNoResolve: false }
+    );
+    expect(result.canImport).toBe(true);
+    expect(result.rules).toEqual([
+      { id: "", type: "AND", value: "((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP))", target: "DIRECT", noResolve: false },
+      { id: "", type: "OR", value: "((DOMAIN,example.com),(DOMAIN-SUFFIX,example.org))", target: "Proxy", noResolve: false },
+      { id: "", type: "NOT", value: "((GEOIP,CN))", target: "Proxy", noResolve: false },
+    ]);
+  });
 });

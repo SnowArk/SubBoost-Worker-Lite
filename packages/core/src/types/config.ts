@@ -248,7 +248,21 @@ export interface UserConfig {
 
 export interface CustomRule {
   id: string;
-  type: "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "IP-CIDR" | "IP-CIDR6" | "GEOIP" | "GEOSITE" | "PROCESS-NAME" | "DST-PORT" | "SRC-PORT";
+  type:
+    | "DOMAIN"
+    | "DOMAIN-SUFFIX"
+    | "DOMAIN-KEYWORD"
+    | "IP-CIDR"
+    | "IP-CIDR6"
+    | "GEOIP"
+    | "GEOSITE"
+    | "PROCESS-NAME"
+    | "DST-PORT"
+    | "SRC-PORT"
+    | "NETWORK"
+    | "AND"
+    | "OR"
+    | "NOT";
   value: string;
   target: ProxyGroupRuleTarget;
   noResolve?: boolean;

@@ -14,7 +14,15 @@ import { getEffectiveModuleRules, getModuleRuleOrderKey } from "./module-rules";
 import { createPolicyTargetResolver } from "./policy-targets";
 import { createRuleTargetActivation } from "./rule-target-activation";
 
-const MIHOMO_ONLY_CUSTOM_RULE_TYPES: ReadonlySet<string> = new Set(["GEOSITE", "GEOIP", "PROCESS-NAME"]);
+const MIHOMO_ONLY_CUSTOM_RULE_TYPES: ReadonlySet<string> = new Set([
+  "GEOSITE",
+  "GEOIP",
+  "PROCESS-NAME",
+  "NETWORK",
+  "AND",
+  "OR",
+  "NOT",
+]);
 
 /** 判断自定义规则是否依赖 Clash Meta / mihomo 扩展语法 */
 export function isMihomoOnlyCustomRule(rule: Pick<CustomRule, "type">): boolean {

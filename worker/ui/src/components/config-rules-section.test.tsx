@@ -408,6 +408,47 @@ describe("自定义完整规则", () => {
     fireEvent.click(screen.getByRole("button", { name: "删除规则 DOMAIN-SUFFIX,example.com,DIRECT" }));
     expect((lastConfig(onChange).customRules as Array<{ id: string }>).map((r) => r.id)).toEqual(["mine-2", "mine-3"]);
   });
+
+  it("支持通过单行表单与批量导入添加 AND 复合规则并在通用模式提示仅 Clash 专用", () => {
+    const { onChange } = renderSection();
+
+    fireEvent.click(screen.getByRole("combobox", { name: "新规则类型" }));
+    fireEvent.click(screen.getByRole("option", { name: "AND · 全部满足（复合）" }));
+    expect(screen.getByText(/复合规则填写带外层括号的条件表达式/u)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("新规则匹配值"), {
+      target: { value: "((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP))" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "添加规则" }));
+
+    expect(lastConfig(onChange).customRules).toEqual([
+      {
+        id: expect.any(String),
+        type: "AND",
+        value: "((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP))",
+        target: { kind: "module", id: "select" },
+      },
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "批量导入" }));
+    const batchBox = screen.getByLabelText("批量导入规则文本");
+    fireEvent.change(batchBox, {
+      target: { value: "- AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP)),DIRECT" },
+    });
+    expect(screen.getByText(/可覆盖 1 条/u)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "确认导入（1 条）" }));
+    expect(lastConfig(onChange).customRules).toEqual([
+      {
+        id: expect.any(String),
+        type: "AND",
+        value: "((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP))",
+        target: "DIRECT",
+      },
+    ]);
+
+    fireEvent.click(within(screen.getByRole("tablist", { name: "规则模式" })).getAllByRole("tab")[1]!);
+    expect(screen.getByText("仅 Clash 专用")).toBeTruthy();
+  });
 });
 
 describe("最终规则预览", () => {

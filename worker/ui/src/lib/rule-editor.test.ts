@@ -554,6 +554,8 @@ describe("custom rule validation", () => {
     [{ type: "IP-CIDR" as const, value: "300.0.2.0/24" }, "IPv4"],
     [{ type: "IP-CIDR6" as const, value: "2001:db8::/129" }, "IPv6"],
     [{ type: "DST-PORT" as const, value: "70000" }, "端口"],
+    [{ type: "NETWORK" as const, value: "icmp" }, "tcp 或 udp"],
+    [{ type: "AND" as const, value: "((NETWORK,UDP))" }, "至少需要 2 个"],
   ])("rejects %o", (input, message) => {
     expect(validateCustomRuleInput({ ...input, target: "DIRECT" }, config)).toContain(message);
   });
@@ -564,6 +566,9 @@ describe("custom rule validation", () => {
       { type: "IP-CIDR6" as const, value: "2001:db8::/32" },
       { type: "DST-PORT" as const, value: "8000-9000/443" },
       { type: "PROCESS-NAME" as const, value: "Google Chrome" },
+      { type: "NETWORK" as const, value: "udp" },
+      { type: "AND" as const, value: "((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP))" },
+      { type: "NOT" as const, value: "((GEOIP,CN))" },
     ]) {
       expect(validateCustomRuleInput({ ...input, target: "DIRECT" }, config)).toBeNull();
     }

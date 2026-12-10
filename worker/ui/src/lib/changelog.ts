@@ -37,6 +37,21 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.24.0",
+    date: "2026-12-10",
+    title: "自定义规则支持 AND / OR / NOT 复合逻辑规则与 NETWORK",
+    sections: [
+      {
+        label: "新增",
+        items: [
+          "「生成配置 → 规则 → 自定义规则」支持添加、编辑和筛选 `AND`、`OR`、`NOT` 复合逻辑规则以及 `NETWORK` 传输协议规则（例如 `AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP)),DIRECT`），校验会检查外层与子条件括号配对及参数格式。",
+          "「批量导入」与 `/api/config/custom-rules` 规则文本解析改用括号感知的顶层逗号切分，粘贴含括号表达式的 Clash 规则时不再被误拆列。",
+          "`AND` / `OR` / `NOT` / `NETWORK` 归类为「Clash 专用」扩展规则：在「通用规则」模式下自动跳过并在规则列表和预览里给出提示，切回「Clash 专用」后立即恢复生成。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.23.0",
     date: "2026-12-10",
     title: "生成配置支持按订阅单独设置",

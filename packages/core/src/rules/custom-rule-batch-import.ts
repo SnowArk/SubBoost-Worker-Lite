@@ -1,5 +1,5 @@
 import type { CustomRule, CustomRuleSet } from "@subboost/core/types/config";
-import { isCustomRuleType } from "./custom-rule-utils";
+import { isCustomRuleType, splitRuleLine } from "./custom-rule-utils";
 import { allocateRuleSetId, parseManualRuleSetUrl } from "./rule-model";
 
 type ImportRule = Omit<CustomRule, "type"> & { type: CustomRule["type"] | "RULE-SET" };
@@ -41,47 +41,13 @@ export type CustomRuleBatchImportResult = {
   canImport: boolean;
 };
 
-type SplitLineResult =
-  | { ok: true; parts: string[] }
-  | { ok: false; error: string };
-
-function splitRuleLine(rawLine: string): SplitLineResult {
-  const parts: string[] = [];
-  let current = "";
-  let quoted = false;
-
-  for (let index = 0; index < rawLine.length; index += 1) {
-    const char = rawLine[index];
-    if (char === "\"") {
-      if (quoted && rawLine[index + 1] === "\"") {
-        current += "\"";
-        index += 1;
-        continue;
-      }
-      quoted = !quoted;
-      continue;
-    }
-    if (char === "," && !quoted) {
-      parts.push(current.trim());
-      current = "";
-      continue;
-    }
-    current += char;
-  }
-
-  if (quoted) {
-    return { ok: false, error: "引号未闭合" };
-  }
-
-  parts.push(current.trim());
-  return { ok: true, parts };
-}
+type RuleBatchLine = { line?: string; skip?: string };
 
 function isCommentLine(value: string): boolean {
   return value.startsWith("#") || value.startsWith("//");
 }
 
-function normalizeImportLine(value: string): { skip?: string; line?: string } {
+function normalizeImportLine(value: string): RuleBatchLine {
   if (/^rules\s*:\s*$/i.test(value)) {
     return { skip: "rules 块标记" };
   }

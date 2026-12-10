@@ -17,6 +17,11 @@ import {
   ensureCustomRuleId,
   getCustomRuleOrderKey,
   isCustomRuleType,
+  isValidPortSpec,
+  parseIpv4ToUint32,
+  parseIpv6ToBigInt,
+  splitRuleLine,
+  validateCustomRuleValue,
 } from "@subboost/core/rules/custom-rule-utils";
 import { DEFAULT_RULE_PROVIDER_BASE_URL } from "@subboost/core/rules/metadata";
 import { normalizeRuleModelFromConfig } from "@subboost/core/rules/rule-model";
@@ -36,7 +41,6 @@ type ConfigRecord = Record<string, unknown>;
 const MODULE_BY_ID = new Map(PROXY_GROUP_MODULES.map((module) => [module.id, module]));
 const BUILTIN_POLICIES = ["DIRECT", "REJECT"] as const;
 const IPV4_CIDR_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/u;
-const PORT_SPEC_RE = /^\d{1,5}(?:-\d{1,5})?(?:\/\d{1,5}(?:-\d{1,5})?)*$/u;
 
 export type CustomRuleMergeMode = "upsert" | "append";
 export type CustomRuleInsertPosition = "top" | "bottom";
@@ -638,107 +642,7 @@ export function describeCustomRules(config: ConfigRecord): CustomRulesStateSnaps
   };
 }
 
-function parseIpv4ToUint32(value: string): number | null {
-  const parts = value.trim().split(".");
-  if (parts.length !== 4) return null;
-  let result = 0;
-  for (const part of parts) {
-    if (!/^\d{1,3}$/u.test(part)) return null;
-    const octet = Number(part);
-    if (octet < 0 || octet > 255) return null;
-    result = (result * 256 + octet) >>> 0;
-  }
-  return result >>> 0;
-}
-
-function parseIpv6ToBigInt(value: string): bigint | null {
-  let raw = value.trim().toLowerCase();
-  if (!raw || !raw.includes(":")) return null;
-  const zoneIndex = raw.indexOf("%");
-  if (zoneIndex >= 0) raw = raw.slice(0, zoneIndex);
-  if (raw.startsWith("[") && raw.endsWith("]")) raw = raw.slice(1, -1);
-
-  const doubleColonParts = raw.split("::");
-  if (doubleColonParts.length > 2) return null;
-
-  const parseSide = (side: string, allowIpv4Tail: boolean): number[] | null => {
-    if (!side) return [];
-    const tokens = side.split(":");
-    const hextets: number[] = [];
-    for (let index = 0; index < tokens.length; index += 1) {
-      const token = tokens[index];
-      if (!token) return null;
-      if (token.includes(".")) {
-        if (!allowIpv4Tail || index !== tokens.length - 1) return null;
-        const ipv4 = parseIpv4ToUint32(token);
-        if (ipv4 === null) return null;
-        hextets.push((ipv4 >>> 16) & 0xffff, ipv4 & 0xffff);
-      } else {
-        if (!/^[0-9a-f]{1,4}$/u.test(token)) return null;
-        hextets.push(Number.parseInt(token, 16));
-      }
-    }
-    return hextets;
-  };
-
-  if (doubleColonParts.length === 1) {
-    const groups = parseSide(raw, true);
-    if (!groups || groups.length !== 8) return null;
-    return groups.reduce((acc, group) => (acc << 16n) | BigInt(group), 0n);
-  }
-
-  const left = parseSide(doubleColonParts[0], false);
-  const right = parseSide(doubleColonParts[1], true);
-  if (!left || !right) return null;
-  const zeroCount = 8 - left.length - right.length;
-  if (zeroCount < 1) return null;
-  const groups = [...left, ...new Array<number>(zeroCount).fill(0), ...right];
-  return groups.reduce((acc, group) => (acc << 16n) | BigInt(group), 0n);
-}
-
-function isValidPortSpec(value: string): boolean {
-  if (!PORT_SPEC_RE.test(value)) return false;
-  return value.split("/").every((segment) => {
-    const parts = segment.split("-");
-    const start = Number(parts[0]);
-    if (!Number.isInteger(start) || start < 1 || start > 65535) return false;
-    if (parts.length === 1) return true;
-    const end = Number(parts[1]);
-    return Number.isInteger(end) && end >= start && end <= 65535;
-  });
-}
-
-function validateRuleValue(type: CustomRule["type"], rawValue: string): string | null {
-  const value = rawValue.trim();
-  if (!value) return "规则值不能为空";
-  if (value.includes(",")) return "规则值不能包含逗号";
-  if (/[\r\n]/u.test(value) || (type !== "PROCESS-NAME" && /\s/u.test(value))) {
-    return "规则值不能包含空白或换行";
-  }
-  if (type === "IP-CIDR") {
-    const match = IPV4_CIDR_RE.exec(value);
-    const valid =
-      match &&
-      match.slice(1, 5).every((part) => Number(part) <= 255) &&
-      Number(match[5]) >= 0 &&
-      Number(match[5]) <= 32;
-    if (!valid) return "IP-CIDR 需要合法的 IPv4 网段，例如 192.0.2.0/24";
-  }
-  if (type === "IP-CIDR6") {
-    const slash = value.lastIndexOf("/");
-    if (slash < 0) return "IP-CIDR6 需要合法的 IPv6 网段，例如 2001:db8::/32";
-    const addr = value.slice(0, slash);
-    const prefixText = value.slice(slash + 1);
-    const prefix = /^\d{1,3}$/u.test(prefixText) ? Number(prefixText) : -1;
-    if (prefix < 0 || prefix > 128 || parseIpv6ToBigInt(addr) === null) {
-      return "IP-CIDR6 需要合法的 IPv6 网段，例如 2001:db8::/32";
-    }
-  }
-  if ((type === "DST-PORT" || type === "SRC-PORT") && !isValidPortSpec(value)) {
-    return "端口需为 1–65535 的数字或范围，例如 443、8000-9000";
-  }
-  return null;
-}
+// IPv4/IPv6/端口基础解析与单值校验统一由 custom-rule-utils 提供，避免前后端分叉。
 
 function resolveRuleTargetInput(
   config: ConfigRecord,
@@ -877,7 +781,7 @@ function parseLinesToCandidates(
 
   const candidates: ParsedRuleCandidate[] = [];
   for (const rule of parsed.rules) {
-    const valueError = validateRuleValue(rule.type, rule.value);
+    const valueError = validateCustomRuleValue(rule.type, rule.value);
     if (valueError) {
       return { ok: false, error: `${rule.type},${rule.value}：${valueError}` };
     }
@@ -915,7 +819,7 @@ function parseStructuredCandidate(
   if (typeof item.value !== "string") {
     return { ok: false, error: `${prefix}value 必须是字符串` };
   }
-  const valueError = validateRuleValue(type, item.value);
+  const valueError = validateCustomRuleValue(type, item.value);
   if (valueError) {
     return { ok: false, error: `${prefix}${valueError}` };
   }
@@ -1183,7 +1087,11 @@ function parseDeleteLineSpec(
   const trimmed = line.trim();
   if (!trimmed) return { ok: false, error: "规则行不能为空" };
   const normalized = trimmed.startsWith("-") ? trimmed.replace(/^-\s*/, "").trim() : trimmed;
-  const parts = normalized.split(",").map((part) => part.trim());
+  const split = splitRuleLine(normalized);
+  if (!split.ok) {
+    return { ok: false, error: split.error };
+  }
+  const parts = split.parts;
   if (parts.length < 2 || parts.length > 4) {
     return { ok: false, error: `无法解析规则行：${line}` };
   }
@@ -1606,6 +1514,10 @@ function matchRuleFields(
     case "GEOIP":
     case "PROCESS-NAME":
     case "SRC-PORT":
+    case "NETWORK":
+    case "AND":
+    case "OR":
+    case "NOT":
       return "unevaluated";
   }
 }

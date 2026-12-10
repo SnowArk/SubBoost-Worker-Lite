@@ -366,4 +366,39 @@ describe("custom-rule-api", () => {
     expect(dedupeAll.state.rules.map((item) => item.id)).toEqual(["r-win", "r-keep"]);
     expect(dedupeAll.config.ruleOrder).toEqual(["custom-rule:r-win", "module:ad:category-ads-all", "custom-rule:r-keep"]);
   });
+
+  it("supports adding, matching, generating, and deleting logical AND/OR/NOT and NETWORK rules", () => {
+    const added = upsertCustomRulesInConfig(baseConfig(), {
+      lines: [
+        "- AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP)),DIRECT",
+        "NETWORK,udp,DIRECT",
+      ],
+    });
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    expect(added.added.map((item) => item.line)).toEqual([
+      "AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP)),DIRECT",
+      "NETWORK,udp,DIRECT",
+    ]);
+
+    const generated = generateRules(buildRuleOptionsFromConfig(added.config));
+    expect(generated.slice(0, 2)).toEqual([
+      "AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP)),DIRECT",
+      "NETWORK,udp,DIRECT",
+    ]);
+
+    const matchResult = matchConfigRules(added.config, { url: "https://example.com" });
+    expect(matchResult.ok).toBe(true);
+    if (!matchResult.ok) return;
+    expect(matchResult.exact).toBe(false);
+    expect(matchResult.precedingRuleSets.some((item) => item.text.startsWith("AND,"))).toBe(true);
+
+    const deleted = deleteCustomRulesFromConfig(added.config, {
+      line: "AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP)),DIRECT",
+    });
+    expect(deleted.ok).toBe(true);
+    if (!deleted.ok) return;
+    expect(deleted.deleted).toHaveLength(1);
+    expect(deleted.state.rules.map((item) => item.type)).toEqual(["NETWORK"]);
+  });
 });

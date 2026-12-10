@@ -30,6 +30,7 @@ import {
   ensureCustomRuleId,
   getCustomRuleOrderKey,
   isCustomRuleType,
+  validateCustomRuleValue,
 } from "@subboost/core/rules/custom-rule-utils";
 import { DEFAULT_RULE_PROVIDER_BASE_URL, type RuleSetInfo } from "@subboost/core/rules/metadata";
 import { allocateRuleSetId, normalizeBuiltinRuleEdits, normalizeRuleModelFromConfig } from "@subboost/core/rules/rule-model";
@@ -61,6 +62,10 @@ export const CUSTOM_RULE_TYPE_META: Record<CustomRule["type"], { label: string; 
   "PROCESS-NAME": { label: "PROCESS-NAME · 进程名", placeholder: "curl" },
   "DST-PORT": { label: "DST-PORT · 目标端口", placeholder: "443" },
   "SRC-PORT": { label: "SRC-PORT · 来源端口", placeholder: "8080" },
+  NETWORK: { label: "NETWORK · 传输协议", placeholder: "udp" },
+  AND: { label: "AND · 全部满足（复合）", placeholder: "((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP))" },
+  OR: { label: "OR · 任一满足（复合）", placeholder: "((DOMAIN,example.com),(DOMAIN-SUFFIX,example.org))" },
+  NOT: { label: "NOT · 条件取反（复合）", placeholder: "((GEOIP,CN))" },
 };
 
 /** 生成器只对 IP 网段规则追加 no-resolve，其他类型写了也会被忽略 */
@@ -1080,36 +1085,14 @@ export function isConfigChanged(draft: ConfigRecord, baseline: ConfigRecord): bo
 // 输入校验与规则库
 // ---------------------------------------------------------------------------
 
-const IPV4_CIDR = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/u;
-const PORT_SPEC = /^\d{1,5}(?:-\d{1,5})?(?:\/\d{1,5}(?:-\d{1,5})?)*$/u;
-
 export function validateCustomRuleInput(
   input: Pick<CustomRuleInput, "type" | "value"> & { target: RuleTargetValue | ProxyGroupRuleTarget },
   config: ConfigRecord,
   editingId?: string
 ): string | null {
   const value = input.value.trim();
-  if (!value) return "请填写规则值";
-  if (value.includes(",")) return "规则值不能包含逗号";
-  // 进程名可以带空格（如 Google Chrome），其他类型的值里出现空白基本都是粘贴错了
-  if (/[\r\n]/u.test(value) || (input.type !== "PROCESS-NAME" && /\s/u.test(value))) {
-    return "规则值不能包含空白或换行";
-  }
-
-  if (input.type === "IP-CIDR") {
-    const match = IPV4_CIDR.exec(value);
-    const valid = match && match.slice(1, 5).every((part) => Number(part) <= 255) && Number(match[5]) <= 32;
-    if (!valid) return "IP-CIDR 需要 IPv4 网段，例如 192.0.2.0/24";
-  }
-  if (input.type === "IP-CIDR6") {
-    const match = /^([0-9a-f:.]+)\/(\d{1,3})$/iu.exec(value);
-    if (!match || !match[1].includes(":") || Number(match[2]) > 128) {
-      return "IP-CIDR6 需要 IPv6 网段，例如 2001:db8::/32";
-    }
-  }
-  if ((input.type === "DST-PORT" || input.type === "SRC-PORT") && !isValidPortSpec(value)) {
-    return "端口需为 1–65535 的数字或范围，例如 443、8000-9000";
-  }
+  const valueError = validateCustomRuleValue(input.type, value, { emptyMessage: "请填写规则值" });
+  if (valueError) return valueError;
 
   const targetKey = stableJsonStringify(normalizeTargetForCompare(input.target));
   const duplicate = readCustomRules(config).rules.some(
@@ -1128,14 +1111,6 @@ function normalizeTargetForCompare(target: ProxyGroupRuleTarget | RuleTargetValu
       ? fromTargetValue(target)
       : target;
   return normalizeProxyGroupTargetRef(resolved) ?? (typeof resolved === "string" ? resolved.trim() : "");
-}
-
-function isValidPortSpec(value: string): boolean {
-  if (!PORT_SPEC.test(value)) return false;
-  return value.split(/[/-]/u).every((part) => {
-    const port = Number(part);
-    return port >= 1 && port <= 65535;
-  });
 }
 
 /** 规则库条目存成相对路径：跟随 ruleProviderBaseUrl，换镜像时不用逐条改 */

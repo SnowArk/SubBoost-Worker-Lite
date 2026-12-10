@@ -1,7 +1,7 @@
 # 自定义规则与分流组对外接口文档
 
-- **文档版本**：`v1.1.0`
-- **适用服务端版本**：`SubBoost Worker Lite >= 1.20.0`（`subscriptionId` 查询参数自 `1.23.0` 起支持）
+- **文档版本**：`v1.2.0`
+- **适用服务端版本**：`SubBoost Worker Lite >= 1.20.0`（`subscriptionId` 查询参数自 `1.23.0` 起支持；`NETWORK` / `AND` / `OR` / `NOT` 自 `1.24.0` 起支持）
 - **最后更新**：`2026-12-10`
 
 本文档面向浏览器扩展、桌面脚本及其他第三方集成方，说明如何通过 HTTP API 查询分流组、增删改查自定义完整规则、清理重复规则以及查询网址命中的显式规则。
@@ -301,7 +301,7 @@ Authorization: Bearer <ADMIN_TOKEN>
 
 #### 支持的规则类型
 
-`DOMAIN`、`DOMAIN-SUFFIX`、`DOMAIN-KEYWORD`、`IP-CIDR`、`IP-CIDR6`、`GEOIP`、`GEOSITE`、`PROCESS-NAME`、`DST-PORT`、`SRC-PORT`
+`DOMAIN`、`DOMAIN-SUFFIX`、`DOMAIN-KEYWORD`、`IP-CIDR`、`IP-CIDR6`、`GEOIP`、`GEOSITE`、`PROCESS-NAME`、`DST-PORT`、`SRC-PORT`、`NETWORK`、`AND`、`OR`、`NOT`
 
 #### 请求体参数
 
@@ -322,8 +322,8 @@ Authorization: Bearer <ADMIN_TOKEN>
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `type` | string | 是 | 上述 10 种规则类型之一 |
-| `value` | string | 是 | 匹配值（不可包含逗号、换行；除 `PROCESS-NAME` 外不可包含空白；`IP-CIDR` / `IP-CIDR6` 需带掩码；端口支持单端口、范围 `8000-9000` 及 `/` 组合） |
+| `type` | string | 是 | 上述 14 种规则类型之一 |
+| `value` | string | 是 | 匹配值。单条件规则不可包含逗号、换行，且除 `PROCESS-NAME` 外不可包含空白（`IP-CIDR` / `IP-CIDR6` 需带掩码；端口支持单端口、范围 `8000-9000` 及 `/` 组合；`NETWORK` 仅支持 `tcp` / `udp`）。复合规则（`AND` / `OR` / `NOT`）填写外层括号表达式，例如 `((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP))` |
 | `target` | string \| object | 否 | 目标分组或策略（未传时读取 `defaultTarget`）。支持传 `GET /api/config/proxy-groups` 返回的 `value`（如 `module:select`）、`name`（如 `🚀 节点选择`）或 `target` 对象 |
 | `noResolve` | boolean | 否 | 是否跳过 DNS 解析（仅对 `IP-CIDR` / `IP-CIDR6` 有效） |
 
@@ -574,10 +574,10 @@ Content-Type: application/json; charset=utf-8
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `input` | object | 解析后的 `url`、`host`、`port` 与 `hostType`（`domain` / `ipv4` / `ipv6`） |
-| `exact` | boolean | 为 `true` 表示排在命中规则之前不存在未判定的 `RULE-SET` / `GEOIP` / `GEOSITE` / `PROCESS-NAME` 规则，结果确定；为 `false` 表示前面存在依赖客户端本地规则库的条目 |
+| `exact` | boolean | 为 `true` 表示排在命中规则之前不存在未判定的 `RULE-SET` / `GEOIP` / `GEOSITE` / `PROCESS-NAME` / `NETWORK` / 复合逻辑规则，结果确定；为 `false` 表示前面存在依赖客户端本地状态或规则库的条目 |
 | `matched` | object | 最先命中的规则（若所有显式规则均未命中，则为 `fallback` 对应的 `MATCH` 规则） |
 | `matches` | array | 所有命中的显式规则列表（不含 `MATCH`） |
-| `precedingRuleSets` | array | 排在 `matched` 之前、服务端无法本地判定的 `RULE-SET` / `GEOIP` / `GEOSITE` / `PROCESS-NAME` 规则列表 |
+| `precedingRuleSets` | array | 排在 `matched` 之前、服务端无法本地判定的 `RULE-SET` / `GEOIP` / `GEOSITE` / `PROCESS-NAME` / `NETWORK` / 复合逻辑规则列表 |
 | `fallback` | object | 配置末尾的 `MATCH` 规则 |
 | `note` | string \| null | 当 `exact` 为 `false` 时的说明文本 |
 
@@ -751,5 +751,6 @@ Content-Type: application/json
 
 | 版本 | 日期 | 变更说明 |
 | --- | --- | --- |
+| `v1.2.0` | `2026-12-10` | 自定义规则新增支持 `NETWORK` 与 `AND` / `OR` / `NOT` 复合逻辑规则，同步更新字段校验与 `match` 判定说明 |
 | `v1.1.0` | `2026-12-10` | 全部接口新增 `subscriptionId` 查询参数，用来读写某一条订阅自己的配置；补充操作对象说明、`404` 的适用情形与实测示例 |
 | `v1.0.0` | `2026-12-08` | 初始版本，整理 `proxy-groups`、`custom-rules` 增删改查、`dedupe` 去重与 `match` 匹配接口说明及实测示例 |

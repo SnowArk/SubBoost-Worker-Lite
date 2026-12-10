@@ -21,6 +21,7 @@ import {
 import { Textarea } from "@subboost/ui/components/ui/textarea";
 import { cn } from "@subboost/ui/lib/utils";
 import { parseCustomRuleBatchImport } from "@subboost/core/rules/custom-rule-batch-import";
+import { isLogicalRuleType } from "@subboost/core/rules/custom-rule-utils";
 import {
   dedupeCustomRulesInConfig,
   inspectCustomRuleDuplicates,
@@ -680,7 +681,7 @@ export function CustomRulesCard({ config, clashMode = true, onChange }: CustomRu
       <CardContent className="space-y-3">
         {clashMode || clashOnlyCount === 0 ? null : (
           <InlineNote tone="warning">
-            {`其中 ${clashOnlyCount} 条是 GEOSITE / GEOIP / PROCESS-NAME，只有 Clash Meta / mihomo 支持，当前模式下不生成；配置本身保留，切到「Clash 专用」即恢复。`}
+            {`其中 ${clashOnlyCount} 条是 GEOSITE / GEOIP / PROCESS-NAME / NETWORK / 复合逻辑规则，只有 Clash Meta / mihomo 支持，当前模式下不生成；配置本身保留，切到「Clash 专用」即恢复。`}
           </InlineNote>
         )}
 
@@ -790,6 +791,13 @@ export function CustomRulesCard({ config, clashMode = true, onChange }: CustomRu
               </Button>
             </div>
           </div>
+
+          {isLogicalRuleType(newType) ? (
+            <p className="text-2xs leading-relaxed text-fg-45">
+              复合规则填写带外层括号的条件表达式（内层子条件不写目标分组），例如{" "}
+              <code className="font-mono">((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP))</code>。
+            </p>
+          ) : null}
 
           {matchedExisting ? (
             <InlineNote tone="warning" variant="plain">
