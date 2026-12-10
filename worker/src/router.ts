@@ -37,6 +37,7 @@ import {
   getOrGenerateSubscriptionByShortCode,
   loadSubscriptionNodes,
   previewConfig,
+  rebuildManualSourceSnapshots,
   refreshAll,
   refreshSingleSource,
   refreshSingleSubscription,
@@ -773,6 +774,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     const body = await readJsonBody(request, BODY_LIMITS.sources);
     const inputs = await validateSources(body);
     const sources = await store.saveSources(inputs);
+    await rebuildManualSourceSnapshots(pipelineDeps, sources);
     // 保存源会同步剔除订阅里指向已删除源的绑定，这里一并返回最新订阅列表供管理端立即更新。
     // 若历史订阅因密钥丢失无法解密，不能让已经成功的源保存变成 500，降级省略 subscriptions 字段即可。
     let subscriptions: SubscriptionDto[] | undefined;

@@ -146,13 +146,18 @@ describe("source node renames", () => {
     expect(body.sources[0].nodeRenames).toBeUndefined();
   });
 
-  it("lists nodes for a manual source that has no snapshot yet", async () => {
+  it("builds the snapshot on save, and still lists nodes for a manual source whose snapshot is gone", async () => {
     const h = createHarness();
     const saved = await saveSources(h, [
       { name: "手动节点", kind: "manual", manualText: `${SS}\n${SS_SECOND}` },
     ]);
     const savedBody = (await saved.json()) as { sources: Array<{ id: string }> };
     const sourceId = savedBody.sources[0].id;
+
+    // 保存即按新文本解析出快照，之后单独刷新订阅不必再等一次全部刷新
+    const afterSave = await h.store.getSnapshots([sourceId]);
+    expect(afterSave[0]?.nodes.map((node) => node.name)).toEqual(["NodeA", "NodeB"]);
+    await h.store.deleteSnapshot(sourceId);
 
     const response = await route(apiRequest(`/api/sources/${sourceId}/nodes`), h.env, h.deps);
     expect(response.status).toBe(200);

@@ -10,6 +10,7 @@ import {
   previewConfig,
   refreshAll,
   refreshSingleSource,
+  rebuildManualSourceSnapshots,
   refreshSingleSubscription,
   type PipelineDeps,
 } from "./pipeline";
@@ -741,6 +742,39 @@ describe("getOrGenerateSubscription", () => {
     const { token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
     const result = await getOrGenerateSubscription(h.deps, token);
     expect(result.kind).toBe("no-nodes");
+  });
+});
+
+describe("rebuildManualSourceSnapshots", () => {
+  it("保存自建源后快照立即按新文本重建，不必等全部刷新", async () => {
+    const h = await createHarness();
+    const [first] = await h.store.saveSources([
+      { name: "自建", kind: "manual", manualText: ssNode("OldNode", 8388) },
+    ]);
+    const fresh = await h.store.listSources();
+    await rebuildManualSourceSnapshots(h.deps, fresh);
+
+    const [updated] = await h.store.saveSources([
+      { id: first.id, name: "自建", kind: "manual", manualText: ssNode("NewNode", 8389) },
+    ]);
+    await rebuildManualSourceSnapshots(h.deps, await h.store.listSources());
+
+    const snapshots = await h.store.getSnapshots([first.id]);
+    expect(updated.id).toBe(first.id);
+    expect(snapshots[0]?.nodes.map((node) => node.name)).toEqual(["NewNode"]);
+  });
+
+  it("新文本解析不出节点时删掉旧快照，不继续下发旧节点", async () => {
+    const h = await createHarness();
+    const [source] = await h.store.saveSources([
+      { name: "自建", kind: "manual", manualText: ssNode("OldNode", 8388) },
+    ]);
+    await rebuildManualSourceSnapshots(h.deps, await h.store.listSources());
+
+    await h.store.saveSources([{ id: source.id, name: "自建", kind: "manual", manualText: "not-a-node" }]);
+    await rebuildManualSourceSnapshots(h.deps, await h.store.listSources());
+
+    expect((await h.store.getSnapshots([source.id]))[0]).toBeNull();
   });
 });
 

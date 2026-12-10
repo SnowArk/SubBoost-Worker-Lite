@@ -149,6 +149,8 @@ describe("GET /api/subscriptions/:id/nodes", () => {
     const h = createHarness();
     const [withSnapshot, withoutSnapshot] = await seedSources(h, ["机场 A", "机场 B"]);
     await putSnapshot(h, withSnapshot, [node("A1", 8388)]);
+    // 自建源保存时会生成快照，这里清掉一份来模拟快照过期或丢失
+    await h.store.deleteSnapshot(withoutSnapshot);
     const subscriptionId = await createSubscription(h, "默认订阅", [withSnapshot, withoutSnapshot]);
 
     const body = (await (await getCanvas(h, subscriptionId)).json()) as CanvasBody;

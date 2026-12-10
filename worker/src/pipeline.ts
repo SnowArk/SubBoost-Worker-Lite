@@ -1018,6 +1018,26 @@ export async function refreshAll(
 }
 
 /**
+ * 保存源之后重建自建源的快照。
+ *
+ * 自建源的节点只来自它的文本，保存时不重建快照的话，之后单独刷新订阅、打开节点画布
+ * 读到的都还是上一版文本解析出的节点，要等一次全部刷新才更新。解析失败时删掉旧快照，
+ * 避免新文本已经不合法却继续下发旧节点。
+ */
+export async function rebuildManualSourceSnapshots(deps: PipelineDeps, sources: SourceDto[]): Promise<void> {
+  const { store } = deps;
+  for (const source of sources) {
+    if (source.kind !== "manual") continue;
+    const result = await refreshSource(source, createRefreshSourceDeps(deps));
+    if (result.ok) {
+      await store.putSnapshot(result.snapshot);
+    } else {
+      await store.deleteSnapshot(source.id);
+    }
+  }
+}
+
+/**
  * 单独刷新一个源并更新其状态记录。
  * 显式针对单个源触发时不受 refreshEnabled 开关限制，方便冻结自动刷新的源手动按需更新；
  * 快照更新成功后清掉引用该源的订阅缓存，避免订阅继续命中旧节点的缓存。
