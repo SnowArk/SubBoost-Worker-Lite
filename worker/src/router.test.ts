@@ -87,7 +87,7 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.21.0" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.22.0" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(body.statusStaleAfterMs).toBe(24 * 60 * 60 * 1000);
@@ -2154,5 +2154,78 @@ describe("router 订阅入口限流与负缓存", () => {
     expect(blocked.status).toBe(429);
     expect(await blocked.text()).toBe("Too many requests");
     expect(Number(blocked.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("single source & subscription refresh routes", () => {
+  it("POST /api/sources/:id/refresh 单独刷新源并返回状态，未知源回 404，加锁回 409", async () => {
+    const h = createHarness();
+    const [source] = await h.store.saveSources([{ name: "手动源", kind: "manual", manualText: SS }]);
+
+    const ok = await route(
+      apiRequest(`/api/sources/${source.id}/refresh`, { method: "POST" }),
+      h.env,
+      h.deps
+    );
+    expect(ok.status).toBe(200);
+    const body = (await ok.json()) as { status: { sources: Array<{ sourceId: string; ok: boolean; nodeCount?: number }> } };
+    expect(body.status.sources).toEqual([{ sourceId: source.id, ok: true, nodeCount: 1 }]);
+
+    const missing = await route(
+      apiRequest("/api/sources/not-found/refresh", { method: "POST" }),
+      h.env,
+      h.deps
+    );
+    expect(missing.status).toBe(404);
+
+    await h.store.acquireLock("busy");
+    const locked = await route(
+      apiRequest(`/api/sources/${source.id}/refresh`, { method: "POST" }),
+      h.env,
+      h.deps
+    );
+    expect(locked.status).toBe(409);
+    expect(await locked.json()).toMatchObject({ code: "REFRESH_IN_PROGRESS" });
+  });
+
+  it("POST /api/subscriptions/:id/refresh 单独刷新订阅并返回状态，未知订阅回 404，加锁回 409", async () => {
+    const h = createHarness();
+    await h.store.saveSources([{ name: "手动源", kind: "manual", manualText: SS }]);
+    const { dto } = await h.store.createSubscription({ name: "默认订阅", sourceIds: [] });
+
+    await route(
+      apiRequest(`/api/sources/${(await h.store.listSources())[0].id}/refresh`, { method: "POST" }),
+      h.env,
+      h.deps
+    );
+
+    const ok = await route(
+      apiRequest(`/api/subscriptions/${dto.id}/refresh`, { method: "POST" }),
+      h.env,
+      h.deps
+    );
+    expect(ok.status).toBe(200);
+    const body = (await ok.json()) as {
+      status: { subscriptions: Array<{ subscriptionId: string; ok: boolean; nodeCount?: number }> };
+    };
+    expect(body.status.subscriptions).toEqual([
+      { subscriptionId: dto.id, ok: true, nodeCount: 1, filteredCount: 0 },
+    ]);
+
+    const missing = await route(
+      apiRequest("/api/subscriptions/not-found/refresh", { method: "POST" }),
+      h.env,
+      h.deps
+    );
+    expect(missing.status).toBe(404);
+
+    await h.store.acquireLock("busy");
+    const locked = await route(
+      apiRequest(`/api/subscriptions/${dto.id}/refresh`, { method: "POST" }),
+      h.env,
+      h.deps
+    );
+    expect(locked.status).toBe(409);
+    expect(await locked.json()).toMatchObject({ code: "REFRESH_IN_PROGRESS" });
   });
 });

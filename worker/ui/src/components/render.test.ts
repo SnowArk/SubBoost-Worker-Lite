@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.21.0" },
+  app: { name: "SubBoost Lite", version: "1.22.0" },
   sources: [
     {
       id: "s1",
@@ -94,7 +94,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.21.0");
+    expect(html).toContain("v1.22.0");
     expect(html).toContain("content");
   });
 
@@ -129,6 +129,8 @@ describe("admin UI rendering", () => {
       React.createElement(StatusPanel, { state: STATE, onRefresh: noopAsync, refreshing: false })
     );
     expect(html).toContain("刷新状态");
+    expect(html).toContain("全部刷新");
+    expect(html).not.toContain("立即刷新");
     expect(html).toContain("机场 A");
     expect(html).toContain("默认订阅");
     expect(html).toContain("12");
@@ -138,6 +140,40 @@ describe("admin UI rendering", () => {
     // 源行讲抓取结果，订阅行讲写入结果，文案必须能区分两者
     expect(html).toContain("已获取到 12 个节点");
     expect(html).toContain("已写入 12 个节点");
+  });
+
+  it("renders per-source and per-subscription refresh buttons and omits deleted entries", () => {
+    const withDeleted = {
+      ...STATE,
+      status: {
+        ...STATE.status!,
+        sources: [
+          ...STATE.status!.sources,
+          { sourceId: "deleted-source", ok: true, nodeCount: 1 },
+        ],
+        subscriptions: [
+          ...STATE.status!.subscriptions,
+          { subscriptionId: "deleted-sub", ok: true, nodeCount: 1 },
+        ],
+      },
+    };
+    const html = renderToStaticMarkup(
+      React.createElement(StatusPanel, {
+        state: withDeleted,
+        onRefresh: noopAsync,
+        refreshing: false,
+        onRefreshSource: noopAsync,
+        onRefreshSubscription: noopAsync,
+        refreshingTarget: { kind: "source", id: "s1" },
+      })
+    );
+    expect(html).toContain('aria-label="刷新源 机场 A"');
+    expect(html).toContain('aria-label="刷新源 手动节点"');
+    expect(html).toContain('aria-label="刷新订阅 默认订阅"');
+    expect(html).toContain("尚未刷新");
+    expect(html).not.toContain('aria-label="刷新源 deleted-source"');
+    expect(html).not.toContain('aria-label="刷新订阅 deleted-sub"');
+    expect(html).toContain('aria-busy="true"');
   });
 
   it("surfaces a failing source inline instead of hiding it in a column", () => {

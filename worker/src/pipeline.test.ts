@@ -9,6 +9,8 @@ import {
   normalizeConfigForGeneration,
   previewConfig,
   refreshAll,
+  refreshSingleSource,
+  refreshSingleSubscription,
   type PipelineDeps,
 } from "./pipeline";
 import { createStore, snapshotKey } from "./store";
@@ -1819,5 +1821,163 @@ describe("监控源（kind: monitor）", () => {
       "日本 01 ｜ 50G/500G",
       "新加坡 01 ｜ 25G/250G",
     ]);
+  });
+});
+
+describe("refreshSingleSource & refreshSingleSubscription", () => {
+  let h: Harness;
+
+  beforeEach(async () => {
+    h = await createHarness();
+  });
+
+  it("refreshSingleSource 只刷新指定源并清掉关联订阅缓存，不影响其他源和订阅状态", async () => {
+    let remoteARound = 1;
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url === "https://a.example.com/sub") {
+        return okResponse(base64Subscription([ssNode(`a-v${remoteARound}`, 8388), ssNode("a-extra", 8389)]));
+      }
+      return okResponse(base64Subscription([ssNode("b-v1", 8390)]));
+    });
+    h.deps.fetchText = fetchImpl as unknown as PipelineDeps["fetchText"];
+
+    const [sourceA, sourceB] = await h.store.saveSources([
+      { name: "源 A", kind: "remote", url: "https://a.example.com/sub" },
+      { name: "源 B", kind: "remote", url: "https://b.example.com/sub" },
+    ]);
+    const subA = await h.store.createSubscription({ name: "仅 A", sourceIds: [sourceA.id] });
+    const subB = await h.store.createSubscription({ name: "仅 B", sourceIds: [sourceB.id] });
+
+    await refreshAll(h.deps, { trigger: "manual" });
+    expect(await h.store.getCache(subA.dto.id)).not.toBeNull();
+    expect(await h.store.getCache(subB.dto.id)).not.toBeNull();
+
+    fetchImpl.mockClear();
+    remoteARound = 2;
+    const t2 = Date.parse("2026-10-12T02:00:00.000Z");
+    h.clock.set([t2, t2]);
+
+    const result = await refreshSingleSource(h.deps, { sourceId: sourceA.id, trigger: "manual" });
+    expect("status" in result).toBe(true);
+    if (!("status" in result)) return;
+
+    // 只请求了源 A，没有请求源 B
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).toHaveBeenCalledWith("https://a.example.com/sub", expect.anything());
+
+    // 源 A 快照已更新，关联订阅 A 的缓存已被清掉；无关订阅 B 的缓存与状态保留
+    const snapshotA = await h.store.getSnapshot(sourceA.id);
+    expect(snapshotA?.nodes.map((node) => node.name)).toEqual(["a-v2", "a-extra"]);
+    expect(await h.store.getCache(subA.dto.id)).toBeNull();
+    expect(await h.store.getCache(subB.dto.id)).not.toBeNull();
+    expect(result.status.sources).toEqual([
+      { sourceId: sourceA.id, ok: true, nodeCount: 2 },
+      { sourceId: sourceB.id, ok: true, nodeCount: 1 },
+    ]);
+    expect(result.status.subscriptions).toHaveLength(2);
+    expect(result.status.lastSuccessAt).toBe("2026-10-12T02:00:00.000Z");
+    await expect(h.store.acquireLock("after")).resolves.toBe(true);
+  });
+
+  it("refreshSingleSource 对关闭自动刷新的源仍会显式刷新", async () => {
+    h.deps.fetchText = vi.fn(async () =>
+      okResponse(base64Subscription([ssNode("frozen-updated", 8388)]))
+    ) as unknown as PipelineDeps["fetchText"];
+
+    const [frozen] = await h.store.saveSources([
+      { name: "冻结源", kind: "remote", url: "https://frozen.example.com/sub", refreshEnabled: false },
+    ]);
+
+    const all = await refreshAll(h.deps, { trigger: "manual" });
+    expect("status" in all && all.status.sources[0]).toEqual({
+      sourceId: frozen.id,
+      ok: true,
+      skipped: true,
+    });
+
+    const single = await refreshSingleSource(h.deps, { sourceId: frozen.id, trigger: "manual" });
+    expect("status" in single).toBe(true);
+    if (!("status" in single)) return;
+    expect(single.status.sources[0]).toEqual({
+      sourceId: frozen.id,
+      ok: true,
+      nodeCount: 1,
+    });
+  });
+
+  it("refreshSingleSource 在源不存在或锁被占用时返回对应结果并正确管理锁", async () => {
+    const missing = await refreshSingleSource(h.deps, { sourceId: "non-existent", trigger: "manual" });
+    expect(missing).toEqual({ notFound: true });
+    await expect(h.store.acquireLock("next")).resolves.toBe(true);
+
+    const locked = await refreshSingleSource(h.deps, { sourceId: "non-existent", trigger: "manual" });
+    expect(locked).toEqual({ skipped: "locked" });
+  });
+
+  it("refreshSingleSubscription 仅重新生成目标订阅而不触发上游抓取", async () => {
+    const fetchImpl = vi.fn(async () =>
+      okResponse(base64Subscription([ssNode("node-a", 8388)]))
+    );
+    h.deps.fetchText = fetchImpl as unknown as PipelineDeps["fetchText"];
+
+    const [sourceA] = await h.store.saveSources([
+      { name: "源 A", kind: "remote", url: "https://a.example.com/sub" },
+    ]);
+    await refreshAll(h.deps, { trigger: "manual" });
+
+    // 新建一条订阅（尚未在 status.subscriptions 里记录），单独刷新它
+    const created = await h.store.createSubscription({ name: "新订阅", sourceIds: [sourceA.id] });
+    fetchImpl.mockClear();
+    const t3 = Date.parse("2026-10-12T03:00:00.000Z");
+    h.clock.set([t3, t3]);
+
+    const result = await refreshSingleSubscription(h.deps, {
+      subscriptionId: created.dto.id,
+      trigger: "manual",
+    });
+    expect("status" in result).toBe(true);
+    if (!("status" in result)) return;
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(await h.store.getCache(created.dto.id)).not.toBeNull();
+    expect(result.status.subscriptions).toEqual([
+      { subscriptionId: created.dto.id, ok: true, nodeCount: 1, filteredCount: 0 },
+    ]);
+    expect(result.status.sources).toEqual([{ sourceId: sourceA.id, ok: true, nodeCount: 1 }]);
+    expect(result.status.lastSuccessAt).toBe("2026-10-12T03:00:00.000Z");
+    await expect(h.store.acquireLock("after")).resolves.toBe(true);
+  });
+
+  it("refreshSingleSubscription 在目标订阅无可用节点时写入失败状态", async () => {
+    const [sourceA] = await h.store.saveSources([
+      { name: "空远程源", kind: "remote", url: "https://empty.example.com/sub" },
+    ]);
+    const created = await h.store.createSubscription({ name: "空订阅", sourceIds: [sourceA.id] });
+
+    const result = await refreshSingleSubscription(h.deps, {
+      subscriptionId: created.dto.id,
+      trigger: "manual",
+    });
+    expect("status" in result).toBe(true);
+    if (!("status" in result)) return;
+    expect(result.status.ok).toBe(false);
+    expect(result.status.subscriptions).toEqual([
+      { subscriptionId: created.dto.id, ok: false, error: "no-nodes" },
+    ]);
+  });
+
+  it("refreshSingleSubscription 在订阅不存在或锁被占用时返回对应结果", async () => {
+    const missing = await refreshSingleSubscription(h.deps, {
+      subscriptionId: "non-existent",
+      trigger: "manual",
+    });
+    expect(missing).toEqual({ notFound: true });
+    await expect(h.store.acquireLock("held")).resolves.toBe(true);
+
+    const locked = await refreshSingleSubscription(h.deps, {
+      subscriptionId: "non-existent",
+      trigger: "manual",
+    });
+    expect(locked).toEqual({ skipped: "locked" });
   });
 });

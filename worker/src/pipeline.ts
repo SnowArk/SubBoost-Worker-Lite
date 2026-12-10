@@ -817,6 +817,99 @@ async function recordGenerationError(
   }
 }
 
+function upsertStatusEntry<T>(
+  items: ReadonlyArray<T>,
+  next: T,
+  getId: (item: T) => string
+): T[] {
+  const targetId = getId(next);
+  let replaced = false;
+  const result = items.map((item) => {
+    if (getId(item) !== targetId) return item;
+    replaced = true;
+    return next;
+  });
+  return replaced ? result : [...result, next];
+}
+
+function buildRefreshStatusRecord(params: {
+  startedAt: Date;
+  finishedAt: Date;
+  trigger: "cron" | "manual";
+  previous: StatusRecord | null;
+  sources: SourceRefreshStatus[];
+  subscriptions: SubscriptionRefreshStatus[];
+}): StatusRecord {
+  const allOk =
+    params.sources.every((item) => item.ok) && params.subscriptions.every((item) => item.ok);
+  const startedIso = params.startedAt.toISOString();
+  return {
+    lastRunAt: startedIso,
+    lastTrigger: params.trigger,
+    durationMs: Math.max(0, params.finishedAt.getTime() - params.startedAt.getTime()),
+    ok: allOk,
+    ...(allOk
+      ? { lastSuccessAt: startedIso }
+      : params.previous?.lastSuccessAt
+        ? { lastSuccessAt: params.previous.lastSuccessAt }
+        : {}),
+    sources: params.sources,
+    subscriptions: params.subscriptions,
+  };
+}
+
+async function generateSubscriptionStatus(
+  deps: PipelineDeps,
+  sub: StoredSubscription
+): Promise<SubscriptionRefreshStatus> {
+  try {
+    const generated = await generateSubscription(deps, sub, { onDemand: false });
+    if (generated.kind === "ok") {
+      return {
+        subscriptionId: sub.id,
+        ok: true,
+        nodeCount: generated.cache.nodeCount,
+        filteredCount: generated.filteredCount,
+      };
+    }
+    return {
+      subscriptionId: sub.id,
+      ok: false,
+      error: "no-nodes",
+    };
+  } catch (err) {
+    return {
+      subscriptionId: sub.id,
+      ok: false,
+      error: sanitizeErrorMessage(err instanceof Error ? err.message : String(err)),
+    };
+  }
+}
+
+async function persistRefreshFailureStatus(
+  deps: PipelineDeps,
+  startedAt: Date,
+  trigger: "cron" | "manual",
+  previous: StatusRecord | null,
+  err: unknown
+): Promise<void> {
+  const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
+  try {
+    await deps.store.putStatus({
+      lastRunAt: startedAt.toISOString(),
+      lastTrigger: trigger,
+      durationMs: Math.max(0, deps.now().getTime() - startedAt.getTime()),
+      ok: false,
+      error: message,
+      ...(previous?.lastSuccessAt ? { lastSuccessAt: previous.lastSuccessAt } : {}),
+      sources: previous?.sources ?? [],
+      subscriptions: previous?.subscriptions ?? [],
+    });
+  } catch {
+    // 状态写入失败不应掩盖原始错误
+  }
+}
+
 export async function refreshAll(
   deps: PipelineDeps,
   opts: { trigger: "cron" | "manual" }
@@ -874,64 +967,152 @@ export async function refreshAll(
 
     const subscriptionStatuses: SubscriptionRefreshStatus[] = [];
     for (const sub of subs) {
-      try {
-        const generated = await generateSubscription(deps, sub, { onDemand: false });
-        if (generated.kind === "ok") {
-          subscriptionStatuses.push({
-            subscriptionId: sub.id,
-            ok: true,
-            nodeCount: generated.cache.nodeCount,
-            filteredCount: generated.filteredCount,
-          });
-        } else {
-          subscriptionStatuses.push({
-            subscriptionId: sub.id,
-            ok: false,
-            error: "no-nodes",
-          });
-        }
-      } catch (err) {
-        subscriptionStatuses.push({
-          subscriptionId: sub.id,
-          ok: false,
-          error: sanitizeErrorMessage(err instanceof Error ? err.message : String(err)),
-        });
-      }
+      subscriptionStatuses.push(await generateSubscriptionStatus(deps, sub));
     }
 
-    const allOk =
-      sourceStatuses.every((item) => item.ok) && subscriptionStatuses.every((item) => item.ok);
-    const status: StatusRecord = {
-      lastRunAt: startedAt.toISOString(),
-      lastTrigger: opts.trigger,
-      durationMs: Math.max(0, deps.now().getTime() - startedMs),
-      ok: allOk,
-      ...(allOk
-        ? { lastSuccessAt: startedAt.toISOString() }
-        : previous?.lastSuccessAt
-          ? { lastSuccessAt: previous.lastSuccessAt }
-          : {}),
+    const status = buildRefreshStatusRecord({
+      startedAt,
+      finishedAt: deps.now(),
+      trigger: opts.trigger,
+      previous,
       sources: sourceStatuses,
       subscriptions: subscriptionStatuses,
-    };
+    });
     await store.putStatus(status);
     return { status };
   } catch (err) {
-    const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
-    try {
-      await store.putStatus({
-        lastRunAt: startedAt.toISOString(),
-        lastTrigger: opts.trigger,
-        durationMs: Math.max(0, deps.now().getTime() - startedMs),
+    await persistRefreshFailureStatus(deps, startedAt, opts.trigger, previous, err);
+    throw err;
+  } finally {
+    await store.releaseLock(owner);
+  }
+}
+
+/**
+ * 单独刷新一个源并更新其状态记录。
+ * 显式针对单个源触发时不受 refreshEnabled 开关限制，方便冻结自动刷新的源手动按需更新；
+ * 快照更新成功后清掉引用该源的订阅缓存，避免订阅继续命中旧节点的缓存。
+ */
+export async function refreshSingleSource(
+  deps: PipelineDeps,
+  opts: { sourceId: string; trigger: "manual" }
+): Promise<{ status: StatusRecord } | { skipped: "locked" } | { notFound: true }> {
+  const { store } = deps;
+  const owner = `${opts.trigger}-source-${opts.sourceId}-${deps.now().toISOString()}`;
+  const acquired = await store.acquireLock(owner);
+  if (!acquired) return { skipped: "locked" };
+
+  const startedAt = deps.now();
+  let previous: StatusRecord | null = null;
+
+  try {
+    const sources = await store.listSources();
+    const target = sources.find((item) => item.id === opts.sourceId);
+    if (!target) return { notFound: true };
+
+    previous = await store.getStatus();
+    const result = await refreshSource(target, createRefreshSourceDeps(deps));
+
+    let nextSourceStatus: SourceRefreshStatus;
+    if (result.ok) {
+      try {
+        await store.putSnapshot(result.snapshot);
+        nextSourceStatus = {
+          sourceId: target.id,
+          ok: true,
+          nodeCount: result.snapshot.nodeCount,
+        };
+        const [{ config }, subs] = await Promise.all([
+          store.getConfig(),
+          store.listStoredSubscriptions(),
+        ]);
+        for (const sub of subs) {
+          const chains = selectSubscriptionChains(config, sub);
+          const used = targetSources(sub, sources, collectChainSourceIds(chains));
+          if (!used.some((item) => item.id === target.id)) continue;
+          try {
+            await store.deleteCache(sub.id);
+          } catch {
+            // 清缓存失败不影响源刷新结果
+          }
+        }
+      } catch (err) {
+        nextSourceStatus = {
+          sourceId: target.id,
+          ok: false,
+          error: sanitizeErrorMessage(err instanceof Error ? err.message : String(err)),
+        };
+      }
+    } else {
+      nextSourceStatus = {
+        sourceId: target.id,
         ok: false,
-        error: message,
-        ...(previous?.lastSuccessAt ? { lastSuccessAt: previous.lastSuccessAt } : {}),
-        sources: previous?.sources ?? [],
-        subscriptions: previous?.subscriptions ?? [],
-      });
-    } catch {
-      // 状态写入失败不应掩盖原始错误
+        error: result.error,
+      };
     }
+
+    const sourceStatuses = upsertStatusEntry(
+      previous?.sources ?? [],
+      nextSourceStatus,
+      (item) => item.sourceId
+    );
+    const status = buildRefreshStatusRecord({
+      startedAt,
+      finishedAt: deps.now(),
+      trigger: opts.trigger,
+      previous,
+      sources: sourceStatuses,
+      subscriptions: previous?.subscriptions ?? [],
+    });
+    await store.putStatus(status);
+    return { status };
+  } catch (err) {
+    await persistRefreshFailureStatus(deps, startedAt, opts.trigger, previous, err);
+    throw err;
+  } finally {
+    await store.releaseLock(owner);
+  }
+}
+
+/**
+ * 单独刷新一条订阅：基于当前已有快照重新生成订阅缓存并更新其状态记录。
+ */
+export async function refreshSingleSubscription(
+  deps: PipelineDeps,
+  opts: { subscriptionId: string; trigger: "manual" }
+): Promise<{ status: StatusRecord } | { skipped: "locked" } | { notFound: true }> {
+  const { store } = deps;
+  const owner = `${opts.trigger}-sub-${opts.subscriptionId}-${deps.now().toISOString()}`;
+  const acquired = await store.acquireLock(owner);
+  if (!acquired) return { skipped: "locked" };
+
+  const startedAt = deps.now();
+  let previous: StatusRecord | null = null;
+
+  try {
+    const subs = await store.listStoredSubscriptions();
+    const target = subs.find((item) => item.id === opts.subscriptionId);
+    if (!target) return { notFound: true };
+
+    previous = await store.getStatus();
+    const nextSubStatus = await generateSubscriptionStatus(deps, target);
+    const subscriptionStatuses = upsertStatusEntry(
+      previous?.subscriptions ?? [],
+      nextSubStatus,
+      (item) => item.subscriptionId
+    );
+    const status = buildRefreshStatusRecord({
+      startedAt,
+      finishedAt: deps.now(),
+      trigger: opts.trigger,
+      previous,
+      sources: previous?.sources ?? [],
+      subscriptions: subscriptionStatuses,
+    });
+    await store.putStatus(status);
+    return { status };
+  } catch (err) {
+    await persistRefreshFailureStatus(deps, startedAt, opts.trigger, previous, err);
     throw err;
   } finally {
     await store.releaseLock(owner);

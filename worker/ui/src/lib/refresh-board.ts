@@ -16,6 +16,8 @@ export type RefreshEntry = {
   kind: "source" | "subscription";
   ok: boolean;
   skipped?: boolean;
+  /** 尚未出现在最近一次刷新记录中（例如新建订阅或尚未执行首次刷新） */
+  pending?: boolean;
   /** 缺失时按 0 处理，避免总数计算里出现 NaN */
   nodeCount: number;
   error?: string;

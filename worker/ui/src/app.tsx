@@ -7,7 +7,7 @@ import { AppShell, type AppNavItem } from "./components/app-shell";
 import { ConfigPanel } from "./components/config-panel";
 import { DashboardPanel } from "./components/dashboard-panel";
 import { SourcesPanel } from "./components/sources-panel";
-import { StatusPanel } from "./components/status-panel";
+import { StatusPanel, type RefreshTarget } from "./components/status-panel";
 import { SubscriptionsPanel, type SubscriptionUpdatePatch } from "./components/subscriptions-panel";
 import { DemoBanner } from "./components/demo-banner";
 import { TokenGate } from "./components/token-gate";
@@ -98,6 +98,7 @@ export function App() {
   const [dataVersion, setDataVersion] = React.useState(0);
   const [loading, setLoading] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(false);
+  const [refreshingTarget, setRefreshingTarget] = React.useState<RefreshTarget | null>(null);
   /** 自动刷新是否已在跑：连续保存时不再叠一轮，避免撞上服务端的刷新锁 */
   const refreshingRef = React.useRef(false);
   /** 刷新期间又保存了一次：等当前这轮结束后补跑，别把后一次改动落下 */
@@ -355,6 +356,59 @@ export function App() {
   );
 
   /**
+   * 单独刷新单个源或单条订阅，并把最新的刷新状态写回内存。
+   */
+  const handleRefreshEntry = React.useCallback(
+    async (kind: RefreshTarget["kind"], id: string): Promise<void> => {
+      setRefreshingTarget({ kind, id });
+      try {
+        const path =
+          kind === "source"
+            ? `/api/sources/${encodeURIComponent(id)}/refresh`
+            : `/api/subscriptions/${encodeURIComponent(id)}/refresh`;
+        const result = await client.send<StatusResponse>("POST", path);
+        setState((current) => (current ? { ...current, status: result.status } : current));
+        setDataVersion((current) => current + 1);
+        const entryStatus =
+          kind === "source"
+            ? result.status.sources.find((item) => item.sourceId === id)
+            : result.status.subscriptions.find((item) => item.subscriptionId === id);
+        if (entryStatus && !entryStatus.ok) {
+          toast({
+            variant: "destructive",
+            title: "刷新失败",
+            description: entryStatus.error || "请检查配置或上游状态后重试。",
+          });
+        } else {
+          toast({ variant: "success", title: "刷新完成" });
+        }
+      } catch (err) {
+        if (isAbortError(err)) return;
+        const message = err instanceof Error ? err.message : "刷新失败";
+        const inProgress = message.includes("刷新进行中");
+        toast({
+          variant: inProgress ? "warning" : "destructive",
+          title: inProgress ? "刷新进行中" : "刷新失败",
+          description: inProgress ? "上一轮刷新还没结束，请稍后再试。" : message,
+        });
+      } finally {
+        setRefreshingTarget(null);
+      }
+    },
+    [client, toast]
+  );
+
+  const handleRefreshSource = React.useCallback(
+    (sourceId: string) => handleRefreshEntry("source", sourceId),
+    [handleRefreshEntry]
+  );
+
+  const handleRefreshSubscription = React.useCallback(
+    (subscriptionId: string) => handleRefreshEntry("subscription", subscriptionId),
+    [handleRefreshEntry]
+  );
+
+  /**
    * 保存源之后自动跑一轮刷新，用户不用再回页头手动点一次。
    * handleRefresh 已在内部消化失败；这里只负责合并连续保存，避免撞上服务端的刷新锁。
    */
@@ -604,7 +658,7 @@ export function App() {
         activeNav={page}
         onNavigate={navigate}
         onRefresh={state ? () => void handleRefresh().catch(() => {}) : undefined}
-        refreshing={refreshing}
+        refreshing={refreshing || refreshingTarget !== null}
         updateNotice={updateNotice}
         onDismissUpdate={handleDismissUpdate}
       >
@@ -629,7 +683,7 @@ export function App() {
                 state={state}
                 stats={stats}
                 statsLoading={statsLoading}
-                refreshing={refreshing}
+                refreshing={refreshing || refreshingTarget !== null}
                 onRefresh={handleRefresh}
                 onNavigate={navigate}
                 onLoadNodes={handleLoadNodes}
@@ -661,7 +715,16 @@ export function App() {
               />
             ) : null}
             {page === "status" ? (
-              <StatusPanel state={state} onRefresh={handleRefresh} refreshing={refreshing} onReorderSources={handleReorderSources} onReorderSubscriptions={handleReorderSubscriptions} />
+              <StatusPanel
+                state={state}
+                onRefresh={handleRefresh}
+                refreshing={refreshing}
+                onRefreshSource={handleRefreshSource}
+                onRefreshSubscription={handleRefreshSubscription}
+                refreshingTarget={refreshingTarget}
+                onReorderSources={handleReorderSources}
+                onReorderSubscriptions={handleReorderSubscriptions}
+              />
             ) : null}
             {page === "config" ? (
               <ConfigPanel

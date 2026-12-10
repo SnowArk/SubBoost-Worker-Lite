@@ -118,6 +118,28 @@ function stubApi(
       if (status !== 200) return jsonResponse({ error: "刷新失败" }, status);
       return jsonResponse({ status: REFRESHED_STATUS });
     }
+    const sourceRefresh = /^\/api\/sources\/([^/]+)\/refresh$/.exec(path);
+    if (sourceRefresh && method === "POST") {
+      const sourceId = decodeURIComponent(sourceRefresh[1]);
+      return jsonResponse({
+        status: {
+          ...REFRESHED_STATUS,
+          sources: [{ sourceId, ok: true, nodeCount: 5 }],
+          subscriptions: state.status?.subscriptions ?? [],
+        },
+      });
+    }
+    const subRefresh = /^\/api\/subscriptions\/([^/]+)\/refresh$/.exec(path);
+    if (subRefresh && method === "POST") {
+      const subscriptionId = decodeURIComponent(subRefresh[1]);
+      return jsonResponse({
+        status: {
+          ...REFRESHED_STATUS,
+          sources: state.status?.sources ?? [],
+          subscriptions: [{ subscriptionId, ok: true, nodeCount: 6, filteredCount: 1 }],
+        },
+      });
+    }
     return jsonResponse({ error: "not found" }, 404);
   });
   vi.stubGlobal("fetch", fetchImpl);
@@ -271,5 +293,35 @@ describe("删除源后订阅绑定立即同步", () => {
     expect(
       within(dialog).getByRole("button", { name: /示例源 B/u }).getAttribute("aria-pressed")
     ).toBe("true");
+  });
+});
+
+describe("刷新状态页面单独刷新与全部刷新", () => {
+  it("支持单独刷新源和订阅，并将页卡右上角按钮命名为全部刷新", async () => {
+    window.location.hash = "#/status";
+    const api = stubApi({ state: { ...STATE, status: REFRESHED_STATUS } });
+    render(
+      <>
+        <App />
+        <Toaster />
+      </>
+    );
+
+    expect(await screen.findByRole("button", { name: "全部刷新" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新源 示例源 A" }));
+    await waitFor(() =>
+      expect(api.calls).toContainEqual({ method: "POST", path: "/api/sources/s1/refresh" })
+    );
+    await waitFor(() => expect(screen.getByText("已获取到 5 个节点")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新订阅 默认订阅" }));
+    await waitFor(() =>
+      expect(api.calls).toContainEqual({ method: "POST", path: "/api/subscriptions/sub1/refresh" })
+    );
+    await waitFor(() => expect(screen.getByText("已写入 6 个节点，1 个已过滤")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "全部刷新" }));
+    await waitFor(() => expect(api.refreshes()).toHaveLength(1));
   });
 });

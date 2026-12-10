@@ -4,6 +4,7 @@ import { Icon } from "@subboost/ui/components/ui/icon";
 import { Badge } from "@subboost/ui/components/ui/badge";
 import { EmptyState } from "@subboost/ui/components/ui/empty-state";
 import { Card, CardContent, CardHeader, CardTitle } from "@subboost/ui/components/ui/card";
+import { IconButton } from "@subboost/ui/components/ui/icon-button";
 import { InlineNote } from "@subboost/ui/components/ui/inline-note";
 import { LoadingButton } from "@subboost/ui/motion/loading-button";
 import { GrowBar } from "@subboost/ui/motion/grow-bar";
@@ -16,10 +17,18 @@ import { buildRefreshBoard, type RefreshEntry, type RefreshTone } from "../lib/r
 import { describeStatusStaleness } from "../lib/status-staleness";
 import type { AppState } from "../lib/types";
 
+export type RefreshTarget = {
+  kind: "source" | "subscription";
+  id: string;
+};
+
 export type StatusPanelProps = {
   state: AppState;
   onRefresh: () => Promise<void>;
   refreshing: boolean;
+  onRefreshSource?: (sourceId: string) => Promise<void>;
+  onRefreshSubscription?: (subscriptionId: string) => Promise<void>;
+  refreshingTarget?: RefreshTarget | null;
   onReorderSources?: (ids: string[]) => Promise<void>;
   onReorderSubscriptions?: (ids: string[]) => Promise<void>;
 };
@@ -56,19 +65,55 @@ function Metric({ label, value, hint }: { label: string; value: string; hint?: s
 }
 
 
+function mergePendingEntries(
+  recorded: RefreshEntry[],
+  entities: ReadonlyArray<{ id: string; name: string }>,
+  kind: RefreshEntry["kind"]
+): RefreshEntry[] {
+  const recordedIds = new Set(recorded.map((item) => item.id));
+  const extras: RefreshEntry[] = entities
+    .filter((entity) => !recordedIds.has(entity.id))
+    .map((entity) => ({
+      id: entity.id,
+      name: entity.name,
+      kind,
+      ok: true,
+      pending: true,
+      nodeCount: 0,
+    }));
+  return orderRefreshEntries(
+    [...recorded, ...extras],
+    entities.map((entity) => entity.id)
+  );
+}
+
 /**
- * 一条结果：状态点 + 名称 + 结果文字。
+ * 一条结果：状态点 + 名称 + 结果文字 + 单项刷新按钮。
  *
  * 源行讲「抓到多少」，订阅行讲「写入多少、多少没写进去」，两者都不是占比，
  * 所以行内不再放任何条形；整体成功/失败的结论由顶部汇总条表达。
  */
-function EntryRow({ entry, disabled = false }: { entry: RefreshEntry; disabled?: boolean }) {
+function EntryRow({
+  entry,
+  disabled = false,
+  canRefresh = false,
+  entryRefreshing = false,
+  refreshDisabled = false,
+  onRefreshEntry,
+}: {
+  entry: RefreshEntry;
+  disabled?: boolean;
+  canRefresh?: boolean;
+  entryRefreshing?: boolean;
+  refreshDisabled?: boolean;
+  onRefreshEntry?: () => void;
+}) {
   return (
     <SortableItem id={entry.id} label={entry.name} disabled={disabled}>
       <div
         className={cn(
           "group rounded-xl border py-2.5 pl-9 pr-3 transition-[border-color,background-color] duration-200",
-          entry.skipped
+          entry.pending || entry.skipped
             ? "border-ink/10 bg-ink/[0.02]"
             : entry.ok
               ? "border-ink/10 bg-ink/[0.03]"
@@ -76,34 +121,59 @@ function EntryRow({ entry, disabled = false }: { entry: RefreshEntry; disabled?:
         )}
       >
         <SortableHandle />
-        <div className="flex items-center gap-2.5">
-          <span
-            aria-hidden="true"
-            className={cn(
-              "h-1.5 w-1.5 shrink-0 rounded-full",
-              entry.skipped ? "bg-fg-35" : entry.ok ? "bg-emerald-400" : "bg-red-400"
+        <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2.5">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <span
+              aria-hidden="true"
+              className={cn(
+                "h-1.5 w-1.5 shrink-0 rounded-full",
+                entry.pending || entry.skipped ? "bg-fg-35" : entry.ok ? "bg-emerald-400" : "bg-red-400"
+              )}
+            />
+            <span
+              className={cn(
+                "min-w-0 flex-1 truncate text-sm",
+                entry.pending || entry.skipped ? "text-fg-45" : "text-fg-80"
+              )}
+            >
+              {entry.name}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center justify-end gap-2">
+            {entry.pending ? (
+              <Badge variant="secondary" className="shrink-0">
+                尚未刷新
+              </Badge>
+            ) : entry.skipped ? (
+              <Badge variant="secondary" className="shrink-0">
+                跳过
+              </Badge>
+            ) : entry.kind === "subscription" ? (
+              <span className="shrink-0 text-xs tabular-nums text-fg-45">
+                {entry.ok
+                  ? entry.filteredCount !== undefined && entry.filteredCount > 0
+                    ? `已写入 ${entry.nodeCount} 个节点，${entry.filteredCount} 个已过滤`
+                    : `已写入 ${entry.nodeCount} 个节点`
+                  : "生成失败"}
+              </span>
+            ) : (
+              <span className="shrink-0 text-xs tabular-nums text-fg-45">
+                {entry.ok ? `已获取到 ${entry.nodeCount} 个节点` : "刷新失败"}
+              </span>
             )}
-          />
-          <span className={cn("min-w-0 flex-1 truncate text-sm", entry.skipped ? "text-fg-45" : "text-fg-80")}>
-            {entry.name}
-          </span>
-          {entry.skipped ? (
-            <Badge variant="secondary" className="shrink-0">
-              跳过
-            </Badge>
-          ) : entry.kind === "subscription" ? (
-            <span className="shrink-0 text-xs tabular-nums text-fg-45">
-              {entry.ok
-                ? entry.filteredCount !== undefined && entry.filteredCount > 0
-                  ? `已写入 ${entry.nodeCount} 个节点，${entry.filteredCount} 个已过滤`
-                  : `已写入 ${entry.nodeCount} 个节点`
-                : "生成失败"}
-            </span>
-          ) : (
-            <span className="shrink-0 text-xs tabular-nums text-fg-45">
-              {entry.ok ? `已获取到 ${entry.nodeCount} 个节点` : "刷新失败"}
-            </span>
-          )}
+            {canRefresh && onRefreshEntry ? (
+              <IconButton
+                label={entry.kind === "source" ? `刷新源 ${entry.name}` : `刷新订阅 ${entry.name}`}
+                variant="ghost"
+                onClick={onRefreshEntry}
+                disabled={refreshDisabled}
+                aria-busy={entryRefreshing || undefined}
+                className="h-8 w-8 shrink-0"
+              >
+                <Icon icon={RefreshCw} className={cn(entryRefreshing && "animate-spin")} />
+              </IconButton>
+            ) : null}
+          </div>
         </div>
 
         {entry.error ? (
@@ -113,7 +183,24 @@ function EntryRow({ entry, disabled = false }: { entry: RefreshEntry; disabled?:
     </SortableItem>
   );
 }
-function EntryGroup({ title, entries, onReorder }: { title: string; entries: RefreshEntry[]; onReorder?: (ids: string[]) => Promise<void> }) {
+
+function EntryGroup({
+  title,
+  entries,
+  knownIds,
+  refreshingTargetId,
+  refreshDisabled,
+  onRefreshEntry,
+  onReorder,
+}: {
+  title: string;
+  entries: RefreshEntry[];
+  knownIds: Set<string>;
+  refreshingTargetId?: string | null;
+  refreshDisabled: boolean;
+  onRefreshEntry?: (id: string) => void;
+  onReorder?: (ids: string[]) => Promise<void>;
+}) {
   const { toast } = useToast();
   const [saving, setSaving] = React.useState(false);
   const [orderedIds, setOrderedIds] = React.useState<string[] | null>(null);
@@ -146,21 +233,53 @@ function EntryGroup({ title, entries, onReorder }: { title: string; entries: Ref
         <span className="text-2xs tabular-nums text-fg-45">{entries.length} 项</span>
       </div>
       <SortableList ids={visibleIds} onReorder={(ids) => void reorder(ids).catch(() => {})} labelOf={(id) => entryById.get(id)?.name ?? id} disabled={saving || !onReorder} className="space-y-2">
-        {visibleEntries.map((entry) => (
-          <EntryRow key={`${entry.kind}-${entry.id}`} entry={entry} disabled={saving || !onReorder || !entryById.has(entry.id)} />
-        ))}
+        {visibleEntries.map((entry) => {
+          const canRefresh = Boolean(onRefreshEntry) && knownIds.has(entry.id);
+          return (
+            <EntryRow
+              key={`${entry.kind}-${entry.id}`}
+              entry={entry}
+              disabled={saving || !onReorder || !entryById.has(entry.id)}
+              canRefresh={canRefresh}
+              entryRefreshing={refreshingTargetId === entry.id}
+              refreshDisabled={refreshDisabled}
+              onRefreshEntry={canRefresh && onRefreshEntry ? () => onRefreshEntry(entry.id) : undefined}
+            />
+          );
+        })}
       </SortableList>
     </div>
   );
 }
 
 
-export function StatusPanel({ state, onRefresh, refreshing, onReorderSources, onReorderSubscriptions }: StatusPanelProps) {
+export function StatusPanel({
+  state,
+  onRefresh,
+  refreshing,
+  onRefreshSource,
+  onRefreshSubscription,
+  refreshingTarget,
+  onReorderSources,
+  onReorderSubscriptions,
+}: StatusPanelProps) {
   const { toast } = useToast();
+  const [localTarget, setLocalTarget] = React.useState<RefreshTarget | null>(null);
+  const activeTarget = refreshingTarget ?? localTarget;
+  const anyRefreshing = refreshing || activeTarget !== null;
   const status = state.status;
   const staleness = React.useMemo(
     () => describeStatusStaleness(status, state.statusStaleAfterMs),
     [status, state.statusStaleAfterMs]
+  );
+
+  const knownSourceIds = React.useMemo(
+    () => new Set(state.sources.map((source) => source.id)),
+    [state.sources]
+  );
+  const knownSubscriptionIds = React.useMemo(
+    () => new Set(state.subscriptions.map((sub) => sub.id)),
+    [state.subscriptions]
   );
 
   const board = React.useMemo(() => {
@@ -171,14 +290,20 @@ export function StatusPanel({ state, onRefresh, refreshing, onReorderSources, on
       subscription: (id) => subscriptionNames.get(id),
     });
   }, [status, state.sources, state.subscriptions]);
-  const orderedSources = board ? orderRefreshEntries(board.sources, state.sources.map((source) => source.id)) : [];
-  const orderedSubscriptions = board ? orderRefreshEntries(board.subscriptions, state.subscriptions.map((sub) => sub.id)) : [];
+  const orderedSources = React.useMemo(
+    () => mergePendingEntries(board?.sources ?? [], state.sources, "source"),
+    [board, state.sources]
+  );
+  const orderedSubscriptions = React.useMemo(
+    () => mergePendingEntries(board?.subscriptions ?? [], state.subscriptions, "subscription"),
+    [board, state.subscriptions]
+  );
   // 「节点总数」的副行按对象类型分开数：源讲抓取结果，订阅讲重新生成结果，不再混成一个总数
-  const sourceOkCount = orderedSources.filter((item) => !item.skipped && item.ok).length;
-  const sourceFailedCount = orderedSources.filter((item) => !item.skipped && !item.ok).length;
+  const sourceOkCount = orderedSources.filter((item) => !item.pending && !item.skipped && item.ok).length;
+  const sourceFailedCount = orderedSources.filter((item) => !item.pending && !item.skipped && !item.ok).length;
   const sourceSkippedCount = orderedSources.filter((item) => item.skipped).length;
-  const subscriptionOkCount = orderedSubscriptions.filter((item) => item.ok).length;
-  const subscriptionTotal = orderedSubscriptions.length;
+  const subscriptionOkCount = orderedSubscriptions.filter((item) => !item.pending && item.ok).length;
+  const subscriptionTotal = orderedSubscriptions.filter((item) => !item.pending).length;
   const nodeTotalHint = [
     `${sourceOkCount} 个源成功`,
     ...(sourceFailedCount > 0 ? [`${sourceFailedCount} 个源失败`] : []),
@@ -200,6 +325,48 @@ export function StatusPanel({ state, onRefresh, refreshing, onReorderSources, on
     }
   };
 
+  const handleRefreshEntry = async (kind: RefreshTarget["kind"], id: string) => {
+    const handler = kind === "source" ? onRefreshSource : onRefreshSubscription;
+    if (!handler || anyRefreshing) return;
+    setLocalTarget({ kind, id });
+    try {
+      await handler(id);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "刷新失败";
+      toast({
+        variant: message.includes("刷新进行中") ? "warning" : "destructive",
+        title: message.includes("刷新进行中") ? "刷新进行中" : "刷新失败",
+        description: message,
+      });
+    } finally {
+      setLocalTarget(null);
+    }
+  };
+
+  const sourceGroup = (
+    <EntryGroup
+      title="源"
+      entries={orderedSources}
+      knownIds={knownSourceIds}
+      refreshingTargetId={activeTarget?.kind === "source" ? activeTarget.id : null}
+      refreshDisabled={anyRefreshing}
+      onRefreshEntry={onRefreshSource ? (id) => void handleRefreshEntry("source", id) : undefined}
+      onReorder={onReorderSources ? (ids) => onReorderSources(mergeReorder(ids, state.sources.map((source) => source.id))) : undefined}
+    />
+  );
+
+  const subscriptionGroup = (
+    <EntryGroup
+      title="订阅"
+      entries={orderedSubscriptions}
+      knownIds={knownSubscriptionIds}
+      refreshingTargetId={activeTarget?.kind === "subscription" ? activeTarget.id : null}
+      refreshDisabled={anyRefreshing}
+      onRefreshEntry={onRefreshSubscription ? (id) => void handleRefreshEntry("subscription", id) : undefined}
+      onReorder={onReorderSubscriptions ? (ids) => onReorderSubscriptions(mergeReorder(ids, state.subscriptions.map((sub) => sub.id))) : undefined}
+    />
+  );
+
   return (
     <Card>
       <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
@@ -210,16 +377,21 @@ export function StatusPanel({ state, onRefresh, refreshing, onReorderSources, on
         <LoadingButton
           onClick={handleRefresh}
           loading={refreshing}
+          disabled={anyRefreshing}
           loadingLabel="刷新中…"
           className="w-full shrink-0 sm:w-auto"
         >
           <Icon icon={RefreshCw} />
-          立即刷新
+          全部刷新
         </LoadingButton>
       </CardHeader>
       <CardContent className="space-y-4">
         {board === null ? (
-          <EmptyState>还没有刷新记录，点击「立即刷新」抓取上游节点。</EmptyState>
+          <>
+            <EmptyState>还没有刷新记录，点击「全部刷新」抓取上游节点。</EmptyState>
+            {sourceGroup}
+            {subscriptionGroup}
+          </>
         ) : (
           <>
             {staleness ? (
@@ -278,16 +450,8 @@ export function StatusPanel({ state, onRefresh, refreshing, onReorderSources, on
               />
             </div>
             {/* 刷新记录里可能留着已删除对象：提交前用 mergeReorder 剔除并把现存 id 补全 */}
-            <EntryGroup
-              title="源"
-              entries={orderedSources}
-              onReorder={onReorderSources ? (ids) => onReorderSources(mergeReorder(ids, state.sources.map((source) => source.id))) : undefined}
-            />
-            <EntryGroup
-              title="订阅"
-              entries={orderedSubscriptions}
-              onReorder={onReorderSubscriptions ? (ids) => onReorderSubscriptions(mergeReorder(ids, state.subscriptions.map((sub) => sub.id))) : undefined}
-            />
+            {sourceGroup}
+            {subscriptionGroup}
           </>
         )}
       </CardContent>

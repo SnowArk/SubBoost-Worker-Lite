@@ -38,6 +38,8 @@ import {
   loadSubscriptionNodes,
   previewConfig,
   refreshAll,
+  refreshSingleSource,
+  refreshSingleSubscription,
   type GetOrGenerateResult,
   type PipelineDeps,
 } from "./pipeline";
@@ -1238,6 +1240,48 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     const result = await refreshAll(pipelineDeps, { trigger: "manual" });
     if ("skipped" in result) {
       throw new ApiError(409, "REFRESH_IN_PROGRESS", "刷新进行中");
+    }
+    return json({ status: result.status });
+  }
+
+  const sourceRefreshMatch = /^\/api\/sources\/([^/]+)\/refresh$/.exec(path);
+  if (sourceRefreshMatch && method === "POST") {
+    let sourceId: string;
+    try {
+      sourceId = decodeURIComponent(sourceRefreshMatch[1]);
+    } catch {
+      throw new ApiError(404, "NOT_FOUND", "源不存在");
+    }
+    const result = await refreshSingleSource(pipelineDeps, {
+      sourceId,
+      trigger: "manual",
+    });
+    if ("skipped" in result) {
+      throw new ApiError(409, "REFRESH_IN_PROGRESS", "刷新进行中");
+    }
+    if ("notFound" in result) {
+      throw new ApiError(404, "NOT_FOUND", "源不存在");
+    }
+    return json({ status: result.status });
+  }
+
+  const subscriptionRefreshMatch = /^\/api\/subscriptions\/([^/]+)\/refresh$/.exec(path);
+  if (subscriptionRefreshMatch && method === "POST") {
+    let subscriptionId: string;
+    try {
+      subscriptionId = decodeURIComponent(subscriptionRefreshMatch[1]);
+    } catch {
+      throw new ApiError(404, "NOT_FOUND", "订阅不存在");
+    }
+    const result = await refreshSingleSubscription(pipelineDeps, {
+      subscriptionId,
+      trigger: "manual",
+    });
+    if ("skipped" in result) {
+      throw new ApiError(409, "REFRESH_IN_PROGRESS", "刷新进行中");
+    }
+    if ("notFound" in result) {
+      throw new ApiError(404, "NOT_FOUND", "订阅不存在");
     }
     return json({ status: result.status });
   }
