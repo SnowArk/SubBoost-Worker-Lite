@@ -205,6 +205,11 @@ export interface UserConfig {
   
   // 规则设置
   ruleProviderBaseUrl: string;
+  /**
+   * 规则集下载时经过的策略组，缺省直连。国内直连 GitHub 常常超时，规则集拉不下来时
+   * 整份配置无法加载，所以允许指定一个策略组代为下载。
+   */
+  ruleProviderProxy?: ProxyGroupRuleTarget;
   enabledRules: string[];
   customRules: CustomRule[];
   /** 手动域名三表：直连 → 国内直连 / 代理 → 节点选择 / 拦截 → 广告拦截 */
@@ -220,6 +225,11 @@ export interface UserConfig {
   cnIpNoResolve?: boolean;
   // 实验性：为“国内服务”额外启用 cn（geosite/cn.mrs），并将其规则后置（放到 global 之后）
   experimentalCnUseCnRuleSet?: boolean;
+  /**
+   * url-test 分组只在被使用时才测速，默认关闭。关闭时内核按固定间隔探测组内全部节点，
+   * 节点多的分组会持续产生后台连接。
+   */
+  urlTestLazy?: boolean;
   /**
    * 规则与 DNS 的整体生成模式，默认 `generic`（跨内核通用）。
    *

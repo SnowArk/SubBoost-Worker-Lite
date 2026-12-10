@@ -5,14 +5,22 @@
  * 同时保留「通用规则 / Clash 专用」模式开关以兼容非 mihomo 内核。
  */
 import * as React from "react";
-import { ListOrdered } from "lucide-react";
+import { ArrowDown, ArrowUp, ListOrdered } from "lucide-react";
 import { Badge } from "@subboost/ui/components/ui/badge";
 import { Button } from "@subboost/ui/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@subboost/ui/components/ui/card";
 import { FormField } from "@subboost/ui/components/ui/form-field";
 import { Icon } from "@subboost/ui/components/ui/icon";
+import { IconButton } from "@subboost/ui/components/ui/icon-button";
 import { InlineNote } from "@subboost/ui/components/ui/inline-note";
 import { Input } from "@subboost/ui/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@subboost/ui/components/ui/select";
 import { SwitchField } from "@subboost/ui/components/ui/switch-field";
 import { cn } from "@subboost/ui/lib/utils";
 import { DisclosureChevron } from "@subboost/ui/motion/disclosure-chevron";
@@ -20,12 +28,16 @@ import { MotionReveal } from "@subboost/ui/motion/motion-list";
 import { SegmentedControl } from "@subboost/ui/motion/segmented-control";
 import { DEFAULT_SUBBOOST_CONFIG } from "@subboost/core/config/defaults";
 import { resolveRuleMode, type RuleMode } from "@subboost/core/generator/dns";
+import { normalizeProxyGroupTargetRef } from "@subboost/core/proxy-group-targets";
 import { readRuleProviderBaseUrl, setRuleProviderBaseUrl } from "../lib/proxy-group-editor";
 import { mergeSourceNodesForGroupPreview } from "../lib/proxy-group-members";
 import {
   buildRuleEditorView,
   deleteCustomRuleSet,
   getEnabledModuleIds,
+  fromTargetValue,
+  listRuleTargetOptions,
+  moveRule,
   type ConfigRecord,
 } from "../lib/rule-editor";
 import type { SourceDto, SourceNodesResponse } from "../lib/types";
@@ -42,6 +54,25 @@ export type ConfigRulesSectionProps = {
 function readFlag(config: ConfigRecord, field: string, fallback: boolean): boolean {
   const value = config[field];
   return typeof value === "boolean" ? value : fallback;
+}
+
+/** 下拉框里「直连下载」的取值；空字符串会被下拉组件当成未选择，所以单独占一个值 */
+const DIRECT_DOWNLOAD_VALUE = "none";
+
+function readRuleProviderProxyValue(config: ConfigRecord): string {
+  const target = normalizeProxyGroupTargetRef(config.ruleProviderProxy);
+  if (target) return `${target.kind}:${target.id}`;
+  const name = typeof config.ruleProviderProxy === "string" ? config.ruleProviderProxy.trim() : "";
+  if (!name) return DIRECT_DOWNLOAD_VALUE;
+  return name === "DIRECT" ? "policy:DIRECT" : `raw:${name}`;
+}
+
+function setRuleProviderProxyValue(config: ConfigRecord, value: string): ConfigRecord {
+  if (value === DIRECT_DOWNLOAD_VALUE) {
+    const { ruleProviderProxy: _dropped, ...rest } = config;
+    return rest;
+  }
+  return { ...config, ruleProviderProxy: fromTargetValue(value) };
 }
 
 function writeRuleMode(config: ConfigRecord, mode: RuleMode): ConfigRecord {
@@ -116,6 +147,18 @@ export function ConfigRulesSection({
   );
   const ruleProviderBaseUrl = readRuleProviderBaseUrl(config);
   const isDefaultProviderUrl = ruleProviderBaseUrl === DEFAULT_SUBBOOST_CONFIG.ruleProviderBaseUrl;
+  const downloadProxyValue = readRuleProviderProxyValue(config);
+  const downloadProxyOptions = React.useMemo(() => {
+    const options: Array<{ value: string; label: string }> = [
+      { value: DIRECT_DOWNLOAD_VALUE, label: "直连下载（不指定）" },
+      ...listRuleTargetOptions(config).filter((option) => option.value !== "policy:REJECT"),
+    ];
+    // 指向的分组已停用或已删除时保留当前取值，让用户看得到它不会再生效
+    if (downloadProxyValue !== DIRECT_DOWNLOAD_VALUE && !options.some((option) => option.value === downloadProxyValue)) {
+      options.push({ value: downloadProxyValue, label: `${downloadProxyValue}（当前未生成，下载时直连）` });
+    }
+    return options;
+  }, [config, downloadProxyValue]);
 
   const enabledModuleSet = React.useMemo(() => new Set(getEnabledModuleIds(config)), [config]);
   const previewRows = React.useMemo(
@@ -195,6 +238,27 @@ export function ConfigRulesSection({
             </div>
           </FormField>
 
+          <FormField
+            label="规则集下载代理（ruleProviderProxy）"
+            description="规则集通过所选策略组下载，不选则直连。国内直连 GitHub 容易超时，规则集拉不下来时整份配置无法加载。"
+          >
+            <Select
+              value={downloadProxyValue}
+              onValueChange={(value) => onChange(setRuleProviderProxyValue(config, value))}
+            >
+              <SelectTrigger aria-label="规则集下载代理" className="w-full sm:max-w-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {downloadProxyOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </FormField>
+
           <div aria-disabled={!clashMode} className={cn("space-y-2", !clashMode && "opacity-60")}>
             <SwitchField
               label="国内 IP 规则跳过 DNS 解析（no-resolve）"
@@ -211,6 +275,13 @@ export function ConfigRulesSection({
               onCheckedChange={(checked) => onChange({ ...config, experimentalCnUseCnRuleSet: checked })}
             />
           </div>
+
+          <SwitchField
+            label="测速分组只在被使用时测速（lazy）"
+            description="打开后 url-test 分组不再按固定间隔探测组内全部节点，后台连接明显减少；代价是分组闲置后再次使用需要重新测速（默认关闭）。"
+            checked={readFlag(config, "urlTestLazy", false)}
+            onCheckedChange={(checked) => onChange({ ...config, urlTestLazy: checked })}
+          />
         </CardContent>
       </Card>
 
@@ -255,7 +326,7 @@ export function ConfigRulesSection({
           <div className="space-y-1">
             <CardTitle>最终规则预览</CardTitle>
             <p className="text-xs leading-relaxed text-fg-45">
-              {`${previewCounts}自上而下逐条匹配、命中即停，MATCH 固定在最后。`}
+              {`${previewCounts}自上而下逐条匹配、命中即停，MATCH 固定在最后。内置规则与自定义规则都可以用右侧按钮调整顺序。`}
             </p>
           </div>
           <Button
@@ -276,10 +347,10 @@ export function ConfigRulesSection({
               aria-label="最终规则预览"
               className="custom-scrollbar max-h-96 space-y-0.5 overflow-y-auto rounded-xl border border-ink/10 bg-ink/5 p-2"
             >
-              {previewRows.map((row) => (
+              {previewRows.map((row, index) => (
                 <li
                   key={row.key}
-                  className="grid grid-cols-[2.25rem_minmax(0,1fr)] gap-2 rounded-md px-1 py-0.5"
+                  className="grid grid-cols-[2.25rem_minmax(0,1fr)_auto] gap-2 rounded-md px-1 py-0.5"
                 >
                   <span
                     className="text-right font-mono text-2xs tabular-nums text-fg-35"
@@ -295,9 +366,33 @@ export function ConfigRulesSection({
                   >
                     {row.text}
                   </span>
+                  {row.movable ? (
+                    <span className="flex items-center gap-0.5">
+                      <IconButton
+                        label={`上移规则 ${row.text}`}
+                        variant="ghost"
+                        disabled={index === 0}
+                        onClick={() => onChange(moveRule(config, row.key, -1))}
+                        className="size-7"
+                      >
+                        <Icon icon={ArrowUp} size="sm" />
+                      </IconButton>
+                      <IconButton
+                        label={`下移规则 ${row.text}`}
+                        variant="ghost"
+                        disabled={index === previewRows.length - 1}
+                        onClick={() => onChange(moveRule(config, row.key, 1))}
+                        className="size-7"
+                      >
+                        <Icon icon={ArrowDown} size="sm" />
+                      </IconButton>
+                    </span>
+                  ) : (
+                    <span aria-hidden="true" />
+                  )}
                 </li>
               ))}
-              <li className="grid grid-cols-[2.25rem_minmax(0,1fr)] gap-2 rounded-md px-1 py-0.5">
+              <li className="grid grid-cols-[2.25rem_minmax(0,1fr)_auto] gap-2 rounded-md px-1 py-0.5">
                 <span className="text-right font-mono text-2xs tabular-nums text-fg-35" title={`第 ${view.matchLine} 行`}>
                   {view.matchLine}
                 </span>

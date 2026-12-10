@@ -348,14 +348,22 @@ describe("custom rules", () => {
     expect(editorLines(config)).toEqual(generatedLines(config));
   });
 
-  it("moves custom rules one visible row at a time and never moves builtin rules", () => {
+  it("moves custom rules one visible row at a time and moves builtin rules the same way", () => {
     const { config: added, key } = saveCustomRule(defaultConfig(), DIRECT_RULE);
     const down = moveRule(added, key, 1);
     expect(keysOf(down).indexOf(key)).toBe(keysOf(down).indexOf("module:gemini:google-gemini") + 1);
 
     const up = moveRule(moveRule(down, key, -1), key, -1);
     expect(keysOf(up).indexOf(key)).toBe(2);
-    expect(moveRule(up, "module:ad:category-ads-all", 1)).toBe(up);
+
+    const adMoved = moveRule(up, "module:ad:category-ads-all", 1);
+    expect(keysOf(adMoved).indexOf("module:ad:category-ads-all")).toBe(
+      keysOf(adMoved).indexOf("module:private:private") + 1
+    );
+    expect(editorLines(adMoved)).toEqual(generatedLines(adMoved));
+
+    // MATCH 的位置由生成器决定，界面上不提供移动
+    expect(moveRule(adMoved, "special:match", -1)).toBe(adMoved);
 
     const offGithub = setModuleEnabled(defaultConfig(), "github", false);
     const withCustom = saveCustomRule(offGithub, DIRECT_RULE);
@@ -385,7 +393,7 @@ describe("custom rules", () => {
       },
       { kind: "rule", rule: { ...DIRECT_RULE, value: "example.org" } },
     ]);
-    const custom = buildRuleEditorView(next).rows.filter((row) => row.movable);
+    const custom = buildRuleEditorView(next).rows.filter((row) => row.kind.startsWith("custom-"));
     expect(custom.map((row) => row.text)).toEqual([
       "DOMAIN-SUFFIX,example.com,DIRECT",
       "RULE-SET,media,REJECT",

@@ -486,7 +486,7 @@ export function buildRuleEditorView(config: ConfigRecord): RuleEditorView {
       summary: entry.summary,
       sourceLabel: entry.sourceLabel,
       enabled: entry.enabled,
-      movable: entry.editable,
+      movable: isMovableEntry(entry),
     };
 
     if (entry.kind === "module") {
@@ -863,11 +863,19 @@ function placeKey(order: string[], key: string, anchor: string, placement: "befo
   return next;
 }
 
-/** 上移/下移一行：只越过界面上相邻的那一行，内置规则之间的相对顺序不变 */
+/**
+ * 规则能不能在界面上排序。自定义规则与内置规则都可以挪；MATCH、手动域名这类位置由
+ * 生成器决定的条目不行。`editable` 只表示「内容可改」，内置规则它恒为 false。
+ */
+function isMovableEntry(entry: Pick<GeneratedRuleEntry, "kind" | "editable">): boolean {
+  return entry.kind === "module" || entry.editable;
+}
+
+/** 上移/下移一行：只越过界面上相邻的那一行 */
 export function moveRule(config: ConfigRecord, key: string, direction: -1 | 1): ConfigRecord {
   const { entries, fullOrder } = buildRuleOrderView(buildRuleOptions(config));
   const index = entries.findIndex((entry) => entry.key === key);
-  if (index < 0 || !entries[index].editable) return config;
+  if (index < 0 || !isMovableEntry(entries[index])) return config;
   const neighbor = entries[index + direction];
   if (!neighbor) return config;
   return { ...config, ruleOrder: placeKey(fullOrder, key, neighbor.key, direction < 0 ? "before" : "after") };
@@ -877,7 +885,7 @@ export function moveRule(config: ConfigRecord, key: string, direction: -1 | 1): 
 export function moveRuleToLine(config: ConfigRecord, key: string, line: number): ConfigRecord {
   const { entries, fullOrder } = buildRuleOrderView(buildRuleOptions(config));
   const current = entries.find((entry) => entry.key === key);
-  if (!current?.editable || !Number.isFinite(line)) return config;
+  if (!current || !isMovableEntry(current) || !Number.isFinite(line)) return config;
   const others = entries.filter((entry) => entry.key !== key);
   if (others.length === 0) return config;
 

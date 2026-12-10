@@ -355,6 +355,8 @@ export function generateClashConfig(
     proxyProviderNames,
     enabledModules: config.enabledGroups,
     ruleProviderBaseUrl: config.ruleProviderBaseUrl,
+    ruleProviderProxy: config.ruleProviderProxy,
+    urlTestLazy: config.urlTestLazy === true,
     testUrl: config.testUrl,
     testInterval: config.testInterval,
     customProxyGroups,

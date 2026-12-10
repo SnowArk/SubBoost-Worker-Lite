@@ -121,6 +121,39 @@ describe("规则模式与规则集基础设置", () => {
     fireEvent.click(screen.getByRole("switch", { name: "国内服务追加完整 cn 规则集" }));
     expect(lastConfig(onChange).experimentalCnUseCnRuleSet).toBe(false);
   });
+
+  it("测速分组按需测速默认关闭，打开后写入 urlTestLazy", () => {
+    const { onChange } = renderSection();
+    const switchControl = screen.getByRole("switch", { name: "测速分组只在被使用时测速（lazy）" });
+    expect(switchControl.getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(switchControl);
+    expect(lastConfig(onChange).urlTestLazy).toBe(true);
+  });
+
+  it("规则集下载代理默认直连，可以改成走某个分流组，也可以改回直连", () => {
+    const { onChange } = renderSection();
+    const trigger = screen.getByRole("combobox", { name: "规则集下载代理" });
+
+    fireEvent.click(trigger);
+    // 下拉列表里没有「拒绝」：规则集下载没有拒绝一说
+    expect(screen.queryByRole("option", { name: /REJECT/u })).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: "🚀 节点选择" }));
+    expect(lastConfig(onChange).ruleProviderProxy).toEqual({ kind: "module", id: "select" });
+
+    cleanup();
+    const selected = renderSection({ ruleProviderProxy: { kind: "module", id: "select" } });
+
+    fireEvent.click(screen.getByRole("combobox", { name: "规则集下载代理" }));
+    fireEvent.click(screen.getByRole("option", { name: "直连下载（不指定）" }));
+    expect(lastConfig(selected.onChange)).not.toHaveProperty("ruleProviderProxy");
+  });
+
+  it("规则集下载代理指向的分组已停用时保留当前取值并说明下载会直连", () => {
+    renderSection({ enabledGroups: ["select", "auto", "final"], ruleProviderProxy: { kind: "module", id: "cn" } });
+    fireEvent.click(screen.getByRole("combobox", { name: "规则集下载代理" }));
+    expect(screen.getByRole("option", { name: "module:cn（当前未生成，下载时直连）" })).toBeTruthy();
+  });
 });
 
 describe("36 个分流代理组与模板预设", () => {
@@ -452,6 +485,21 @@ describe("自定义完整规则", () => {
 });
 
 describe("最终规则预览", () => {
+  it("内置规则可以上移下移，MATCH 没有排序按钮", () => {
+    const { onChange } = renderSection();
+    fireEvent.click(screen.getByRole("button", { name: "展开预览" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "下移规则 RULE-SET,cn-ip,🔒 国内服务,no-resolve" }));
+    const order = lastConfig(onChange).ruleOrder as string[];
+    expect(order.indexOf("module:cn:cn-ip")).toBe(order.indexOf("module:cn:geolocation-cn") + 2);
+
+    cleanup();
+    renderSection({ ruleMode: "generic" });
+    fireEvent.click(screen.getByRole("button", { name: "展开预览" }));
+    expect(screen.queryByRole("button", { name: /^上移规则 MATCH/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^下移规则 MATCH/u })).toBeNull();
+  });
+
   it("Clash 专用模式默认收起，展开后列出内置 .mrs RULE-SET 与 MATCH", () => {
     renderSection();
     const toggle = screen.getByRole("button", { name: "展开预览" });

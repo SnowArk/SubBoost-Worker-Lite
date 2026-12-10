@@ -359,6 +359,12 @@ export function buildGenerateOptionsFromConfig(
       ? (config.autoSelectStrategy as UserConfig["autoSelectStrategy"])
       : undefined;
   const cnIpNoResolve = typeof config.cnIpNoResolve === "boolean" ? config.cnIpNoResolve : undefined;
+  const rawRuleProviderProxy = config.ruleProviderProxy;
+  const ruleProviderProxy =
+    normalizeProxyGroupTargetRef(rawRuleProviderProxy) ??
+    (typeof rawRuleProviderProxy === "string" && rawRuleProviderProxy.trim()
+      ? rawRuleProviderProxy.trim()
+      : null);
   const experimentalCnUseCnRuleSet =
     typeof config.experimentalCnUseCnRuleSet === "boolean" ? config.experimentalCnUseCnRuleSet : undefined;
   const proxyGroupNameOverrides = normalizeProxyGroupNameOverrides(config.proxyGroupNameOverrides);
@@ -399,6 +405,8 @@ export function buildGenerateOptionsFromConfig(
     ...(ruleOrder.length > 0 ? { ruleOrder } : {}),
     ...(dnsYaml !== undefined ? { dnsYaml } : {}),
     ...(ruleProviderBaseUrl ? { ruleProviderBaseUrl } : {}),
+    ...(ruleProviderProxy ? { ruleProviderProxy } : {}),
+    ...(typeof config.urlTestLazy === "boolean" ? { urlTestLazy: config.urlTestLazy } : {}),
     ...(listenerPorts ? { listenerPorts } : {}),
     ...(autoSelectStrategy ? { autoSelectStrategy } : {}),
     testUrl,

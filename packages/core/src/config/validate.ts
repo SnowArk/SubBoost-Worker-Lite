@@ -56,6 +56,8 @@ export const CONFIG_FIELD_SPECS = {
   steamViaProxy: { kind: "boolean" },
   steamDownloadViaProxy: { kind: "boolean" },
   ruleProviderBaseUrl: { kind: "string", maxLength: MAX_CONFIG_URL_LENGTH },
+  ruleProviderProxy: { kind: "object" },
+  urlTestLazy: { kind: "boolean" },
   ruleMode: { kind: "enum", values: RULE_MODES },
   dnsMode: { kind: "enum", values: RULE_MODES },
   dnsYaml: { kind: "string", maxLength: MAX_DNS_YAML_LENGTH },

@@ -14,16 +14,19 @@ import type {
   ProxyGroup,
   ProxyGroupAdvancedConfig,
   ProxyGroupGroupType,
+  ProxyGroupRuleTarget,
   RuleMode,
   RuleProvider,
 } from "@subboost/core/types/config";
 import { resolveProxyGroupMembers } from "@subboost/core/proxy-group-advanced";
 import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
 import type { ChainGroupRef } from "@subboost/core/proxy-group-targets";
+import { resolveProxyGroupTargetName } from "@subboost/core/proxy-group-targets";
 
 import { BUILTIN_RULE_KEYS, PROXY_GROUP_MODULES, type ProxyGroupModule, type ProxyGroupRule } from "./proxy-group-modules";
 import {
   EXPERIMENTAL_CN_RULE,
+  buildModuleNameMap,
   generateRules,
   resolveModuleName,
   resolveModuleNameFromModule,
@@ -56,6 +59,10 @@ export interface ProxyGroupGenerateOptions {
   proxyProviderNames?: string[];
   enabledModules: string[];
   ruleProviderBaseUrl: string;
+  /** 规则集下载经过的策略组，缺省直连 */
+  ruleProviderProxy?: ProxyGroupRuleTarget;
+  /** url-test 分组只在被使用时才测速，默认关闭 */
+  urlTestLazy?: boolean;
   testUrl: string;
   testInterval: number;
   customProxyGroups?: CustomProxyGroup[];
@@ -248,7 +255,7 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
       testInterval,
       strategy,
       extraFields,
-      urlTestLazy: false,
+      urlTestLazy: options.urlTestLazy === true,
     });
 
   const generateGroup = (module: ProxyGroupModule) => {
@@ -516,6 +523,20 @@ export function generateRuleProviders(options: ProxyGroupGenerateOptions): Recor
     availablePolicyTargets: options.availablePolicyTargets ?? options.nodes.map((node) => node.name),
   });
 
+  // 下载代理只能指向本次生成里真实存在的策略组：指向已停用或已删除的组时退回直连，
+  // 否则 mihomo 会因为 proxy 引用不存在而拒绝整份配置。
+  const downloadProxy = (() => {
+    const target = options.ruleProviderProxy;
+    if (!target) return undefined;
+    const name = resolveProxyGroupTargetName(target, {
+      moduleNames: buildModuleNameMap(options.proxyGroupNameOverrides),
+      customProxyGroups: options.customProxyGroups ?? [],
+      chainGroups: options.chainGroups ?? [],
+    });
+    return options.availablePolicyTargets?.includes(name) ? name : undefined;
+  })();
+  const downloadProxyField = downloadProxy ? { proxy: downloadProxy } : {};
+
   for (const proxyModule of PROXY_GROUP_MODULES) {
     for (const rule of proxyModule.rules) {
       if (!activation.builtinRuleActive(proxyModule.id, rule.id)) continue;
@@ -527,6 +548,7 @@ export function generateRuleProviders(options: ProxyGroupGenerateOptions): Recor
         path: `./ruleset/${rule.id}.mrs`,
         interval: 86400,
         format: "mrs",
+        ...downloadProxyField,
       };
     }
   }
@@ -539,6 +561,7 @@ export function generateRuleProviders(options: ProxyGroupGenerateOptions): Recor
       path: `./ruleset/${EXPERIMENTAL_CN_RULE.id}.mrs`,
       interval: 86400,
       format: "mrs",
+      ...downloadProxyField,
     };
   }
 
@@ -553,6 +576,7 @@ export function generateRuleProviders(options: ProxyGroupGenerateOptions): Recor
       path: `./ruleset/${ruleSet.id}.${format === "text" ? "txt" : format ?? "mrs"}`,
       interval: 86400,
       format: format ?? "mrs",
+      ...downloadProxyField,
     };
   }
 
