@@ -394,29 +394,6 @@ export function generateClashConfig(
   const proxyGroups = (() => {
     const allGroups = generateProxyGroups(generateOpts);
 
-    const mergedGroups = (() => {
-      const insertGroups = [...chainOutputGroups, ...dialerGroups];
-      if (insertGroups.length === 0) return allGroups;
-
-      // 插在「节点选择 / 默认分流」之后：出口组按链的顺序排在旧中转组之前
-      const moduleNameOf = (id: string) => {
-        const mod = PROXY_GROUP_MODULES.find((m) => m.id === id);
-        return mod ? resolveProxyGroupModuleName(mod, proxyGroupNameOverrides?.[id]) : "";
-      };
-      const selectIndex = allGroups.findIndex((g) => g.name === moduleNameOf("select"));
-      const autoIndex = allGroups.findIndex((g) => g.name === moduleNameOf("auto"));
-      const insertAfter = Math.max(selectIndex, autoIndex);
-
-      if (insertAfter >= 0) {
-        const before = allGroups.slice(0, insertAfter + 1);
-        const after = allGroups.slice(insertAfter + 1);
-        return [...before, ...insertGroups, ...after];
-      }
-
-      // 如果找不到，就放在最前面
-      return [...insertGroups, ...allGroups];
-    })();
-
     const orderKeys = Array.isArray(options.proxyGroupOrder)
       ? options.proxyGroupOrder
           .filter((k) => typeof k === "string")
@@ -424,70 +401,58 @@ export function generateClashConfig(
           .filter(Boolean)
       : [];
 
-    if (orderKeys.length === 0) {
-      return mergedGroups;
-    }
+    const orderedGroups = (() => {
+      if (orderKeys.length === 0) {
+        return allGroups;
+      }
 
-    const moduleNameToKey = new Map<string, string>();
-    for (const mod of PROXY_GROUP_MODULES) {
-      const resolvedName = resolveProxyGroupModuleName(mod, proxyGroupNameOverrides?.[mod.id]);
-      moduleNameToKey.set(resolvedName, `module:${mod.id}`);
-    }
+      const moduleNameToKey = new Map<string, string>();
+      for (const mod of PROXY_GROUP_MODULES) {
+        const resolvedName = resolveProxyGroupModuleName(mod, proxyGroupNameOverrides?.[mod.id]);
+        moduleNameToKey.set(resolvedName, `module:${mod.id}`);
+      }
 
-    const customNameToKey = new Map<string, string>();
-    for (const g of activeCustomProxyGroups) {
-      const name = typeof g.name === "string" ? g.name.trim() : "";
-      if (!name) continue;
-      customNameToKey.set(name, `custom:${g.id}`);
-    }
+      const customNameToKey = new Map<string, string>();
+      for (const g of activeCustomProxyGroups) {
+        const name = typeof g.name === "string" ? g.name.trim() : "";
+        if (!name) continue;
+        customNameToKey.set(name, `custom:${g.id}`);
+      }
 
-    const dialerNameToKey = new Map<string, string>();
-    for (const g of sanitizedDialerProxyGroups) {
-      const name = typeof g.name === "string" ? g.name.trim() : "";
-      if (!name) continue;
-      dialerNameToKey.set(name, `dialer:${g.id}`);
-    }
+      const getKeyByName = (name: string) => {
+        return customNameToKey.get(name) || moduleNameToKey.get(name) || `name:${name}`;
+      };
 
-    const chainNameToKey = new Map<string, string>();
-    for (const spec of chainSpecs) {
-      chainNameToKey.set(spec.exitGroupName, `chain:${spec.id}`);
-      chainNameToKey.set(spec.relayGroupName, `chain:${spec.id}:relay`);
-    }
+      const byKey = new Map<string, ProxyGroup>();
+      const defaultKeys: string[] = [];
+      for (const g of allGroups) {
+        const key = getKeyByName(g.name);
+        defaultKeys.push(key);
+        byKey.set(key, g);
+      }
 
-    const getKeyByName = (name: string) => {
-      return (
-        dialerNameToKey.get(name) ||
-        chainNameToKey.get(name) ||
-        customNameToKey.get(name) ||
-        moduleNameToKey.get(name) ||
-        `name:${name}`
-      );
-    };
+      const nextKeys: string[] = [];
+      const used = new Set<string>();
+      for (const key of orderKeys) {
+        if (used.has(key)) continue;
+        const group = byKey.get(key);
+        if (!group) continue;
+        used.add(key);
+        nextKeys.push(key);
+      }
+      for (const key of defaultKeys) {
+        if (used.has(key)) continue;
+        used.add(key);
+        nextKeys.push(key);
+      }
 
-    const byKey = new Map<string, ProxyGroup>();
-    const defaultKeys: string[] = [];
-    for (const g of mergedGroups) {
-      const key = getKeyByName(g.name);
-      defaultKeys.push(key);
-      byKey.set(key, g);
-    }
+      return nextKeys.map((key) => byKey.get(key)).filter(Boolean) as ProxyGroup[];
+    })();
 
-    const nextKeys: string[] = [];
-    const used = new Set<string>();
-    for (const key of orderKeys) {
-      if (used.has(key)) continue;
-      const group = byKey.get(key);
-      if (!group) continue;
-      used.add(key);
-      nextKeys.push(key);
-    }
-    for (const key of defaultKeys) {
-      if (used.has(key)) continue;
-      used.add(key);
-      nextKeys.push(key);
-    }
-
-    return nextKeys.map((key) => byKey.get(key)).filter(Boolean) as ProxyGroup[];
+    // 落地出口组、前置组与旧中转组固定排在所有分流分组之后：出口组按链的配置顺序成对出现，
+    // 排序配置只决定分流分组的先后，后加的分组排不进它们后面。
+    const tailGroups = [...chainOutputGroups, ...dialerGroups];
+    return tailGroups.length > 0 ? [...orderedGroups, ...tailGroups] : orderedGroups;
   })();
 
   // 第二道闸：分组到这里才定型（可能被过滤、重名覆盖、按 proxyGroupOrder 重排），

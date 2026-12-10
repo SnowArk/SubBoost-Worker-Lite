@@ -366,7 +366,7 @@ describe("generateClashConfig", () => {
     });
   });
 
-  it("applies persisted proxy group order across dialer, custom, and module groups", () => {
+  it("applies persisted proxy group order across custom and module groups, dialer stays last", () => {
     const config = generateClashConfig({
       nodes: [ssNode({ name: "Relay" }), ssNode({ name: "Target", server: "target.example.com" })],
       dialerProxyGroups: [
@@ -393,15 +393,13 @@ describe("generateClashConfig", () => {
       },
     });
 
-    expect(config["proxy-groups"]?.slice(0, 4).map((group) => group.name)).toEqual([
-      "Custom",
-      "Chain",
-      "⚡ 自动选择",
-      "🚀 节点选择",
-    ]);
+    const names = (config["proxy-groups"] ?? []).map((group) => group.name);
+    expect(names.slice(0, 3)).toEqual(["Custom", "⚡ 自动选择", "🚀 节点选择"]);
+    // 旧中转组固定收尾，proxyGroupOrder 里的 dialer:<id> 不再把它提前
+    expect(names[names.length - 1]).toBe("Chain");
   });
 
-  it("puts dialer groups first when select and auto groups are disabled", () => {
+  it("puts dialer groups last when select and auto groups are disabled", () => {
     const config = generateClashConfig({
       nodes: [ssNode({ name: "Relay" }), ssNode({ name: "Target", server: "target.example.com" })],
       proxyProviders: {
@@ -426,10 +424,12 @@ describe("generateClashConfig", () => {
       },
     });
 
-    expect(config["proxy-groups"]?.[0]).toMatchObject({
+    const groups = config["proxy-groups"] ?? [];
+    expect(groups[groups.length - 1]).toMatchObject({
       name: "Chain",
       proxies: ["DIRECT", "Relay"],
     });
+    expect(groups[0]?.name).not.toBe("Chain");
     expect(config.proxies?.find((proxy) => proxy.name === "Target")).toMatchObject({
       "dialer-proxy": "Chain",
     });
@@ -637,9 +637,10 @@ describe("generateClashConfig", () => {
     expect(config.proxies?.find((proxy) => proxy.name === "Reality VLESS")).toMatchObject({
       "client-fingerprint": "chrome",
     });
-    expect(config["proxy-groups"]?.slice(0, 2).map((group) => group.name)).toEqual([
+    // 旧中转组固定收尾：排序列表里的 dialer:<id> 不再把它提前，空白名组按原顺序跟在后面
+    expect((config["proxy-groups"] ?? []).map((group) => group.name).slice(-2)).toEqual([
       "Messy Chain",
-      "⚡ 自动选择",
+      " ",
     ]);
   });
 

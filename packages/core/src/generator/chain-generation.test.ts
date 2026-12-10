@@ -138,15 +138,15 @@ describe("链式代理生成", () => {
     }
   });
 
-  it("出口组排在前置组之前，二者都紧跟在节点选择之后", () => {
+  it("出口组排在前置组之前，二者固定排在所有分组的最后", () => {
     const config = generate([chainEntry()]);
     const names = groupNames(config);
 
-    expect(names.indexOf("⚡ 自动选择")).toBeLessThan(names.indexOf(EXIT_GROUP));
-    expect(names.indexOf(EXIT_GROUP)).toBeLessThan(names.indexOf(RELAY_GROUP));
-    // 其它内置分组仍在链的组之后
-    expect(names.indexOf(RELAY_GROUP)).toBeLessThan(names.indexOf("🛑 广告拦截"));
-    expect(names.slice(0, 4)).toEqual(["🚀 节点选择", "⚡ 自动选择", EXIT_GROUP, RELAY_GROUP]);
+    expect(names.indexOf(EXIT_GROUP)).toBe(names.length - 2);
+    expect(names.indexOf(RELAY_GROUP)).toBe(names.length - 1);
+    // 内置分流分组都排在落地分组之前
+    expect(names.indexOf("🚀 节点选择")).toBeLessThan(names.indexOf(EXIT_GROUP));
+    expect(names.indexOf("🐟 漏网之鱼")).toBeLessThan(names.indexOf(EXIT_GROUP));
   });
 
   it("前置为空时前置组只放 REJECT，落地仍然生成", () => {
@@ -208,9 +208,33 @@ describe("链式代理生成", () => {
     expect(findGroup(config, "🇺🇸 美国链二")).toBeUndefined();
   });
 
-  it("proxyGroupOrder 里的 chain:<id> 能把出口组排到最前", () => {
+  it("排序列表里的 chain:<id> 不再提前出口组，落地分组固定收尾", () => {
     const config = generate([chainEntry()], { proxyGroupOrder: ["chain:chain-us"] });
-    expect(groupNames(config)[0]).toBe(EXIT_GROUP);
+    const names = groupNames(config);
+
+    expect(names[names.length - 1]).toBe(RELAY_GROUP);
+    expect(names[names.length - 2]).toBe(EXIT_GROUP);
+  });
+
+  it("排序列表没收录的新分组排在落地分组之前", () => {
+    const config = generate([chainEntry()], {
+      enabledGroups: ["select", "auto", "final"],
+      customProxyGroups: [
+        {
+          id: "custom-meta",
+          name: "📘 Meta 系",
+          groupType: "select",
+          enabled: true,
+          memberSource: "manual",
+        },
+      ],
+      proxyGroupOrder: ["module:select", "module:final", "chain:chain-us", "chain:chain-us:relay"],
+    });
+    const names = groupNames(config);
+
+    // 分组不在排序列表里时只能排在分流分组末尾，落地分组仍然在所有分组之后
+    expect(names.indexOf("📘 Meta 系")).toBeLessThan(names.indexOf(EXIT_GROUP));
+    expect(names.slice(-2)).toEqual([EXIT_GROUP, RELAY_GROUP]);
   });
 
   it("_sourceIds 不会漏进 proxies 段", () => {
