@@ -1,12 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { parseSubscription } from "@subboost/core/parser";
 import type { AppState, ConfigPreview, DashboardStats } from "../lib/types";
-import { createDemoBackend } from "./demo-backend";
+import { createDemoBackend, DEMO_MONITOR_SERVERS } from "./demo-backend";
 import { DEMO_RENAMED_NODE, DEMO_SOURCE_TEXTS } from "./demo-seed";
 
-/** 两个启用的手动源合计的节点数：从种子文本算，改种子时不用回来改断言 */
+/** 监控源会为每台演示服务器生成一条信息节点 */
+const DEMO_MONITOR_NODE_COUNT = DEMO_MONITOR_SERVERS.servers.length;
+
+/**
+ * 演示订阅里启用的节点数：两个手动源合计 + 监控源生成的信息节点数。
+ *
+ * 从种子算而不是写死，改种子时不用回来改断言。监控源的节点由
+ * `demo-backend.ts` 里固定的 `DEMO_MONITOR_SERVERS` 生成，这里按同样的数据推算。
+ */
 const ENABLED_NODE_COUNT =
-  parseSubscription(DEMO_SOURCE_TEXTS[0]).nodes.length + parseSubscription(DEMO_SOURCE_TEXTS[1]).nodes.length;
+  parseSubscription(DEMO_SOURCE_TEXTS[0]).nodes.length +
+  parseSubscription(DEMO_SOURCE_TEXTS[1]).nodes.length +
+  DEMO_MONITOR_NODE_COUNT;
 
 /**
  * 预览站的演示后端回归测试。
@@ -43,26 +53,31 @@ describe("演示模式后端", () => {
     expect(response.status).toBe(200);
 
     const state = await readJson<AppState>(response);
-    expect(state.sources.map((source) => source.enabled)).toEqual([true, true, false]);
+    // 三个启用的源（主线路 / 备用线路 / 服务器监控）+ 一个停用的手动源
+    expect(state.sources.map((source) => source.enabled)).toEqual([true, true, false, true]);
+    expect(state.sources.map((source) => source.kind)).toEqual([
+      "manual",
+      "manual",
+      "manual",
+      "monitor",
+    ]);
     expect(state.sources[0].manualText).toContain("ss://");
     // 演示源全部使用 example.com 保留域名，公开预览站不含可识别信息
     expect(state.sources[0].manualText).toContain("example.com");
     expect(state.subscriptions).toHaveLength(2);
     expect(state.subscriptions[0].link.startsWith(`${ORIGIN}/sub/`)).toBe(true);
     expect(state.subscriptions[0].ageLink.startsWith(`${ORIGIN}/age/`)).toBe(true);
-    expect(state.subscriptions[0].ageLink.startsWith(`${ORIGIN}/age/`)).toBe(true);
-    expect(state.subscriptions[0].ageLink.startsWith(`${ORIGIN}/age/`)).toBe(true);
     expect(state.status?.lastTrigger).toBe("manual");
-    expect(state.status?.sources.filter((item) => item.ok && !item.skipped)).toHaveLength(2);
+    expect(state.status?.sources.filter((item) => item.ok && !item.skipped)).toHaveLength(3);
     expect(state.status?.sources.filter((item) => item.skipped)).toHaveLength(1);
   });
 
   it("仪表板统计与订阅出站内容都来自真实路由", async () => {
     const backend = createBackend();
     const stats = await readJson<DashboardStats>(await backend.dispatch("/api/dashboard"));
-    // 两个启用的手动源：主线路 + 备用线路，停用源不计入
-    expect(stats.sources.total).toBe(3);
-    expect(stats.sources.enabled).toBe(2);
+    // 四个源：主线路 + 备用线路 + 服务器监控（均启用）+ 一个停用的手动源
+    expect(stats.sources.total).toBe(4);
+    expect(stats.sources.enabled).toBe(3);
     expect(stats.nodes.total).toBe(ENABLED_NODE_COUNT);
 
     const state = await readJson<AppState>(await backend.dispatch("/api/state"));
@@ -90,7 +105,7 @@ describe("演示模式后端", () => {
     expect(afterSave.sources).toHaveLength(1);
 
     const restarted = await readJson<AppState>(await createBackend().dispatch("/api/state"));
-    expect(restarted.sources).toHaveLength(3);
+    expect(restarted.sources).toHaveLength(4);
   });
 
   it("生成配置页的试生成走真实路由，只读不落盘", async () => {

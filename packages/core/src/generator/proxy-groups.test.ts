@@ -578,9 +578,21 @@ describe("proxy group generator", () => {
     expect(auto?.proxies).not.toContain("余额 | 10GB");
     expect(ai?.proxies).toContain("Direct Local");
     expect(ai?.proxies).not.toContain("US Node");
+    const selectEnabled = generateProxyGroups({
+      nodes: [node("余额 | 10GB"), node("Korea Node")],
+      enabledModules: ["select", "auto"],
+      ruleProviderBaseUrl: "https://rules.example.com",
+      testUrl: "https://probe.example.com/204",
+      testInterval: 60,
+    });
+    expect(selectEnabled.find((group) => group.name === "🚀 节点选择")?.proxies).toContain("余额 | 10GB");
+    expect(selectEnabled.find((group) => group.name === "⚡ 自动选择")?.proxies).not.toContain("余额 | 10GB");
     expect(directLocal?.proxies?.slice(0, 2)).toEqual(["DIRECT", "US Node"]);
     expect(directLocal?.proxies).not.toContain("Direct Local");
+    // 信息节点不能渗进其它组：测速/业务组仍然只见真实节点
+    expect(directLocal?.proxies).not.toContain("余额 | 10GB");
     expect(rejectLocal?.proxies?.slice(0, 2)).toEqual(["REJECT", "DIRECT"]);
+    expect(rejectLocal?.proxies).not.toContain("余额 | 10GB");
     expect(filteredReject?.proxies).toEqual(["REJECT", "DIRECT", "Korea Node"]);
     expect(groups.find((group) => group.name === "🐟 漏网之鱼")?.proxies).toContain("Direct Local");
   });

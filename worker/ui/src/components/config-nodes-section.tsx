@@ -18,6 +18,8 @@ import {
   GRID_COLUMN_PRESETS,
   applyVisibleOrder,
   autoOrderByRegion,
+  canvasNodeId,
+  canvasOrderToEntries,
   filterCanvasNodes,
   mergeOrderWithCanvas,
   readGridColumns,
@@ -79,8 +81,8 @@ function useNarrowLayout(): boolean {
 /**
  * 「节点排序」画布。
  *
- * 排序结果写进 `config.nodeOrder`（内容指纹数组），保存后作用于订阅输出：
- * `proxies:` 段与各组内节点的先后同时按它排列。
+ * 排序结果写进 `config.nodeOrder`（顺序条目数组：普通节点是内容指纹，监控信息节点是
+ * 「名称 + 指纹」），保存后作用于订阅输出：`proxies:` 段与各组内节点的先后同时按它排列。
  *
  * 订阅是**单选**：一次只铺一条订阅的节点。选中的订阅只决定加载范围，
  * 不改变订阅本身包含的源——不同订阅的节点集合本来就不同，这一点不能靠画布决定。
@@ -156,43 +158,60 @@ export function ConfigNodesSection({
   const state = selectedId ? loads[selectedId] : undefined;
   const response = state?.status === "ready" ? state.data : null;
   const loadedNodes = React.useMemo(() => response?.nodes ?? [], [response]);
-  const loadedKeys = React.useMemo(() => loadedNodes.map((node) => node.key), [loadedNodes]);
-  const loadedSignature = loadedKeys.join(",");
+  // 画布身份不等于内容指纹：监控信息节点指纹相同，一台服务器一张卡（见 canvasNodeId）
+  const loadedRefs = React.useMemo(
+    () => loadedNodes.map((node) => ({ id: canvasNodeId(node), key: node.key })),
+    [loadedNodes]
+  );
+  const loadedSignature = loadedRefs.map((ref) => ref.id).join(",");
 
   // 数据到了或已保存顺序变了，重建画布顺序：已保存的在前，用户拖过但没保存的段落保留
   React.useEffect(() => {
-    setCanvasOrder((current) => rebuildCanvasOrder(current, loadedKeys, savedOrder));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- loadedKeys/savedOrder 用签名比较足够，避免数组身份抖动导致的重建
+    setCanvasOrder((current) => rebuildCanvasOrder(current, loadedRefs, savedOrder));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- loadedRefs/savedOrder 用签名比较足够，避免数组身份抖动导致的重建
   }, [loadedSignature, savedSignature]);
 
-  const nodeByKey = React.useMemo(() => new Map(loadedNodes.map((node) => [node.key, node])), [loadedNodes]);
-  const displayNodes = React.useMemo(
-    () => canvasOrder.map((key) => nodeByKey.get(key)).filter((node): node is CanvasNodeSummary => Boolean(node)),
-    [canvasOrder, nodeByKey]
+  const nodeById = React.useMemo(
+    () => new Map(loadedNodes.map((node) => [canvasNodeId(node), node])),
+    [loadedNodes]
   );
-  // 渲染前建一次 key → 序号索引：1000 个节点时不能再让每张卡片做 O(n) 的 indexOf
-  const orderIndexByKey = React.useMemo(() => {
-    const indexByKey = new Map<string, number>();
-    canvasOrder.forEach((key, index) => indexByKey.set(key, index));
-    return indexByKey;
+  const displayNodes = React.useMemo(
+    () => canvasOrder.map((id) => nodeById.get(id)).filter((node): node is CanvasNodeSummary => Boolean(node)),
+    [canvasOrder, nodeById]
+  );
+  // 渲染前建一次 id → 序号索引：1000 个节点时不能再让每张卡片做 O(n) 的 indexOf
+  const orderIndexById = React.useMemo(() => {
+    const indexById = new Map<string, number>();
+    canvasOrder.forEach((id, index) => indexById.set(id, index));
+    return indexById;
   }, [canvasOrder]);
   const visibleNodes = React.useMemo(() => filterCanvasNodes(displayNodes, query), [displayNodes, query]);
-  const visibleKeys = React.useMemo(() => visibleNodes.map((node) => node.key), [visibleNodes]);
+  const visibleIds = React.useMemo(() => visibleNodes.map((node) => canvasNodeId(node)), [visibleNodes]);
 
   const coverage = summarizeCanvasCoverage(response);
   const missingSnapshots = response?.sources.filter((source) => source.missingSnapshot).map((source) => source.name) ?? [];
 
   const commitOrder = React.useCallback(
     (nextDisplayOrder: string[]) => {
-      const nextCanvas = rebuildCanvasOrder(nextDisplayOrder, loadedKeys, []);
+      const nextCanvas = rebuildCanvasOrder(nextDisplayOrder, loadedRefs, []);
       setCanvasOrder(nextCanvas);
-      onChange(writeNodeOrder(config, mergeOrderWithCanvas(savedOrder, nextCanvas)));
+      // 画布卡片身份就是顺序条目：普通节点是指纹，信息节点是「名称 + 指纹」。
+      // 逐卡位置都要写进 nodeOrder —— 再按指纹折叠的话，同一监控源的几台服务器
+      // 只剩一个条目，重新加载会整组回到源顺序，拖动等于白做。
+      onChange(
+        writeNodeOrder(
+          config,
+          mergeOrderWithCanvas(savedOrder, canvasOrderToEntries(nextCanvas), loadedRefs)
+        )
+      );
     },
-    [config, loadedKeys, onChange, savedOrder]
+    [config, loadedRefs, onChange, savedOrder]
   );
 
   const handleReorder = (nextVisible: string[]) => {
-    commitOrder(applyVisibleOrder(displayNodes.map((node) => node.key), visibleKeys, nextVisible));
+    commitOrder(
+      applyVisibleOrder(displayNodes.map((node) => canvasNodeId(node)), visibleIds, nextVisible)
+    );
   };
 
   const handleAutoRegion = () => {
@@ -200,12 +219,17 @@ export function ConfigNodesSection({
   };
 
   const handleReset = async () => {
-    const hiddenSaved = savedOrder.filter((key) => !nodeByKey.has(key)).length;
+    // 旧格式的纯指纹条目在画布上表现为「该指纹对应的卡片」，同样算已显示
+    const loadedEntries = new Set(loadedRefs.map((ref) => ref.id));
+    const loadedKeys = new Set(loadedRefs.map((ref) => ref.key));
+    const hiddenSaved = savedOrder.filter(
+      (entry) => !loadedEntries.has(entry) && !loadedKeys.has(entry)
+    ).length;
     const confirmed = await confirmDialog({
       title: "清除全部自定义顺序？",
       description:
         hiddenSaved > 0
-          ? `画布当前加载 ${loadedKeys.length} 个节点，另有 ${hiddenSaved} 个已保存的排序条目不在画布中。重置会把它们一起清掉，全部回到按源顺序，需要点保存才生效。`
+          ? `画布当前加载 ${loadedRefs.length} 个节点，另有 ${hiddenSaved} 个已保存的排序条目不在画布中。重置会把它们一起清掉，全部回到按源顺序，需要点保存才生效。`
           : "所有节点会回到按源顺序排列，需要点保存才生效。",
       confirmText: "重置",
       variant: "warning",
@@ -246,7 +270,7 @@ export function ConfigNodesSection({
   };
 
   const effectiveColumns = narrow ? 2 : columns;
-  const heavy = loadedKeys.length > CANVAS_HEAVY_THRESHOLD;
+  const heavy = loadedRefs.length > CANVAS_HEAVY_THRESHOLD;
   const selectedSubscription = subscriptions.find((item) => item.id === selectedId) ?? null;
 
   return (
@@ -378,7 +402,7 @@ export function ConfigNodesSection({
 
           {heavy ? (
             <InlineNote tone="warning">
-              画布上有 {loadedKeys.length} 个节点，拖拽可能掉帧；建议拆成多条订阅分别排。
+              画布上有 {loadedRefs.length} 个节点，拖拽可能掉帧；建议拆成多条订阅分别排。
             </InlineNote>
           ) : null}
           {missingSnapshots.length > 0 ? (
@@ -449,29 +473,30 @@ export function ConfigNodesSection({
             <EmptyState>没有匹配「{query}」的节点。</EmptyState>
           ) : (
             <SortableGrid
-              ids={visibleKeys}
+              ids={visibleIds}
               onReorder={handleReorder}
               mode={autoFill ? "insert" : "swap"}
               locked={lockedKeys}
               onOverChange={autoFill ? undefined : setSwapTargetKey}
-              labelOf={(key) => nodeByKey.get(key)?.name ?? key}
+              labelOf={(id) => nodeById.get(id)?.name ?? id}
               className="gap-2.5"
               style={{ gridTemplateColumns: `repeat(${effectiveColumns}, minmax(0, 1fr))` }}
             >
               {visibleNodes.map((node) => {
-                const index = orderIndexByKey.get(node.key) ?? -1;
+                const id = canvasNodeId(node);
+                const index = orderIndexById.get(id) ?? -1;
                 const highlighted = highlightSourceId !== null && highlightSourceId === node.sourceId;
-                const locked = lockedKeys.has(node.key);
+                const locked = lockedKeys.has(id);
                 // 锁定的卡片不参与交换，别用落点描边暗示它能换
-                const swapTarget = !autoFill && !locked && swapTargetKey === node.key;
+                const swapTarget = !autoFill && !locked && swapTargetKey === id;
                 return (
                   <SortableItem
-                    key={node.key}
-                    id={node.key}
+                    key={id}
+                    id={id}
                     label={node.name}
                     activator="card"
                     disabled={locked}
-                    onTap={() => toggleLock(node.key)}
+                    onTap={() => toggleLock(id)}
                   >
                     <div
                       data-locked={locked ? "true" : undefined}

@@ -87,7 +87,7 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.20.3" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.21.0" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(body.statusStaleAfterMs).toBe(24 * 60 * 60 * 1000);
@@ -203,6 +203,81 @@ describe("router sources", () => {
     expect(await response.json()).toMatchObject({ code: "VALIDATION_ERROR" });
   });
 
+  it("接受 monitor 源并把配置原样存回", async () => {
+    const h = createHarness();
+    const response = await route(
+      apiRequest("/api/sources", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          sources: [
+            {
+              name: "监控",
+              kind: "monitor",
+              monitorConfig: {
+                baseUrl: "https://monitor.example.com/",
+                appPassword: "demo-app-password",
+                serverIds: ["srv-a", "srv-a", " srv-b "],
+              },
+            },
+          ],
+        }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      sources: Array<{ kind: string; monitorConfig?: Record<string, unknown> }>;
+    };
+    expect(body.sources[0].kind).toBe("monitor");
+    expect(body.sources[0].monitorConfig).toEqual({
+      // 末尾斜杠被去掉，serverIds 去重并 trim
+      baseUrl: "https://monitor.example.com",
+      appPassword: "demo-app-password",
+      serverIds: ["srv-a", "srv-b"],
+    });
+  });
+
+  it("monitor 源缺地址或地址非法时拒绝保存", async () => {
+    const h = createHarness();
+    const cases = [
+      { name: "缺地址", kind: "monitor", monitorConfig: {} },
+      { name: "缺配置", kind: "monitor" },
+      { name: "非法地址", kind: "monitor", monitorConfig: { baseUrl: "not-a-url" } },
+      // 内网地址必须被 SSRF 校验拦住，否则 Worker 会被当成内网探针
+      { name: "内网地址", kind: "monitor", monitorConfig: { baseUrl: "http://127.0.0.1:8787" } },
+      { name: "元数据地址", kind: "monitor", monitorConfig: { baseUrl: "http://169.254.169.254" } },
+    ];
+    for (const source of cases) {
+      const response = await route(
+        apiRequest("/api/sources", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ sources: [source] }),
+        }),
+        h.env,
+        h.deps
+      );
+      expect(response.status, `${source.name} 应被拒绝`).toBe(400);
+    }
+  });
+
+  it("拒绝未知的源类型", async () => {
+    const h = createHarness();
+    const response = await route(
+      apiRequest("/api/sources", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sources: [{ name: "x", kind: "unknown" }] }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
   it("源的 body 上限必须大于手动文本合计预算", () => {
     expect(BODY_LIMITS.sources).toBeGreaterThan(MAX_TOTAL_MANUAL_TEXT_BYTES);
   });
@@ -242,6 +317,11 @@ describe("router sources", () => {
     expect(body.sources[0].url).toBe("https://example.com/sub?token=x");
   });
 
+  /**
+   * 回归：删掉一个源之后，订阅里指向它的绑定由 `store.saveSources` 剔掉。
+   * 响应只回 `sources` 时，管理端会一直拿着旧 `sourceIds`，订阅卡片与「修改订阅」弹窗
+   * 持续提示「该订阅原本还挂着 1 个已被删除的源」，要整页刷新才消失。
+   */
   it("保存源时一并返回剔除失效绑定后的订阅", async () => {
     const h = createHarness();
     const sources = await h.store.saveSources([
@@ -252,6 +332,7 @@ describe("router sources", () => {
       name: "both",
       sourceIds: [sources[0].id, sources[1].id],
     });
+    // 绑定被删光的订阅保持 explicit 的空绑定；`all` 模式本来就不看 sourceIds
     const { dto: onlyA } = await h.store.createSubscription({
       name: "only-a",
       sourceIds: [sources[0].id],
@@ -281,19 +362,27 @@ describe("router sources", () => {
     expect(body.sources.map((source) => source.id)).toEqual([sources[1].id]);
     expect(body.subscriptions).toHaveLength(3);
     const byId = new Map(body.subscriptions.map((subscription) => [subscription.id, subscription]));
+    // 绑定同步到现存源，链接仍然可用
     expect(byId.get(dto.id)).toMatchObject({ sourceIds: [sources[1].id], sourceMode: "explicit" });
+    // 关键：绑定被删光也不退回「全部启用源」
     expect(byId.get(onlyA.id)).toMatchObject({ sourceIds: [], sourceMode: "explicit" });
     expect(byId.get(all.id)).toMatchObject({ sourceIds: [], sourceMode: "all" });
     expect(byId.get(dto.id)?.link.startsWith("https://worker.example.com/sub/")).toBe(true);
   });
 
+  /**
+   * 订阅只是保存源的附带信息：某条记录解不开（换过 ENCRYPTION_KEY 又丢了旧密钥）时，
+   * 已经写成功的保存不能因此变成 500，退回旧响应形状即可。
+   */
   it("订阅读不出来时保存源仍然成功，只是省略 subscriptions", async () => {
     const h = createHarness();
     const [source] = await h.store.saveSources([{ name: "a", kind: "manual", manualText: SS }]);
     await h.store.createSubscription({ name: "broken", sourceIds: [source.id] });
+    // 模拟存量密文：tokenEnc 既不是 v1 也不是 v2，解密必然抛错
     const raw = JSON.parse(h.kv.raw("meta:subs") as string) as Array<Record<string, unknown>>;
     raw[0].tokenEnc = "not-a-cipher";
     await h.kv.put("meta:subs", JSON.stringify(raw));
+    // 前提守护：这条记录确实读不出来（否则下面「降级成功」的断言就是空转）
     await expect(h.store.listSubscriptions("https://worker.example.com")).rejects.toMatchObject({
       status: 500,
     });

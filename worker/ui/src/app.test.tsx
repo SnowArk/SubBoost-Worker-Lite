@@ -34,6 +34,7 @@ const STATE: AppState = {
       sourceIds: ["s1"],
       sourceMode: "explicit",
       chainIds: [],
+      monitorNodeIds: [],
       link: "https://worker.example.com/sub/tokenvalue",
       ageLink: "https://worker.example.com/age/agetokenvalue",
       createdAt: "2026-10-01T00:00:00.000Z",
@@ -45,7 +46,7 @@ const STATE: AppState = {
   status: null,
 };
 
-/** 第二个源：删源用例需要删除一个后仍保留一个，避免订阅页面进入空状态 */
+/** 第二个源：删源用例需要「删掉一个还剩一个」，否则订阅页面只剩空状态 */
 const SECOND_SOURCE: AppState["sources"][number] = {
   id: "s2",
   name: "示例源 B",
@@ -56,7 +57,7 @@ const SECOND_SOURCE: AppState["sources"][number] = {
   updatedAt: "2026-10-01T00:00:00.000Z",
 };
 
-/** 一条订阅同时绑定两个源：删除其中一个后，绑定应当只剩另一个 */
+/** 一条订阅同时挂着两个源：删掉其中一个后，绑定应当只剩另一个 */
 const TWO_SOURCE_STATE: AppState = {
   ...STATE,
   sources: [SOURCE, SECOND_SOURCE],
@@ -102,6 +103,7 @@ function stubApi(
       const status = options.saveStatus ?? 200;
       if (status !== 200) return jsonResponse({ error: "源保存失败" }, status);
       const body = JSON.parse(String(init?.body ?? "{}")) as { sources: AppState["sources"] };
+      // 与 Worker 一致：保存源时剔掉 explicit 订阅里指向已删除源的绑定，并随响应回传
       const alive = new Set(body.sources.map((source) => source.id));
       const subscriptions = state.subscriptions.map((subscription) =>
         subscription.sourceMode === "explicit"
@@ -244,6 +246,11 @@ describe("无障碍基线", () => {
   });
 });
 
+/**
+ * 回归：删掉源之后管理端只更新了 sources，订阅里的旧 sourceIds 一直留着，
+ * 「修改订阅」弹窗就持续提示「该订阅原本还挂着 1 个已被删除的源」，要整页刷新才消失。
+ * 现在保存源的响应带回剔除后的订阅，卡片与弹窗立即按现存源显示。
+ */
 describe("删除源后订阅绑定立即同步", () => {
   it("按保存响应里的订阅更新，修改订阅时不再提示已被删除的源", async () => {
     stubApi({ state: TWO_SOURCE_STATE });
@@ -254,11 +261,13 @@ describe("删除源后订阅绑定立即同步", () => {
     fireEvent.click(within(confirm).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(screen.queryByText("示例源 A")).toBeNull());
 
+    // 切到「订阅链接」：不需要刷新页面，绑定已经按保存响应同步更新
     fireEvent.click(screen.getAllByRole("tab", { name: /订阅链接/u })[0]);
     fireEvent.click(await screen.findByRole("button", { name: "修改 默认订阅 的源" }));
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).queryByText(/已被删除的源/u)).toBeNull();
+    // 仍然存在的源保持勾选，用户看到的绑定与后端一致
     expect(
       within(dialog).getByRole("button", { name: /示例源 B/u }).getAttribute("aria-pressed")
     ).toBe("true");

@@ -299,6 +299,7 @@ packages/ui/src/        可复用能力：业务无关
 | 16 | 说明文字字号在 10/11/12px 之间跳 | 任意值字号 `text-[11px]` 没有刻度约束 | `text-2xs`（11px）/ `text-xs` / `text-sm` | `ui-consistency-checker.test.ts` |
 | 17 | 生成配置页的「保存」偶尔按不动，像没点着 | Toast 视口是 `z-[100]` 的 `fixed` 层，桌面端落在右下角；有 Toast 时整块（含 padding 与卡片间距）都参与命中测试，正好压在未保存保存条上 | 视口 `pointer-events-none`、卡片 `pointer-events-auto`；保存条挂出时把视口抬到它上面（`body:has([data-config-save-bar="true"])`） | `packages/ui/src/components/ui/toaster.test.ts`、`worker/ui/src/components/config-panel.test.ts` |
 | 18 | 窄屏下分流组每一行的名称、标签、说明被挤成一字一行，单张卡片高得离谱 | 行头是 `flex-wrap` 行：左侧文字区 `min-w-0 flex-1` 能缩到 0，右侧操作按钮 `shrink-0` 不收缩，于是永远不换行 | 窄屏行头用 `flex-col`，操作区 `self-end` 换到第二行；文字区不与不收缩的按钮同行 | `mobile-layout.test.ts`「stacks proxy group row actions below the text on mobile」 |
+| 19 | 弹窗里一按开关（如「聚合全部启用源」），整块表单形变、文字重新换行 | 弹窗本身是 `overflow-y-auto` 滚动容器，内容跨过 `max-h` 阈值时经典滚动条出现/消失，内容宽度少/多十来像素 | 滚动容器挂 `stable-scrollbar`（`scrollbar-gutter: stable`），有无滚动条时内容宽度恒定 | `packages/ui/src/styles/scroll-lock.test.ts` |
 
 排错顺序建议：先在控制台跑 `AGENTS.md` 里那段合成层扫描脚本，再去 DevTools →
 Layers 看滚动期间哪些层被 squashed，最后才怀疑具体 CSS 数值。

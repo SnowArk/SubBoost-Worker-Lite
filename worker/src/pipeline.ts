@@ -8,8 +8,13 @@ import {
 } from "@subboost/core/subscription/chain-nodes";
 import { normalizeNodeNameFilterConfig, resolveNodeNameFilter } from "@subboost/core/subscription/node-name-filter";
 import type { NodeNameFilterConfig } from "@subboost/core/subscription/node-name-filter";
-import { applyNodeOrder, normalizeNodeOrder } from "@subboost/core/subscription/node-order";
-import { getNodeSourceIds, SOURCE_IDS_KEY, withNodeSourceId } from "@subboost/core/subscription/node-source-state";
+import {
+  applyNodeOrder,
+  monitorServerIdOf,
+  nodeOrderEntry,
+  normalizeNodeOrder,
+} from "@subboost/core/subscription/node-order";
+import { getNodeOriginName, getNodeSourceIds, SOURCE_IDS_KEY, withNodeSourceId } from "@subboost/core/subscription/node-source-state";
 import { buildBase64Subscription } from "@subboost/core/subscription/share-links";
 import { buildV2rayNInnerSubscription } from "@subboost/core/subscription/v2rayn-inner";
 import type { SubscriptionResponseInfo } from "@subboost/core/subscription/subscription-response-info";
@@ -22,7 +27,10 @@ import {
   type FlareSolverrAccessCredentials,
 } from "./flowercloud";
 import { refreshSource, sanitizeErrorMessage, type RefreshSourceDeps, type RefreshSourceResult } from "./sources";
-import { nodeRenameKey } from "@subboost/core/node-rename-key";
+import {
+  isSubscriptionInfoNodeName,
+  monitorNameCore,
+} from "@subboost/core/subscription/info-node-name";
 import { createEmptySubscriptionNode } from "@subboost/core/subscription/empty-subscription-node";
 import { getResolvedNodeName, resolveNodeNames, toCanvasNodeSummary } from "./node-renames";
 import type { fetchText } from "./safe-fetch";
@@ -137,8 +145,9 @@ export type GetOrGenerateResult =
  * 4：缓存记录里多了 `shareLinks`（`?format=b64` 的正文），旧记录缺这个字段必须重算。
  * 5：多了 `v2raynLinks`（`?format=v2rayn` 的正文），同样必须重算。
  * 6：恢复原版 subboost 多分流代理组与 .mrs 规则集，默认开启 Clash 专用模式，必须重算。
+ * 7：接入监控源（`kind: "monitor"`）并对信息节点按「名称 + 内容」与服务器 id 区分去重及排序，必须重算。
  */
-export const GENERATOR_CACHE_VERSION = 6;
+export const GENERATOR_CACHE_VERSION = 7;
 
 export async function computeConfigHash(config: Record<string, unknown>): Promise<string> {
   return sha256Hex(stableJsonStringify({ generator: GENERATOR_CACHE_VERSION, config }));
@@ -152,12 +161,16 @@ export async function computeConfigHash(config: Record<string, unknown>): Promis
  *
  * `sourceMode` 必须进哈希：`explicit` 空绑定与 `all` 的 `sourceIds` 都是空数组，
  * 哈希一致就会把「暂无绑定源」的占位配置当成「全部启用源」的旧产物复用。
+ *
+ * `monitorDigest` 同理：监控源的内容只随上游流量变化，配置本身一个字都不改。
+ * 不把它算进哈希，定时刷新拉到新流量后客户端会一直拿到第一次生成的旧数字。
  */
 export async function computeSubscriptionCacheHash(
   config: Record<string, unknown>,
   sub: Pick<StoredSubscription, "sourceIds" | "chainIds"> & {
     sourceMode?: SubscriptionSourceMode;
-  }
+  },
+  monitorDigest = ""
 ): Promise<string> {
   return sha256Hex(
     stableJsonStringify({
@@ -166,8 +179,29 @@ export async function computeSubscriptionCacheHash(
       sourceMode: resolveSourceMode(sub),
       sourceIds: [...(sub.sourceIds ?? [])].sort(),
       chainIds: [...(sub.chainIds ?? [])].sort(),
+      ...(monitorDigest ? { monitorDigest } : {}),
     })
   );
+}
+
+/**
+ * 监控源的流量新鲜度摘要。
+ *
+ * 用快照的 `fetchedAt` 而不是节点内容：节点内容变了摘要自然会变，而「同一份流量被
+ * 重新抓过一次」不该白白让缓存失效——`fetchedAt` 只在真正刷新时更新，粒度正好。
+ * 没有监控源时返回空串，哈希与升级前完全一致，不影响纯机场订阅。
+ */
+export function buildMonitorDigest(
+  targets: ReadonlyArray<{ id: string; kind: string }>,
+  snapshots: ReadonlyArray<SnapshotRecord | null>
+): string {
+  const parts: string[] = [];
+  for (let index = 0; index < targets.length; index += 1) {
+    if (targets[index].kind !== "monitor") continue;
+    const snapshot = snapshots[index];
+    parts.push(`${targets[index].id}@${snapshot?.fetchedAt ?? "none"}`);
+  }
+  return parts.sort().join("|");
 }
 
 /**
@@ -255,7 +289,21 @@ function targetSources<T extends SourceLike>(
 }
 
 /**
- * 按源顺序合并快照里的节点：内容指纹相同的只保留首次出现，再套用该源的节点改名。
+ * 跨源去重键。
+ *
+ * 普通节点按内容指纹去重（改名不影响身份，凭据/端口变化即视为新节点）。
+ * 信息节点（`剩余流量：…` 这类）不能这样算：它们的节点体通常就是 `{type:"direct"}`，
+ * 指纹完全一致，第二个源的同类型信息节点会被整条丢掉，只留下一条把两个源 id 并起来。
+ * 源内去重（`dedupeParsedNodes`）早已按「名称 + 内容」算键，这里与之对齐。
+ */
+function mergeNodeDedupeKey(node: ParsedNode): string {
+  const contentKey = buildNodeContentKey(node);
+  const name = typeof node.name === "string" ? node.name.trim() : "";
+  return isSubscriptionInfoNodeName(name) ? `${name}\u0000${contentKey}` : contentKey;
+}
+
+/**
+ * 按源顺序合并快照里的节点：去重键相同的只保留首次出现，再套用该源的节点改名。
  * 订阅生成与配置预览共用，保证两边看到的节点集合一致。
  *
  * 同一内容出现在多个源时，除了保留首个节点，还要把后出现的源 id 并进 `_sourceIds`：
@@ -266,12 +314,20 @@ function mergeSnapshotNodes(
     id: string;
     /** 源名称，供模板的 `{sourceName}` 使用 */
     name?: string;
+    /** 源类型：只有 `monitor` 源的节点受订阅级监控白名单约束 */
+    kind?: string;
     nodeRenames?: NodeRenames;
     nodeNameTemplate?: string;
     nodeNameFilter?: NodeNameFilterConfig;
   }>,
-  snapshots: ReadonlyArray<SnapshotRecord | null>
+  snapshots: ReadonlyArray<SnapshotRecord | null>,
+  options: { monitorNodeIds?: readonly string[] } = {}
 ): ParsedNode[] {
+  const monitorWanted = new Set(
+    (options.monitorNodeIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0)
+  );
+  // 旧白名单存的是完整展示名（含流量数字），刷新后失配；按名称主体兜底
+  const monitorWantedCores = new Set([...monitorWanted].map(monitorNameCore));
   const seen = new Map<string, ParsedNode>();
   const nodes: ParsedNode[] = [];
   for (let index = 0; index < snapshots.length; index += 1) {
@@ -287,9 +343,11 @@ function mergeSnapshotNodes(
     const template = targets[index]?.nodeNameTemplate;
     // 源名按源传入：`{sourceName}` 取的是这条源的名字，而不是节点自己的名字
     const resolved = resolveNodeNames(filteredNodes, renames, template, targets[index]?.name);
+    const isMonitor = targets[index]?.kind === "monitor";
     for (const node of filteredNodes) {
-      // 同 IP / 同凭据但名称不同的节点（例如信息节点与真实线路共用同一入口）不能互相覆盖
-      const key = buildScopedNodeIdentityKey(node.name, node);
+      // 同 IP / 同凭据但名称不同的节点不互相覆盖；监控节点按服务器 id 区分
+      const serverId = monitorServerIdOf(node);
+      const key = serverId ? `monitor:${serverId}` : buildScopedNodeIdentityKey(node.name, node);
       const existing = seen.get(key);
       if (existing) {
         const sourceIds = getNodeSourceIds(existing);
@@ -299,13 +357,31 @@ function mergeSnapshotNodes(
         }
         continue;
       }
-      // 先记源再改名：_originName 记的是源里的原始名，展示名随改名走
+      // 先记源再改名：`_originName` 记的是源里的原始名，展示名随改名走
       const withSource = withNodeSourceId(node, targets[index].id);
       const display = getResolvedNodeName(resolved, node);
       const merged = display
         ? ({ ...(withSource as unknown as Record<string, unknown>), name: display.name } as unknown as ParsedNode)
         : withSource;
+      /*
+       * 订阅级监控白名单按「展示名」匹配：用户在订阅里勾选看到的就是这个名字。
+       * 放在合并之后过滤，`seen` 仍按全量登记——否则先被过滤掉的节点会让后续源
+       * 里同名的节点插进来，白名单就形同虚设。
+       */
       seen.set(key, merged);
+      if (isMonitor && monitorWanted.size > 0) {
+        const displayName = typeof merged.name === "string" ? merged.name : "";
+        // 白名单里可能是展示名（旧数据）、名称主体或服务器 id（改名/刷新都不受影响）。
+        // 展示名兜底要同时比「现在的名字」与「源里的原名」：套了命名模板之后主体会变，
+        // 只比展示名会让旧白名单静默丢节点。
+        const serverId = monitorServerIdOf(merged);
+        const matched =
+          monitorWanted.has(displayName) ||
+          (serverId !== "" && monitorWanted.has(serverId)) ||
+          monitorWantedCores.has(monitorNameCore(displayName)) ||
+          monitorWantedCores.has(monitorNameCore(getNodeOriginName(merged)));
+        if (!matched) continue;
+      }
       nodes.push(merged);
     }
   }
@@ -432,7 +508,10 @@ export async function generateSubscription(
     }
   );
 
-  const mergedNodes = orderNodes(config, mergeSnapshotNodes(targets, snapshots));
+  const mergedNodes = orderNodes(
+    config,
+    mergeSnapshotNodes(targets, snapshots, { monitorNodeIds: sub.monitorNodeIds ?? [] })
+  );
   // 绑定的源被删光时输出占位节点：链接仍然可用，客户端节点列表里直接看到原因，
   // 而不是 503 让客户端抱着旧配置不动，也不是放宽成「全部启用源」。
   const nodes =
@@ -457,7 +536,13 @@ export async function generateSubscription(
     contentHash: await sha256Hex(yaml),
     nodeCount: nodes.length,
     generatedAt: deps.now().toISOString(),
-    configHash: await computeSubscriptionCacheHash(config, sub),
+    // 与命中路径用同一个 digest 口径，否则刚生成的缓存下一次访问就判为不命中，
+    // 每次请求都会重算一遍配置
+    configHash: await computeSubscriptionCacheHash(
+      config,
+      sub,
+      buildMonitorDigest(targets, snapshots)
+    ),
   };
   await store.putCache(cache);
   const inputCount = snapshots.reduce((sum, snapshot) => sum + (snapshot?.nodeCount ?? 0), 0);
@@ -487,7 +572,7 @@ export async function loadSubscriptionNodes(
   const snapshots = await store.getSnapshots(targets.map((source) => source.id));
 
   // order=source：画布要「重置为源顺序」时用，跳过自定义顺序，等价于清空 nodeOrder 之后的输出
-  const merged = mergeSnapshotNodes(targets, snapshots);
+  const merged = mergeSnapshotNodes(targets, snapshots, { monitorNodeIds: sub.monitorNodeIds ?? [] });
   const ordered = options.order === "source" ? merged : orderNodes(config, merged);
   // 画布与真实输出同口径：删光绑定源的订阅在画布上也是那一个占位节点
   const canvasNodes =
@@ -632,10 +717,31 @@ async function getOrGenerateForStored(
 ): Promise<GetOrGenerateResult> {
   const { store } = deps;
   const { config } = await store.getConfig();
-  const configHash = await computeSubscriptionCacheHash(config, sub);
+
+  // 监控源的流量不体现在配置里：哈希必须带上快照新鲜度，否则定时刷新拉到新数字后
+  // 缓存永远命中，客户端会一直拿到第一次生成的剩余流量。
+  //
+  // 只有「没有 remote 源、也没有 monitor 源」时才真的不需要快照：纯手动源订阅既不聚合
+  // subscription-userinfo，也没有监控摘要，读快照纯属白花 KV 往返。
+  const summaries = await store.listSourceSummaries();
+  const targets = targetSources(sub, summaries, []);
+  const needsSnapshots = targets.some(
+    (source) => source.kind === "remote" || source.kind === "monitor"
+  );
+  const snapshots = needsSnapshots
+    ? await store.getSnapshots(targets.map((source) => source.id))
+    : [];
+  const monitorDigest = buildMonitorDigest(targets, snapshots);
+
+  const configHash = await computeSubscriptionCacheHash(config, sub, monitorDigest);
   const cached = await store.getCache(sub.id);
   if (cached && cached.configHash === configHash) {
-    return { kind: "ok", sub, cache: cached, info: await resolveCachedInfo(deps, sub) };
+    return {
+      kind: "ok",
+      sub,
+      cache: cached,
+      info: needsSnapshots ? aggregateUserInfo(targets, snapshots) : null,
+    };
   }
 
   try {
@@ -649,7 +755,7 @@ async function getOrGenerateForStored(
     // 生成抛错（如配置非法）：有旧缓存则回退并记录状态，否则向上抛
     if (cached) {
       await recordGenerationError(deps, sub.id, err);
-      return { kind: "ok", sub, cache: cached, info: await resolveCachedInfo(deps, sub) };
+      return { kind: "ok", sub, cache: cached, info: aggregateUserInfo(targets, snapshots) };
     }
     throw err;
   }
@@ -680,22 +786,6 @@ export async function getOrGenerateSubscriptionByAgeToken(
 ): Promise<GetOrGenerateResult> {
   const sub = await deps.store.findSubscriptionByAgeToken(ageToken);
   return sub ? getOrGenerateForStored(deps, sub) : { kind: "not-found" };
-}
-
-/**
- * 缓存命中时重建 subscription-userinfo。
- * 只读源的轻量摘要（不解密 payload），并批量读快照，
- * 让这条最高频的路径保持常数级 KV 往返。
- */
-async function resolveCachedInfo(
-  deps: PipelineDeps,
-  sub: StoredSubscription
-): Promise<SubscriptionResponseInfo | null> {
-  const summaries = await deps.store.listSourceSummaries();
-  const targets = targetSources(sub, summaries, []);
-  if (targets.every((source) => source.kind !== "remote")) return null;
-  const snapshots = await deps.store.getSnapshots(targets.map((source) => source.id));
-  return aggregateUserInfo(targets, snapshots);
 }
 
 async function recordGenerationError(

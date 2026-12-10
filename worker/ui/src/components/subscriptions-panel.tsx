@@ -34,7 +34,13 @@ import { SortableHandle, SortableItem, SortableList } from "@subboost/ui/compone
 import { LoadingButton } from "@subboost/ui/motion/loading-button";
 import { copyTextToClipboard } from "@subboost/ui/lib/clipboard";
 import { cn } from "@subboost/ui/lib/utils";
-import type { AppState, ChainOption, SubscriptionDto, SubscriptionSourceMode } from "../lib/types";
+import type {
+  AppState,
+  ChainOption,
+  SubscriptionDto,
+  SubscriptionMonitorNodesResponse,
+  SubscriptionSourceMode,
+} from "../lib/types";
 import { EMPTY_SUBSCRIPTION_NODE_NAME } from "@subboost/core/subscription/empty-subscription-node";
 import { SubscriptionAgeDialog } from "./subscription-age-dialog";
 import { SubscriptionShareDialog } from "./subscription-share-dialog";
@@ -44,6 +50,7 @@ export type SubscriptionUpdatePatch = {
   sourceIds?: string[];
   sourceMode?: SubscriptionSourceMode;
   chainIds?: string[];
+  monitorNodeIds?: string[];
 };
 
 export type SubscriptionsPanelProps = {
@@ -55,6 +62,7 @@ export type SubscriptionsPanelProps = {
     sourceIds: string[];
     sourceMode: SubscriptionSourceMode;
     chainIds: string[];
+    monitorNodeIds?: string[];
   }) => Promise<void>;
   onReorder?: (ids: string[]) => Promise<void>;
   onRotate: (id: string) => Promise<void>;
@@ -67,6 +75,12 @@ export type SubscriptionsPanelProps = {
   onRevokeShortLink?: (id: string) => Promise<void>;
   /** 轮换订阅短链：作废旧短码并签发新短码，原 token 链接不变 */
   onRotateShortLink?: (id: string) => Promise<void>;
+  /**
+   * 拉取这条订阅可勾选的监控信息节点（一台服务器一条）。
+   *
+   * 只读源快照、不重新抓上游：勾选是编辑动作，不该每次都打监控实例。
+   */
+  onLoadMonitorNodes?: (subscriptionId: string) => Promise<SubscriptionMonitorNodesResponse>;
 };
 
 /**
@@ -97,6 +111,57 @@ function isSourceBindingEmpty(subscription: SubscriptionDto, knownIds: Set<strin
   if (subscription.sourceMode !== "explicit") return false;
   return subscription.sourceIds.every((id) => !knownIds.has(id));
 }
+
+/**
+ * 绑定源的一行勾选卡片。
+ *
+ * 普通源与监控源共用同一套视觉，只是分两组渲染：勾选态、悬停态、方形勾选框
+ * 都保持一致，读者不需要为两类源学两套交互。
+ */
+function SourceToggleCard({
+  name,
+  kindLabel,
+  enabled,
+  checked,
+  onToggle,
+}: {
+  name: string;
+  kindLabel: string;
+  enabled: boolean;
+  checked: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-pressed={checked}
+      className={cn(
+        "flex w-full items-center justify-between rounded-xl border px-4 py-3 text-left text-sm transition-[border-color,background-color,color] duration-200",
+        checked
+          ? "border-primary-500/50 bg-primary-500/20 text-fg"
+          : "border-ink/10 bg-ink/5 text-fg-70 hover:border-ink/20 hover:bg-ink/10"
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <span
+          aria-hidden="true"
+          className={cn(
+            "flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
+            checked ? "border-primary-500 bg-primary-500/70" : "border-ink/25"
+          )}
+        >
+          {checked ? <Icon icon={Check} size="xs" className="text-fg" /> : null}
+        </span>
+        <span className="min-w-0 truncate">{name}</span>
+      </span>
+      <span className="shrink-0 text-xs text-fg-45">
+        {kindLabel}
+        {enabled ? "" : " · 不进订阅"}
+      </span>
+    </button>
+  );
+}
 export function SubscriptionsPanel({
   state,
   chains,
@@ -108,6 +173,7 @@ export function SubscriptionsPanel({
   onCreateShortLink,
   onRevokeShortLink,
   onRotateShortLink,
+  onLoadMonitorNodes,
 }: SubscriptionsPanelProps) {
   const { toast } = useToast();
   const [open, setOpen] = React.useState(false);
@@ -115,6 +181,13 @@ export function SubscriptionsPanel({
   const [name, setName] = React.useState("");
   const [selected, setSelected] = React.useState<string[]>([]);
   const [selectedChains, setSelectedChains] = React.useState<string[]>([]);
+  /** 订阅级监控节点白名单：空 = 该源全部监控节点 */
+  const [selectedMonitorNodes, setSelectedMonitorNodes] = React.useState<string[]>([]);
+  /** 可勾选的监控节点候选：打开弹窗时按订阅现绑定的监控源拉一次 */
+  const [monitorNodeOptions, setMonitorNodeOptions] = React.useState<
+    SubscriptionMonitorNodesResponse["nodes"]
+  >([]);
+  const [monitorNodesBusy, setMonitorNodesBusy] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   /** 是否聚合全部启用源；关掉才进入逐源勾选（勾空 = 暂无绑定源，不会退化成全部） */
   const [bindAllSources, setBindAllSources] = React.useState(true);
@@ -177,11 +250,51 @@ export function SubscriptionsPanel({
     [state.sources]
   );
 
+  /**
+   * 绑定源列表按类型拆成两组：普通源（远程/手动）在上，监控源在下。
+   *
+   * 监控源产出的是一条条流量信息节点，与真实代理节点不是一回事；混在同一张
+   * 列表里勾选时看不出差别，容易误以为它也是能连的节点。
+   */
+  const boundNormalSources = React.useMemo(
+    () => state.sources.filter((source) => source.kind !== "monitor"),
+    [state.sources]
+  );
+  const boundMonitorSources = React.useMemo(
+    () => state.sources.filter((source) => source.kind === "monitor"),
+    [state.sources]
+  );
+
+  /**
+   * 拉取这条订阅可勾选的监控节点。
+   *
+   * 新建时还没有订阅 id（后端按 id 找现绑定的监控源），所以只有编辑态才拉；
+   * 新建保存后节点自然会出现在订阅里，届时再编辑就能勾选。
+   */
+  const loadMonitorNodes = async (subscriptionId: string) => {
+    if (!onLoadMonitorNodes) return;
+    setMonitorNodesBusy(true);
+    try {
+      const result = await onLoadMonitorNodes(subscriptionId);
+      setMonitorNodeOptions(result.nodes);
+      // 回显用端点归一化后的值（服务器 id）：订阅里可能还存着旧展示名，
+      // 直接拿它当勾选值会导致「看着已勾选、保存后全丢」。
+      setSelectedMonitorNodes(result.selected);
+    } catch {
+      // 拉不到不影响保存，只是这次没法勾选
+      setMonitorNodeOptions([]);
+    } finally {
+      setMonitorNodesBusy(false);
+    }
+  };
+
   const openCreate = () => {
     setEditingId(null);
     setName("");
     setSelected([]);
     setSelectedChains([]);
+    setSelectedMonitorNodes([]);
+    setMonitorNodeOptions([]);
     setBindAllSources(true);
     setDanglingCount(0);
     setError("");
@@ -200,9 +313,20 @@ export function SubscriptionsPanel({
     setBindAllSources(subscription.sourceMode === "all");
     // 已删除的链同理：后端会以「链不存在」400
     setSelectedChains(subscription.chainIds.filter((chainId) => knownChainIds.has(chainId)));
+    setSelectedMonitorNodes(subscription.monitorNodeIds ?? []);
+    setMonitorNodeOptions([]);
     setDanglingCount(dangling);
     setError("");
     setOpen(true);
+    void loadMonitorNodes(subscription.id);
+  };
+
+  const toggleMonitorNode = (nodeName: string) => {
+    setSelectedMonitorNodes((current) =>
+      current.includes(nodeName)
+        ? current.filter((item) => item !== nodeName)
+        : [...current, nodeName]
+    );
   };
 
   const toggleChain = (id: string) => {
@@ -230,13 +354,26 @@ export function SubscriptionsPanel({
     const sourceMode: SubscriptionSourceMode = bindAllSources ? "all" : "explicit";
     const sourceIds = bindAllSources ? [] : selected.filter((id) => knownSourceIds.has(id));
     const chainIds = selectedChains.filter((id) => knownChainIds.has(id));
+    // 监控白名单只保留这次真的在候选列表里出现过的值，避免留下已下线的服务器
+    const knownMonitorValues = new Set(
+      monitorNodeOptions.map((node) => node.serverId ?? node.name)
+    );
+    const monitorNodeIds = selectedMonitorNodes.filter((value) =>
+      knownMonitorValues.size === 0 ? true : knownMonitorValues.has(value)
+    );
     try {
       if (editingId) {
         if (!onUpdate) {
           setError("当前版本不支持修改订阅。");
           return;
         }
-        await onUpdate(editingId, { name: name.trim(), sourceIds, sourceMode, chainIds });
+        await onUpdate(editingId, {
+          name: name.trim(),
+          sourceIds,
+          sourceMode,
+          chainIds,
+          monitorNodeIds,
+        });
         toast({
           variant: "success",
           title: "已更新订阅",
@@ -622,44 +759,63 @@ export function SubscriptionsPanel({
                       没有勾选任何源：订阅里只会有一个「{EMPTY_SUBSCRIPTION_NODE_NAME}」提示节点。
                     </InlineNote>
                   ) : null}
-                  {/* 勾选/取消只是改变高亮，不需要进离场动画；FLIP 负责重排 */}
-                  <MotionList as="div" className="grid gap-2" mode="sync">
-                    {state.sources.map((source) => {
-                      const checked = selected.includes(source.id);
-                      return (
-                        <MotionItem as="div" key={source.id} itemKey={source.id}>
-                          <button
-                            type="button"
-                            onClick={() => toggleSource(source.id)}
-                            aria-pressed={checked}
-                            className={cn(
-                              "flex w-full items-center justify-between rounded-xl border px-4 py-3 text-left text-sm transition-[border-color,background-color,color] duration-200",
-                              checked
-                                ? "border-primary-500/50 bg-primary-500/20 text-fg"
-                                : "border-ink/10 bg-ink/5 text-fg-70 hover:border-ink/20 hover:bg-ink/10"
-                            )}
-                          >
-                            <span className="flex items-center gap-2">
-                              <span
-                                aria-hidden="true"
-                                className={cn(
-                                  "flex h-4 w-4 items-center justify-center rounded border transition-colors",
-                                  checked ? "border-primary-500 bg-primary-500/70" : "border-ink/25"
-                                )}
-                              >
-                                {checked ? <Icon icon={Check} size="xs" className="text-fg" /> : null}
-                              </span>
-                              {source.name}
-                            </span>
-                            <span className="text-xs text-fg-45">
-                              {source.kind === "remote" ? "远程" : "手动"}
-                              {source.enabled ? "" : " · 不进订阅"}
-                            </span>
-                          </button>
-                        </MotionItem>
-                      );
-                    })}
-                  </MotionList>
+                  {/*
+                   * 普通源与监控源分组渲染：监控源产出的是一条条流量信息节点，
+                   * 与真实代理节点不是一回事，混在一张列表里容易被当成同一类东西勾选。
+                   * 分隔条沿用页面既有排版（text-2xs 说明字 + border-ink/10）。
+                   */}
+                  {boundNormalSources.length > 0 ? (
+                    /* 勾选/取消只改变高亮，不需要离场动画；FLIP 负责重排 */
+                    <MotionList as="div" className="grid gap-2" mode="sync">
+                      {boundNormalSources.map((source) => {
+                        const checked = selected.includes(source.id);
+                        return (
+                          <MotionItem as="div" key={source.id} itemKey={source.id}>
+                            <SourceToggleCard
+                              name={source.name}
+                              kindLabel={source.kind === "remote" ? "远程" : "手动"}
+                              enabled={source.enabled}
+                              checked={checked}
+                              onToggle={() => toggleSource(source.id)}
+                            />
+                          </MotionItem>
+                        );
+                      })}
+                    </MotionList>
+                  ) : null}
+
+                  {boundMonitorSources.length > 0 ? (
+                    <div className="space-y-2">
+                      <div
+                        role="separator"
+                        aria-orientation="horizontal"
+                        className="flex items-center gap-3 pt-1"
+                      >
+                        <span aria-hidden="true" className="h-px flex-1 bg-ink/10" />
+                        <span className="shrink-0 text-2xs font-medium text-fg-45">监控源</span>
+                        <span aria-hidden="true" className="h-px flex-1 bg-ink/10" />
+                      </div>
+                      <p className="text-2xs text-fg-45">
+                        监控源产出的是流量信息节点，不是可连接的代理节点。
+                      </p>
+                      <MotionList as="div" className="grid gap-2" mode="sync">
+                        {boundMonitorSources.map((source) => {
+                          const checked = selected.includes(source.id);
+                          return (
+                            <MotionItem as="div" key={source.id} itemKey={source.id}>
+                              <SourceToggleCard
+                                name={source.name}
+                                kindLabel="监控"
+                                enabled={source.enabled}
+                                checked={checked}
+                                onToggle={() => toggleSource(source.id)}
+                              />
+                            </MotionItem>
+                          );
+                        })}
+                      </MotionList>
+                    </div>
+                  ) : null}
                 </>
               )}
             </div>
@@ -711,6 +867,62 @@ export function SubscriptionsPanel({
                 </div>
               )}
             </div>
+
+            {/* 服务器监控节点：监控源里一台服务器就是一个节点，这里决定这条订阅用哪几台 */}
+            {editingId ? (
+              <div className="space-y-2">
+                <p className="text-sm font-medium text-fg-80">服务器监控节点</p>
+                <p className="text-xs text-fg-45">
+                  监控源里一台服务器就是一个节点。勾选后只有这几台会出现在这条订阅里；一个都不勾表示全部。
+                </p>
+                {monitorNodesBusy ? (
+                  <p className="text-xs text-fg-45">正在读取监控节点…</p>
+                ) : monitorNodeOptions.length === 0 ? (
+                  <p className="text-xs text-fg-45">
+                    这条订阅没有绑定已启用的监控源，或监控源还没有刷新过。
+                  </p>
+                ) : (
+                  <>
+                    <div className="grid gap-2">
+                      {monitorNodeOptions.map((node) => {
+                        // 勾选值与存储都用服务器 id：展示名会随流量数字与改名变化
+                        const value = node.serverId ?? node.name;
+                        const checked = selectedMonitorNodes.includes(value);
+                        return (
+                          <button
+                            key={`${node.sourceId}-${value}`}
+                            type="button"
+                            onClick={() => toggleMonitorNode(value)}
+                            aria-pressed={checked}
+                            className={cn(
+                              "flex w-full items-center gap-2 rounded-xl border px-4 py-2.5 text-left text-sm transition-[border-color,background-color,color] duration-200",
+                              checked
+                                ? "border-primary-500/50 bg-primary-500/20 text-fg"
+                                : "border-ink/10 bg-ink/5 text-fg-70 hover:border-ink/20 hover:bg-ink/10"
+                            )}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                "flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
+                                checked ? "border-primary-500 bg-primary-500/70" : "border-ink/25"
+                              )}
+                            >
+                              {checked ? <Icon icon={Check} size="xs" className="text-fg" /> : null}
+                            </span>
+                            <span className="min-w-0 flex-1 break-all">{node.name}</span>
+                            <span className="shrink-0 text-2xs text-fg-45">{node.sourceName}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-2xs text-fg-45">
+                      已选 {selectedMonitorNodes.length} / {monitorNodeOptions.length}
+                    </p>
+                  </>
+                )}
+              </div>
+            ) : null}
 
             {error ? (
               <p className="text-sm text-danger-note-fg" role="alert">

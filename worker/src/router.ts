@@ -42,7 +42,9 @@ import {
   type PipelineDeps,
 } from "./pipeline";
 import { buildDashboardStats } from "./dashboard";
-import { collectNodeSummaries, countRenamedNodes, sanitizeNodeRenames } from "./node-renames";
+import { collectNodeSummaries, countRenamedNodes, getResolvedNodeName, resolveNodeNames, sanitizeNodeRenames } from "./node-renames";
+import { monitorServerIdOf } from "@subboost/core/subscription/node-order";
+import { monitorNameCore } from "@subboost/core/subscription/info-node-name";
 import { validateNodeNameTemplate } from "@subboost/core/node-name-template";
 import {
   normalizeNodeNameFilterConfig,
@@ -50,9 +52,15 @@ import {
   validateNodeNameFilterConfig,
   type NodeNameFilterConfig,
 } from "@subboost/core/subscription/node-name-filter";
+import {
+  computeTrafficUsageBytes,
+  formatMonitorTrafficNodeName,
+  parseTrafficLimitGb,
+  type MonitorSourceConfig,
+} from "@subboost/core/subscription/monitor-traffic-nodes";
 import { fetchText } from "./safe-fetch";
 import { parseFlowerCloudProductUrl } from "./flowercloud";
-import { resolveDefaultUserAgent } from "./sources";
+import { fetchMonitorServers, resolveDefaultUserAgent } from "./sources";
 import { validatePublicHttpUrl } from "./ssrf";
 import { createStore, type Store } from "./store";
 import { normalizeProxyChains } from "@subboost/core/subscription/config-utils";
@@ -70,6 +78,9 @@ import { REPOSITORY_RELEASES_URL } from "@subboost/server-core/repository";
 import { checkForUpdate } from "./update-check";
 import {
   MAX_MANUAL_TEXT_BYTES,
+  MAX_MONITOR_NODE_IDS,
+  MAX_MONITOR_SERVER_IDS,
+  MAX_MONITOR_APP_PASSWORD_LENGTH,
   MAX_TOTAL_MANUAL_TEXT_BYTES,
   MAX_PARSE_ERRORS,
   MAX_SOURCE_NAME_LENGTH,
@@ -78,6 +89,7 @@ import {
   MAX_USER_AGENT_LENGTH,
   SHORT_CODE_PATTERN,
   STATUS_STALE_AFTER_MS,
+  resolveSourceMode,
   type SnapshotRecord,
   type SourceInput,
   type StoredSubscription,
@@ -175,6 +187,31 @@ async function validateChainIds(store: Store, input: unknown): Promise<string[]>
 }
 
 /**
+ * 校验订阅级监控节点白名单。
+ *
+ * 存的是节点展示名（用户在订阅里勾选时看到的就是它），不是上游服务器 id：
+ * 源可能被改过白名单，用 id 会在改名后全部失效。上限与单源节点上限对齐，
+ * 避免有人把整份订阅的节点名都塞进来。
+ */
+function validateMonitorNodeIds(input: unknown): string[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input)) {
+    throw new ApiError(400, "VALIDATION_ERROR", "monitorNodeIds 必须是数组");
+  }
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const item of input) {
+    if (typeof item !== "string") continue;
+    const name = item.trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    ids.push(name);
+    if (ids.length >= MAX_MONITOR_NODE_IDS) break;
+  }
+  return ids;
+}
+
+/**
  * 源绑定方式。缺省值由调用方给：创建时按「空 sourceIds = 全部启用源」推断，
  * 修改时沿用订阅当前模式（老客户端不传该字段）。
  */
@@ -182,6 +219,22 @@ function parseSourceMode(value: unknown, fallback: SubscriptionSourceMode): Subs
   if (value === undefined) return fallback;
   if (value === "all" || value === "explicit") return value;
   throw new ApiError(400, "VALIDATION_ERROR", "sourceMode 必须是 all 或 explicit");
+}
+
+/**
+ * 一条订阅实际会用到的监控源：与生成管线同一套「全部启用源 / 只取点名源」规则，
+ * 但只留 `kind === "monitor"`。链引用的源不算在内——链引用的是普通节点。
+ */
+function targetMonitorSources<T extends { id: string; kind: string; enabled: boolean }>(
+  sub: Pick<StoredSubscription, "sourceIds"> & { sourceMode?: SubscriptionSourceMode },
+  sources: T[]
+): T[] {
+  const enabled = sources.filter((source) => source.kind === "monitor" && source.enabled);
+  if (resolveSourceMode(sub) === "all") return enabled;
+  const byId = new Map(enabled.map((source) => [source.id, source]));
+  return sub.sourceIds
+    .map((id) => byId.get(id))
+    .filter((source): source is T => Boolean(source));
 }
 
 async function validateSources(input: unknown): Promise<SourceInput[]> {
@@ -212,8 +265,8 @@ async function validateSources(input: unknown): Promise<SourceInput[]> {
     }
 
     const kind = item.kind;
-    if (kind !== "remote" && kind !== "manual") {
-      throw new ApiError(400, "VALIDATION_ERROR", `${prefix}类型必须是 remote 或 manual`);
+    if (kind !== "remote" && kind !== "manual" && kind !== "monitor") {
+      throw new ApiError(400, "VALIDATION_ERROR", `${prefix}类型必须是 remote、manual 或 monitor`);
     }
 
     const userAgent = typeof item.userAgent === "string" ? item.userAgent.trim() : "";
@@ -236,6 +289,25 @@ async function validateSources(input: unknown): Promise<SourceInput[]> {
     const nodeNameTemplate = readNodeNameTemplate(item.nodeNameTemplate, prefix);
     const nodeNameFilter = readSourceNodeNameFilter(item.nodeNameFilter, prefix);
     const activation = readSourceActivation(item.activation, kind, prefix);
+
+    // monitor 源只存一份监控配置，不产出节点文本：先单独处理并 continue，
+    // 免得它空的 manualText 被当成「手动源」走解析校验
+    if (kind === "monitor") {
+      const monitorConfig = readMonitorConfig(item.monitorConfig, prefix);
+      sources.push({
+        ...(typeof item.id === "string" && item.id ? { id: item.id } : {}),
+        name,
+        kind,
+        monitorConfig,
+        enabled,
+        ...(refreshEnabled !== undefined ? { refreshEnabled } : {}),
+        ...(userAgent ? { userAgent } : {}),
+        ...(nodeRenames ? { nodeRenames } : {}),
+        ...(nodeNameTemplate ? { nodeNameTemplate } : {}),
+        ...(nodeNameFilter ? { nodeNameFilter } : {}),
+      });
+      continue;
+    }
     if (kind === "remote") {
       const url = stringField(item.url).trim();
       const validation = validatePublicHttpUrl(url);
@@ -305,6 +377,55 @@ async function validateSources(input: unknown): Promise<SourceInput[]> {
   return sources;
 }
 
+
+/**
+ * 读取并校验监控源配置。
+ *
+ * `baseUrl` 必须过与远程源同一套 SSRF 校验：监控实例的地址同样是用户可填的任意 URL，
+ * 少了这一步就能让 Worker 去访问内网与元数据服务。
+ */
+function readMonitorConfig(input: unknown, prefix: string): MonitorSourceConfig {
+  if (!isPlainObject(input)) {
+    throw new ApiError(400, "VALIDATION_ERROR", `${prefix}监控配置格式不正确`);
+  }
+  const baseUrl = stringField(input.baseUrl).trim();
+  if (!baseUrl) {
+    throw new ApiError(400, "VALIDATION_ERROR", `${prefix}监控地址不能为空`);
+  }
+  const validation = validatePublicHttpUrl(baseUrl);
+  if (!validation.ok) {
+    throw new ApiError(400, "VALIDATION_ERROR", `${prefix}${validation.reason}`);
+  }
+
+  const rawPassword = typeof input.appPassword === "string" ? input.appPassword.trim() : "";
+  if (rawPassword.length > MAX_MONITOR_APP_PASSWORD_LENGTH) {
+    throw new ApiError(
+      400,
+      "VALIDATION_ERROR",
+      `${prefix}访问口令长度不能超过 ${MAX_MONITOR_APP_PASSWORD_LENGTH} 字符`
+    );
+  }
+
+  const rawIds = Array.isArray(input.serverIds) ? input.serverIds : [];
+  const serverIds: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawIds) {
+    if (typeof item !== "string") continue;
+    const id = item.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    serverIds.push(id);
+    if (serverIds.length >= MAX_MONITOR_SERVER_IDS) break;
+  }
+
+  // 去掉末尾斜杠：拼 `/api/servers` 时不产生 `//`
+  const normalizedBaseUrl = baseUrl.replace(/\/+$/, "");
+  return {
+    baseUrl: normalizedBaseUrl,
+    ...(rawPassword ? { appPassword: rawPassword } : {}),
+    ...(serverIds.length > 0 ? { serverIds } : {}),
+  };
+}
 
 /**
  * 读取并校验客户端提交的命名模板。
@@ -638,7 +759,122 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     });
   }
 
+
+  /*
+   * 预览监控实例里有哪些服务器，供「只监控这些服务器」勾选。
+   *
+   * 服务器 id 是上游生成的 UUID，用户没法从监控面板抄出来，所以必须由后端代拉一次。
+   * 这里只读不写：不改任何源、不落快照，失败也只是把上游错误原样回给表单。
+   */
+  if (path === "/api/monitor/servers" && method === "POST") {
+    const body = requireObjectBody(await readJsonBody(request, BODY_LIMITS.small));
+    const baseUrl = stringField(body.baseUrl).trim();
+    if (!baseUrl) {
+      throw new ApiError(400, "VALIDATION_ERROR", "监控地址不能为空");
+    }
+    const validation = validatePublicHttpUrl(baseUrl);
+    if (!validation.ok) {
+      throw new ApiError(400, "VALIDATION_ERROR", validation.reason);
+    }
+    const appPassword = stringField(body.appPassword).trim();
+    if (appPassword.length > MAX_MONITOR_APP_PASSWORD_LENGTH) {
+      throw new ApiError(
+        400,
+        "VALIDATION_ERROR",
+        `访问口令长度不能超过 ${MAX_MONITOR_APP_PASSWORD_LENGTH} 字符`
+      );
+    }
+
+    const pipelineDeps = buildPipelineDeps(env, deps);
+    const fetched = await fetchMonitorServers(
+      { baseUrl: baseUrl.replace(/\/+$/, ""), ...(appPassword ? { appPassword } : {}) },
+      pipelineDeps
+    );
+    if (!fetched.ok) {
+      // 上游不可达属于「用户填错了地址或站点没开」，用 400 而不是 500
+      throw new ApiError(400, "VALIDATION_ERROR", `拉取服务器列表失败：${fetched.error}`);
+    }
+
+    return json({
+      servers: fetched.servers.map((server) => {
+        const limitGb = parseTrafficLimitGb(server.traffic_limit);
+        const usedBytes = computeTrafficUsageBytes(
+          server.net_rx_monthly,
+          server.net_tx_monthly,
+          server.traffic_calc_type
+        );
+        return {
+          id: typeof server.id === "string" ? server.id : "",
+          name: typeof server.name === "string" ? server.name : "",
+          ...(typeof server.region === "string" && server.region ? { region: server.region } : {}),
+          ...(limitGb !== undefined ? { limitGb } : {}),
+          usedBytes,
+          // 与节点名同源的预览文案，前端不必再实现一遍格式化
+          preview: formatMonitorTrafficNodeName(server, 0) ?? "",
+        };
+      }),
+    });
+  }
   // 某个源当前的节点列表（含已应用的重命名），用于节点改名与仪表板
+  /*
+   * 某条订阅可勾选的监控信息节点。
+   *
+   * 只读快照、不抓上游：这个列表用于「订阅里勾选要哪几台」，而节点集合来自源最近
+   * 一次刷新，勾选时再打上游会让打开表单就产生一次外部请求。源还没快照时返回空数组，
+   * 前端提示先刷新源。
+   */
+  const monitorNodesMatch = /^\/api\/subscriptions\/([^/]+)\/monitor-nodes$/.exec(path);
+  if (monitorNodesMatch && method === "GET") {
+    const subscriptionId = decodeURIComponent(monitorNodesMatch[1]);
+    const stored = (await store.listStoredSubscriptions()).find((item) => item.id === subscriptionId);
+    if (!stored) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
+
+    const sources = await store.listSources();
+    const monitorSources = targetMonitorSources(stored, sources);
+    const snapshots = await store.getSnapshots(monitorSources.map((source) => source.id));
+
+    const nodes: Array<{ sourceId: string; sourceName: string; name: string; serverId?: string }> = [];
+    const storedSelected = stored.monitorNodeIds ?? [];
+    // 旧白名单按完整展示名存储，流量刷新或改名后会失配：回显时归一化为服务器 id，
+    // 用户在弹窗里保存一次就完成迁移。
+    const selectedCores = new Set(storedSelected.map(monitorNameCore));
+    const normalizedSelected: string[] = [];
+    const seen = new Set<string>();
+    for (let index = 0; index < monitorSources.length; index += 1) {
+      const source = monitorSources[index];
+      const snapshot = snapshots[index];
+      if (!snapshot) continue;
+      const resolved = resolveNodeNames(
+        snapshot.nodes,
+        source.nodeRenames,
+        source.nodeNameTemplate,
+        source.name
+      );
+      for (const node of snapshot.nodes) {
+        const name = getResolvedNodeName(resolved, node)?.name ?? node.name;
+        if (typeof name !== "string" || !name || seen.has(name)) continue;
+        seen.add(name);
+        // 服务器 id 跟着返回：订阅勾选存它，改名或流量刷新都不会失配
+        const serverId = monitorServerIdOf(node);
+        const value = serverId || name;
+        const selected =
+          storedSelected.length > 0 &&
+          (storedSelected.includes(name) ||
+            (serverId !== "" && storedSelected.includes(serverId)) ||
+            selectedCores.has(monitorNameCore(name)));
+        if (selected && !normalizedSelected.includes(value)) normalizedSelected.push(value);
+        nodes.push({
+          sourceId: source.id,
+          sourceName: source.name,
+          name,
+          ...(serverId ? { serverId } : {}),
+        });
+      }
+    }
+
+    return json({ nodes, selected: storedSelected.length === 0 ? [] : normalizedSelected });
+  }
+
   const sourceNodesMatch = /^\/api\/sources\/([^/]+)\/nodes$/.exec(path);
   if (sourceNodesMatch && method === "GET") {
     const sourceId = decodeURIComponent(sourceNodesMatch[1]);
@@ -872,6 +1108,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       : [];
     const sourceMode = parseSourceMode(body.sourceMode, sourceIds.length === 0 ? "all" : "explicit");
     const chainIds = await validateChainIds(store, body.chainIds);
+    const monitorNodeIds = validateMonitorNodeIds(body.monitorNodeIds);
 
     const existing = await store.listStoredSubscriptions();
     if (existing.length >= MAX_SUBSCRIPTIONS) {
@@ -883,6 +1120,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       sourceIds,
       sourceMode,
       chainIds,
+      monitorNodeIds,
     });
     // 用本次创建的凭据组装链接，避免多订阅时误取列表首项
     return json(
@@ -941,6 +1179,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       sourceIds?: string[];
       sourceMode?: SubscriptionSourceMode;
       chainIds?: string[];
+      monitorNodeIds?: string[];
     } = {};
 
     if (body.sourceMode !== undefined) {
@@ -978,6 +1217,10 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
 
     if (body.chainIds !== undefined) {
       patch.chainIds = await validateChainIds(store, body.chainIds);
+    }
+
+    if (body.monitorNodeIds !== undefined) {
+      patch.monitorNodeIds = validateMonitorNodeIds(body.monitorNodeIds);
     }
 
     const subscription = await store.updateSubscription(id, patch, url.origin);

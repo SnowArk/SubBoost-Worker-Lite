@@ -200,6 +200,134 @@ describe("refreshSource manual", () => {
   });
 });
 
+describe("refreshSource monitor", () => {
+  const monitorSource = (config?: Partial<{ baseUrl: string; appPassword: string; serverIds: string[] }>) =>
+    source({
+      kind: "monitor",
+      monitorConfig: {
+        baseUrl: "https://monitor.example.com",
+        ...config,
+      },
+    });
+
+  const serversPayload = JSON.stringify({
+    servers: [
+      { id: "a", name: "香港 01", traffic_limit: "1000", net_rx_monthly: 100 * 1024 ** 3 },
+      { id: "b", name: "东京 01", traffic_limit: "500", net_rx_monthly: 50 * 1024 ** 3 },
+    ],
+  });
+
+  it("turns /api/servers into info nodes and never sets userInfo", async () => {
+    const fetchTextImpl = vi.fn(async () => ({
+      status: 200,
+      headers: {},
+      text: serversPayload,
+      finalUrl: "https://monitor.example.com/api/servers",
+    }));
+    const result = await refreshSource(monitorSource(), deps(fetchTextImpl));
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(fetchTextImpl).toHaveBeenCalledWith(
+      "https://monitor.example.com/api/servers",
+      expect.objectContaining({ userAgent: "mihomo/default" })
+    );
+    expect(result.snapshot.nodes).toHaveLength(2);
+    expect(result.snapshot.nodes.every((node) => node.type === "direct")).toBe(true);
+    expect(result.snapshot.nodes[0].name).toContain("｜");
+    // 监控源不参与 subscription-userinfo 聚合
+    expect(result.snapshot.userInfo).toBeUndefined();
+  });
+
+  it("sends the app password as X-App-Password", async () => {
+    const fetchTextImpl = vi.fn(async () => ({
+      status: 200,
+      headers: {},
+      text: serversPayload,
+      finalUrl: "https://monitor.example.com/api/servers",
+    }));
+    await refreshSource(monitorSource({ appPassword: "demo-app-password" }), deps(fetchTextImpl));
+    expect(fetchTextImpl).toHaveBeenCalledWith(
+      "https://monitor.example.com/api/servers",
+      expect.objectContaining({ headers: { "X-App-Password": "demo-app-password" } })
+    );
+  });
+
+  it("filters by serverIds", async () => {
+    const fetchTextImpl = vi.fn(async () => ({
+      status: 200,
+      headers: {},
+      text: serversPayload,
+      finalUrl: "https://monitor.example.com/api/servers",
+    }));
+    const result = await refreshSource(monitorSource({ serverIds: ["b"] }), deps(fetchTextImpl));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.snapshot.nodes).toHaveLength(1);
+    expect(result.snapshot.nodes[0].name).toContain("东京 01");
+  });
+
+  it("reports non-2xx as a refresh failure", async () => {
+    const fetchTextImpl = vi.fn(async () => ({
+      status: 401,
+      headers: {},
+      text: "",
+      finalUrl: "https://monitor.example.com/api/servers",
+    }));
+    expect(await refreshSource(monitorSource(), deps(fetchTextImpl))).toEqual({
+      ok: false,
+      error: "HTTP 401",
+    });
+  });
+
+  it("reports non-JSON bodies (wrong base URL) clearly", async () => {
+    const fetchTextImpl = vi.fn(async () => ({
+      status: 200,
+      headers: {},
+      text: "<!doctype html><html></html>",
+      finalUrl: "https://monitor.example.com/api/servers",
+    }));
+    const result = await refreshSource(monitorSource(), deps(fetchTextImpl));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toContain("不是 JSON");
+  });
+
+  it("fails when the payload has no servers array", async () => {
+    const fetchTextImpl = vi.fn(async () => ({
+      status: 200,
+      headers: {},
+      text: JSON.stringify({ ok: true }),
+      finalUrl: "https://monitor.example.com/api/servers",
+    }));
+    const result = await refreshSource(monitorSource(), deps(fetchTextImpl));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toContain("servers");
+  });
+
+  it("fails when no server yields a traffic node", async () => {
+    const fetchTextImpl = vi.fn(async () => ({
+      status: 200,
+      headers: {},
+      text: JSON.stringify({ servers: [{ id: "x", name: "空服务器" }] }),
+      finalUrl: "https://monitor.example.com/api/servers",
+    }));
+    const result = await refreshSource(monitorSource(), deps(fetchTextImpl));
+    expect(result.ok).toBe(false);
+  });
+
+  it("fails without calling fetch when baseUrl is missing", async () => {
+    const fetchTextImpl = vi.fn();
+    const result = await refreshSource(
+      source({ kind: "monitor", monitorConfig: { baseUrl: "" } }),
+      deps(fetchTextImpl)
+    );
+    expect(result.ok).toBe(false);
+    expect(fetchTextImpl).not.toHaveBeenCalled();
+  });
+});
+
 describe("sanitizeErrorMessage", () => {
   it("strips query and userinfo from URLs", () => {
     const message = sanitizeErrorMessage("failed https://user:pass@example.com/sub?token=abc#frag");

@@ -9,11 +9,21 @@ import { Input } from "@subboost/ui/components/ui/input";
 import { InlineNote } from "@subboost/ui/components/ui/inline-note";
 import {
   NODE_NAME_TEMPLATE_MAX_LENGTH,
+  NODE_NAME_TEMPLATE_MONITOR_VARIABLES,
   NODE_NAME_TEMPLATE_VARIABLES,
   applyNodeNameTemplate,
   validateNodeNameTemplate,
   type NodeNameTemplateVariable,
 } from "@subboost/core/node-name-template";
+import {
+  MONITOR_LEFT_KEY,
+  MONITOR_PERCENT_KEY,
+  MONITOR_SERVER_ID_KEY,
+  MONITOR_SERVER_NAME_KEY,
+  MONITOR_TOTAL_KEY,
+  MONITOR_TRAFFIC_TAIL_KEY,
+  MONITOR_USED_KEY,
+} from "@subboost/core/subscription/monitor-traffic-nodes";
 import { cn } from "@subboost/ui/lib/utils";
 import type { NodeSummary } from "../lib/types";
 
@@ -22,12 +32,25 @@ const VARIABLE_LABEL: Record<NodeNameTemplateVariable, string> = {
   name: "节点名",
   protocol: "代理协议",
   ip: "IP",
+  domain: "域名",
   server: "服务器",
   port: "端口",
   sourceName: "源名称",
   flag: "地区国旗",
   region: "地区名称",
+  regionCode: "地区码",
+  index: "序号",
+  monitorName: "服务器名",
+  monitorUsed: "已用流量",
+  monitorTotal: "流量总量",
+  monitorLeft: "剩余流量",
+  monitorPercent: "使用率",
 };
+
+/** 监控源专属变量：普通源的编辑器里隐藏这些按钮 */
+const MONITOR_ONLY_VARIABLES = new Set<NodeNameTemplateVariable>(
+  NODE_NAME_TEMPLATE_MONITOR_VARIABLES
+);
 
 /** 预览里最多对比多少行，够看出效果又不至于把弹窗撑长 */
 const PREVIEW_LIMIT = 5;
@@ -39,6 +62,8 @@ export type NodeNameTemplateEditorProps = {
   sourceName?: string;
   /** 当前源的节点，用于内联预览 */
   nodes?: NodeSummary[];
+  /** 监控源：额外提供 `{monitorName}` 等流量变量，并且名字必须保留流量尾巴 */
+  monitorVariables?: boolean;
   className?: string;
 };
 
@@ -46,7 +71,11 @@ export type NodeNameTemplateEditorProps = {
  * 把节点摘要还原成模板求值需要的形状。
  *
  * 预览必须与生成链路算得一样，所以不另写一套：这里只是把 `originName` 摆回 `name`
- * （生成时快照里存的就是上游原名，逐节点改名表在这一步之后才套用）。
+ * （生成时快照里存的就是上游原名，逐节点改名表在这一步之后才套用），
+ * 再把摘要里的流量明细还原成节点上的 `_monitor*` 内部键。
+ *
+ * 服务器 id 也要还原：升级前的快照没有 `_monitor*` 明细，`isMonitorNode` 只能靠 id 认出
+ * 「这是监控节点」，否则预览会把它当普通节点，名字里的流量尾巴就不保了。
  */
 function toPreviewNode(node: NodeSummary) {
   return {
@@ -54,6 +83,17 @@ function toPreviewNode(node: NodeSummary) {
     type: node.type,
     server: node.server,
     port: node.port,
+    ...(node.monitorServerId ? { [MONITOR_SERVER_ID_KEY]: node.monitorServerId } : {}),
+    ...(node.monitor
+      ? {
+          [MONITOR_SERVER_NAME_KEY]: node.monitor.name,
+          [MONITOR_USED_KEY]: node.monitor.used,
+          [MONITOR_TRAFFIC_TAIL_KEY]: node.monitor.tail,
+          ...(node.monitor.total ? { [MONITOR_TOTAL_KEY]: node.monitor.total } : {}),
+          ...(node.monitor.left ? { [MONITOR_LEFT_KEY]: node.monitor.left } : {}),
+          ...(node.monitor.percent ? { [MONITOR_PERCENT_KEY]: node.monitor.percent } : {}),
+        }
+      : {}),
   };
 }
 /**
@@ -67,10 +107,21 @@ export function NodeNameTemplateEditor({
   onChange,
   sourceName,
   nodes = [],
+  monitorVariables = false,
   className,
 }: NodeNameTemplateEditorProps) {
   const inputRef = React.useRef<HTMLInputElement>(null);
   const validation = React.useMemo(() => validateNodeNameTemplate(template), [template]);
+  // 普通源隐藏监控专属按钮：这些变量在普通节点上恒为空，摆出来只会让人以为能用
+  const variables = React.useMemo(
+    () =>
+      monitorVariables
+        ? NODE_NAME_TEMPLATE_VARIABLES
+        : NODE_NAME_TEMPLATE_VARIABLES.filter(
+            (variable) => !MONITOR_ONLY_VARIABLES.has(variable)
+          ),
+    [monitorVariables]
+  );
 
   /*
    * `{flag}` 在 Worker 侧是按内置 IP 库判断的；预览没有那份 1MB 数据，
@@ -138,9 +189,17 @@ export function NodeNameTemplateEditor({
         <div className="min-w-0">
           <p className="text-sm font-medium text-fg-80">命名模板</p>
           <p className="mt-0.5 text-2xs text-fg-45">
-            一条模板套给该源全部节点；留空表示不改名。{"{flag}"} 与 {"{region}"} 先按 IP
-            归属地判断，查不到（域名节点、IPv6）时用节点名里的国旗或地区码。
+            一条模板套给该源全部节点；留空表示不改名。{"{flag}"}、{"{region}"} 与{" "}
+            {"{regionCode}"} 先按 IP 归属地判断，查不到（域名节点、IPv6）时用节点名里的地区码；
+            {"{index}"} 是源内序号，写成 {"{index:2}"} 会补成 01。
           </p>
+          {monitorVariables ? (
+            <p className="mt-1 text-2xs text-fg-45">
+              监控节点另有 {"{monitorName}"}、{"{monitorUsed}"}、{"{monitorTotal}"}、
+              {"{monitorLeft}"}、{"{monitorPercent}"}；名字结尾的「｜ 已用/总量」会保留，
+              模板没写也会自动补上。
+            </p>
+          ) : null}
         </div>
         <Badge variant="outline" className="shrink-0">
           {template.length}/{NODE_NAME_TEMPLATE_MAX_LENGTH}
@@ -153,7 +212,7 @@ export function NodeNameTemplateEditor({
             ref={inputRef}
             value={template}
             onChange={(event) => onChange(event.target.value)}
-            placeholder="例如：{protocol}-{ip}:{port} {name}"
+            placeholder="例如：{flag}{regionCode}{index:2} {name}"
             aria-label="节点命名模板"
             aria-invalid={!validation.ok}
             className="h-9 flex-1 font-mono text-base sm:h-8 sm:text-xs"
@@ -171,7 +230,7 @@ export function NodeNameTemplateEditor({
         </div>
 
         <div className="flex flex-wrap gap-1.5">
-          {NODE_NAME_TEMPLATE_VARIABLES.map((variable) => (
+          {variables.map((variable) => (
             <Button
               key={variable}
               type="button"
@@ -210,21 +269,27 @@ export function NodeNameTemplateEditor({
             ) : null}
           </div>
           {hitList.length > 0 ? (
-            <ul className="space-y-1">
+            <ul className="space-y-1.5">
               {hitList.slice(0, PREVIEW_LIMIT).map((hit, index) => (
-                <li key={index} className="flex flex-wrap items-baseline gap-x-2 text-2xs">
-                  <span className="min-w-0 truncate text-fg-45">{hit.before || "（空）"}</span>
-                  <span className="text-fg-35">→</span>
-                  <span
-                    className={cn("min-w-0 truncate", hit.applied ? "text-fg-80" : "text-fg-45")}
-                  >
-                    {hit.after || "（空）"}
-                  </span>
-                  {hit.missing.length > 0 ? (
-                    <span className="shrink-0 text-warning-note-fg">
-                      {hit.missing.map((name) => `{${name}}`).join(" ")} 为空
+                /*
+                 * 不能用 truncate + flex：`white-space: nowrap` 让每个名字按内容
+                 * 宽度（长名字可到 600px+）参与布局，会把弹窗的网格轨道撑宽，
+                 * 整块右侧被裁掉。块级 + break-all 才能在弹窗宽度内折行，
+                 * 长名字也能看全。
+                 */
+                <li key={index} className="text-2xs leading-relaxed">
+                  <p className="break-all">
+                    <span className="text-fg-45">{hit.before || "（空）"}</span>
+                    <span className="text-fg-35"> → </span>
+                    <span className={cn(hit.applied ? "text-fg-80" : "text-fg-45")}>
+                      {hit.after || "（空）"}
                     </span>
-                  ) : null}
+                    {hit.missing.length > 0 ? (
+                      <span className="text-warning-note-fg">
+                        （{hit.missing.map((name) => `{${name}}`).join(" ")} 为空）
+                      </span>
+                    ) : null}
+                  </p>
                 </li>
               ))}
             </ul>

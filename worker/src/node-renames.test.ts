@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ParsedNode } from "@subboost/core/types/node";
+import { nodeOrderEntry, NODE_ORDER_ENTRY_SEPARATOR } from "@subboost/core/subscription/node-order";
 import {
   applyNodeRenames,
   collectNodeSummaries,
@@ -136,6 +137,53 @@ describe("sanitizeNodeRenames", () => {
   });
 });
 
+describe("监控信息节点的逐台改名", () => {
+  const info = (name: string) => ({ name, type: "direct" }) as unknown as ParsedNode;
+
+  it("为每台服务器生成独立的改名键", () => {
+    const sg = info("🇸🇬 SG 演示 01 ｜ 67.7G/250G");
+    const hk = info("🇭🇰 HK 演示 02 ｜ 9.4G/1T");
+    expect(nodeOrderEntry(sg)).not.toBe(nodeOrderEntry(hk));
+
+    const renames = { [nodeOrderEntry(sg)]: "🇸🇬 新加坡 01 ｜ 67.7G/250G" };
+    expect(applyNodeRenames(sg, renames).name).toBe("🇸🇬 新加坡 01 ｜ 67.7G/250G");
+    // 同一指纹的另一台服务器不受影响
+    expect(applyNodeRenames(hk, renames)).toBe(hk);
+  });
+
+  it("改名后键保持不变，第二次改名是覆盖而不是新增", () => {
+    const node = info("🇸🇬 SG 演示 01 ｜ 67.7G/250G");
+    const first = applyNodeRenames(node, {
+      [nodeOrderEntry(node)]: "🇸🇬 新加坡 01 ｜ 67.7G/250G",
+    });
+    expect(nodeOrderEntry(first)).toBe(nodeOrderEntry(node));
+
+    const second = applyNodeRenames(first, {
+      [nodeOrderEntry(first)]: "🇸🇬 新加坡一号 ｜ 67.7G/250G",
+    });
+    expect(second.name).toBe("🇸🇬 新加坡一号 ｜ 67.7G/250G");
+  });
+
+  it("节点摘要带出逐台的改名键", () => {
+    const nodes = [info("🇸🇬 SG 演示 01 ｜ 67.7G/250G"), info("🇭🇰 HK 演示 02 ｜ 9.4G/1T")];
+    expect(collectNodeSummaries(nodes).map((item) => item.renameKey)).toEqual([
+      nodeOrderEntry(nodes[0]),
+      nodeOrderEntry(nodes[1]),
+    ]);
+  });
+
+  it("保存校验保留逐台键", () => {
+    const key = nodeOrderEntry(info("🇸🇬 SG 演示 01 ｜ 67.7G/250G"));
+    expect(sanitizeNodeRenames({ [key]: "新加坡 01" })).toEqual({ [key]: "新加坡 01" });
+  });
+
+  it("falls back to the legacy name+key entry so upgrades keep the old rename", () => {
+    const node = info("🇸🇬 SG 演示 01 ｜ 67.7G/250G");
+    const legacy = `${node.name}${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(node)}`;
+    expect(applyNodeRenames(node, { [legacy]: "旧键改名" }).name).toBe("旧键改名");
+  });
+});
+
 describe("protocolBreakdown", () => {
   it("counts protocols and sorts by count then name", () => {
     const nodes = [
@@ -206,11 +254,11 @@ describe("resolveNodeNames / 命名模板", () => {
   });
 
   it("keeps distinct templated names for nodes sharing the same server and credentials", () => {
-    const traffic = ssNode("Traffic: 46 GB");
-    const hk = ssNode("🇭🇰 香港实验性 IEPL 专线 1");
-    const resolved = resolveNodeNames([traffic, hk], undefined, "[花云] {name}");
-    expect(getResolvedNodeName(resolved, traffic)?.name).toBe("[花云] Traffic: 46 GB");
-    expect(getResolvedNodeName(resolved, hk)?.name).toBe("[花云] 🇭🇰 香港实验性 IEPL 专线 1");
+    const hk1 = ssNode("🇭🇰 香港 1");
+    const hk2 = ssNode("🇭🇰 香港实验性 IEPL 专线 1");
+    const resolved = resolveNodeNames([hk1, hk2], undefined, "[花云] {name}");
+    expect(getResolvedNodeName(resolved, hk1)?.name).toBe("[花云] 🇭🇰 香港 1");
+    expect(getResolvedNodeName(resolved, hk2)?.name).toBe("[花云] 🇭🇰 香港实验性 IEPL 专线 1");
   });
 });
 
@@ -259,5 +307,28 @@ describe("命名模板的 {flag}", () => {
       ipCountry
     );
     expect(unknown.country).toBeUndefined();
+  });
+});
+
+describe("命名模板的 {index}", () => {
+  it("numbers by the position in the whole source, even when a sibling is renamed by hand", () => {
+    // 三个节点的身份字段各不相同，否则指纹相同会被当成同一个节点
+    const first = ssNode("甲", { port: 8388 });
+    const second = ssNode("乙", { port: 8389 });
+    const third = ssNode("丙", { port: 8390 });
+    const resolved = resolveNodeNames(
+      [first, second, third],
+      { [nodeRenameKey(second)]: "我起的名" },
+      "{index}"
+    );
+
+    expect(resolved.get(nodeRenameKey(first))).toEqual({ name: "1", source: "template" });
+    expect(resolved.get(nodeRenameKey(third))).toEqual({ name: "3", source: "template" });
+    expect(resolved.get(nodeRenameKey(second))).toEqual({ name: "我起的名", source: "manual" });
+  });
+
+  it("keeps {index} out of the missing list for real sources", () => {
+    const [summary] = collectNodeSummaries([ssNode("甲")], undefined, "{index}-{protocol}");
+    expect(summary).toMatchObject({ name: "1-ss", renamed: true, renameSource: "template" });
   });
 });

@@ -68,3 +68,20 @@ describe("锁滚动时的滚动条占位", () => {
     expect(dialogSource).not.toMatch(/fixed inset-0 z-50 (bg-overlay|grid)/);
   });
 });
+
+/**
+ * 弹窗自身是滚动容器，内容高度又会在弹窗里频繁变化（开关切换后列表出现/消失）。
+ * 滚动条跟着出现/消失时，经典滚动条会直接吃掉十来像素的内容宽度，整块表单当场
+ * 重排 —— 用户报的"一按开关整个界面形变"就是它。占位固定后宽度恒定。
+ */
+describe("弹窗内滚动条不改变内容宽度", () => {
+  const stableRule = ruleBody(globalsCss, ".stable-scrollbar");
+
+  it("可滚动容器固定预留滚动条位置", () => {
+    expect(stableRule).toContain("scrollbar-gutter: stable");
+  });
+
+  it("弹窗内容作为滚动容器必须带上固定占位", () => {
+    expect(dialogSource).toMatch(/overflow-y-auto[^"]*stable-scrollbar/);
+  });
+});

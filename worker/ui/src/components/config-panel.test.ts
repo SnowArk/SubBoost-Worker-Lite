@@ -55,7 +55,7 @@ function renderPanel(overrides: Partial<ConfigPanelProps> = {}) {
 }
 
 function saveBar(container: HTMLElement): HTMLElement | null {
-  // 属性值必须为 "true"，globals.css 通过该选择器将 Toast 视口抬高到保存条上方
+  // 值必须是 "true"：globals.css 里 body:has([data-config-save-bar="true"]) 靠它把 toast 视口抬到保存条之上
   return container.querySelector('[data-config-save-bar="true"]');
 }
 

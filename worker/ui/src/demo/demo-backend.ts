@@ -1,4 +1,5 @@
 import { handleRequest, type WorkerDeps } from "../../../src/index";
+import type { SafeFetchResult } from "../../../src/safe-fetch";
 import type { AppState } from "../lib/types";
 import { createDemoKv } from "./demo-kv";
 import { buildDemoChain, DEMO_CHAINS, DEMO_SOURCE_TEXTS, DEMO_SOURCES, DEMO_SUBSCRIPTIONS } from "./demo-seed";
@@ -24,13 +25,56 @@ const ASSETS_STUB: Fetcher = {
   fetch: async () => new Response("Not found", { status: 404 }),
 };
 
-/** 演示模式不联网：远程源统一返回 403，避免浏览器直接去抓真实订阅地址 */
-const demoFetchText: NonNullable<WorkerDeps["fetchText"]> = async (url) => ({
-  status: 403,
-  headers: {},
-  text: "",
-  finalUrl: url,
-});
+/**
+ * 演示模式不联网。
+ *
+ * 唯一的例外是种子里的监控源：它固定请求 `monitor.example.com/api/servers`，
+ * 这里直接返回一份写死的服务器列表（保留地址、纯数字流量上限），
+ * 让「剩余流量节点」这条链路在预览站里能真实走通。其余 URL 一律 403。
+ */
+const DEMO_MONITOR_ORIGIN = "https://monitor.example.com";
+
+export const DEMO_MONITOR_SERVERS = {
+  servers: [
+    {
+      id: "demo-server-hk",
+      name: "演示香港 01",
+      region: "HK",
+      traffic_limit: "1000",
+      traffic_calc_type: "total",
+      net_rx_monthly: 214748364800,
+      net_tx_monthly: 107374182400,
+    },
+    {
+      id: "demo-server-jp",
+      name: "演示东京 01",
+      region: "JP",
+      traffic_limit: "500",
+      traffic_calc_type: "max",
+      net_rx_monthly: 161061273600,
+      net_tx_monthly: 53687091200,
+    },
+  ],
+};
+
+const demoFetchText: NonNullable<WorkerDeps["fetchText"]> = async (url) => {
+  if (url === `${DEMO_MONITOR_ORIGIN}/api/servers`) {
+    const result: SafeFetchResult = {
+      status: 200,
+      headers: { "content-type": "application/json" },
+      text: JSON.stringify(DEMO_MONITOR_SERVERS),
+      finalUrl: url,
+    };
+    return result;
+  }
+  const blocked: SafeFetchResult = {
+    status: 403,
+    headers: {},
+    text: "",
+    finalUrl: url,
+  };
+  return blocked;
+};
 
 const demoActivationFetch: NonNullable<WorkerDeps["activationFetchImpl"]> = async () =>
   new Response("Forbidden in demo mode", { status: 403 });

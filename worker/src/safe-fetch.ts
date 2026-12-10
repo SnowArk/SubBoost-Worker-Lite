@@ -32,6 +32,11 @@ export type SafeFetchOptions = {
   maxRedirects?: number;
   maxBytes?: number;
   maxRetries?: number;
+  /**
+   * 额外请求头。用于需要凭据的上游（例如监控实例的 `X-App-Password`）。
+   * 不允许覆盖 `User-Agent` / `Accept`：那两个由本模块统一决定，避免调用方改坏导入语义。
+   */
+  headers?: Record<string, string>;
 };
 
 export type SafeFetchResult = {
@@ -93,7 +98,9 @@ async function readBodyWithLimit(response: Response, budget: ByteBudget): Promis
 
 async function performRequest(
   url: string,
-  options: Required<Pick<SafeFetchOptions, "userAgent" | "timeoutMs" | "maxRedirects" | "maxBytes">>,
+  options: Required<Pick<SafeFetchOptions, "userAgent" | "timeoutMs" | "maxRedirects" | "maxBytes">> & {
+    headers?: Record<string, string>;
+  },
   deps: SafeFetchDeps
 ): Promise<SafeFetchResult> {
   const fetchImpl = deps.fetchImpl ?? fetch;
@@ -112,7 +119,9 @@ async function performRequest(
     try {
       response = await fetchImpl(currentUrl, {
         method: "GET",
+        // 自定义头在前、UA/Accept 在后：调用方不能覆盖这两个由本模块决定的头
         headers: {
+          ...(options.headers ?? {}),
           "User-Agent": options.userAgent,
           Accept: ACCEPT_HEADER,
         },
@@ -166,12 +175,15 @@ export async function fetchText(
   options: SafeFetchOptions,
   deps: SafeFetchDeps = {}
 ): Promise<SafeFetchResult> {
-  const resolved: Required<SafeFetchOptions> = {
+  const resolved: Required<Pick<SafeFetchOptions, "userAgent" | "timeoutMs" | "maxRedirects" | "maxBytes" | "maxRetries">> & {
+    headers?: Record<string, string>;
+  } = {
     userAgent: options.userAgent,
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     maxRedirects: options.maxRedirects ?? DEFAULT_MAX_REDIRECTS,
     maxBytes: options.maxBytes ?? DEFAULT_MAX_BYTES,
     maxRetries: options.maxRetries ?? DEFAULT_MAX_RETRIES,
+    ...(options.headers ? { headers: options.headers } : {}),
   };
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 

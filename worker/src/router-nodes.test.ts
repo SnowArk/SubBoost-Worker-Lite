@@ -495,6 +495,73 @@ describe("PATCH /api/subscriptions/:id", () => {
     expect(body.error).toContain("链可能已被删除");
   });
 
+  it("saves monitor node ids and rejects a non-array", async () => {
+    const h = createHarness();
+    const created = await createSubscription(h);
+
+    const saved = await route(
+      apiRequest(`/api/subscriptions/${created.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ monitorNodeIds: ["香港 01 ｜ 100G/1T", "香港 01 ｜ 100G/1T", " "] }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(saved.status).toBe(200);
+    const savedBody = (await saved.json()) as { subscription: { monitorNodeIds: string[] } };
+    // 去重、去空白后落库
+    expect(savedBody.subscription.monitorNodeIds).toEqual(["香港 01 ｜ 100G/1T"]);
+
+    const rejected = await route(
+      apiRequest(`/api/subscriptions/${created.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ monitorNodeIds: "not-an-array" }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(rejected.status).toBe(400);
+  });
+
+  it("lists monitor nodes for a subscription from existing snapshots", async () => {
+    const h = createHarness();
+    const [source] = await h.store.saveSources([
+      {
+        name: "监控",
+        kind: "monitor",
+        monitorConfig: { baseUrl: "https://monitor.example.com" },
+      },
+    ]);
+    await h.store.putSnapshot({
+      sourceId: source.id,
+      nodes: [
+        { name: "香港 01 ｜ 100G/1T", type: "direct" },
+        { name: "日本 01 ｜ 50G/500G", type: "direct" },
+      ],
+      nodeCount: 2,
+      fetchedAt: new Date().toISOString(),
+      parseErrors: [],
+    });
+    const created = await createSubscription(h, [source.id]);
+
+    const response = await route(
+      apiRequest(`/api/subscriptions/${created.id}/monitor-nodes`),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      nodes: Array<{ sourceId: string; sourceName: string; name: string }>;
+      selected: string[];
+    };
+    expect(body.nodes.map((node) => node.name)).toEqual([
+      "香港 01 ｜ 100G/1T",
+      "日本 01 ｜ 50G/500G",
+    ]);
+    expect(body.nodes[0]?.sourceName).toBe("监控");
+    expect(body.selected).toEqual([]);
+  });
+
   it("creates a subscription with chain ids and rejects a non-array", async () => {
     const h = createHarness();
     await h.store.putConfig({
@@ -735,5 +802,119 @@ describe("花云自动激活配置校验与脱敏", () => {
       username: "u@example.com",
       password: "secret-fc-password",
     });
+  });
+});
+
+describe("POST /api/monitor/servers", () => {
+  const MONITOR_PAYLOAD = JSON.stringify({
+    servers: [
+      {
+        id: "srv-1",
+        name: "香港 01",
+        region: "HK",
+        traffic_limit: "1000",
+        traffic_calc_type: "total",
+        net_rx_monthly: 100 * 1024 ** 3,
+        net_tx_monthly: 0,
+      },
+      { id: "srv-2", name: "无上限", traffic_limit: "1TB", net_rx_monthly: 10 * 1024 ** 3 },
+    ],
+  });
+
+  function monitorHarness(): Harness {
+    const h = createHarness();
+    h.deps.pipeline.fetchText = (async () => ({
+      status: 200,
+      headers: {},
+      text: MONITOR_PAYLOAD,
+      finalUrl: "https://monitor.example.com/api/servers",
+    })) as unknown as PipelineDeps["fetchText"];
+    return h;
+  }
+
+  it("returns server ids with a ready-to-show node name preview", async () => {
+    const h = monitorHarness();
+    const response = await route(
+      apiRequest("/api/monitor/servers", {
+        method: "POST",
+        body: JSON.stringify({ baseUrl: "https://monitor.example.com" }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      servers: Array<{ id: string; region?: string; limitGb?: number; preview: string }>;
+    };
+    expect(body.servers).toHaveLength(2);
+    // id 必须回传：用户就是靠它勾选服务器
+    expect(body.servers[0]).toMatchObject({ id: "srv-1", region: "HK", limitGb: 1000 });
+    expect(body.servers[0].preview).toBe("🇭🇰 HK 香港 01 ｜ 100G/1T");
+    // 上限不是纯数字时不产出 limitGb，但预览仍给出「只有已用」的文案
+    expect(body.servers[1].limitGb).toBeUndefined();
+    expect(body.servers[1].preview).toBe("无上限 ｜ 10G");
+  });
+
+  it("forwards the app password as X-App-Password", async () => {
+    const h = createHarness();
+    let seen: Record<string, string> | undefined;
+    h.deps.pipeline.fetchText = (async (_url: string, options: { headers?: Record<string, string> }) => {
+      seen = options.headers;
+      return {
+        status: 200,
+        headers: {},
+        text: JSON.stringify({ servers: [] }),
+        finalUrl: "https://monitor.example.com/api/servers",
+      };
+    }) as unknown as PipelineDeps["fetchText"];
+
+    const response = await route(
+      apiRequest("/api/monitor/servers", {
+        method: "POST",
+        body: JSON.stringify({ baseUrl: "https://monitor.example.com", appPassword: "secret-1" }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    expect(seen).toMatchObject({ "X-App-Password": "secret-1" });
+  });
+
+  it("rejects private addresses before calling upstream", async () => {
+    const h = createHarness();
+    const fetchText = h.deps.pipeline.fetchText;
+    let called = false;
+    h.deps.pipeline.fetchText = (async (...args: Parameters<typeof fetchText>) => {
+      called = true;
+      return fetchText(...args);
+    }) as unknown as PipelineDeps["fetchText"];
+
+    const response = await route(
+      apiRequest("/api/monitor/servers", {
+        method: "POST",
+        body: JSON.stringify({ baseUrl: "http://169.254.169.254" }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(400);
+    expect(called).toBe(false);
+  });
+
+  it("reports an unreachable monitor as 400 instead of 500", async () => {
+    const h = createHarness();
+    h.deps.pipeline.fetchText = (async () => {
+      throw new Error("boom");
+    }) as unknown as PipelineDeps["fetchText"];
+
+    const response = await route(
+      apiRequest("/api/monitor/servers", {
+        method: "POST",
+        body: JSON.stringify({ baseUrl: "https://monitor.example.com" }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(400);
   });
 });

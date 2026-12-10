@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.20.3" },
+  app: { name: "SubBoost Lite", version: "1.21.0" },
   sources: [
     {
       id: "s1",
@@ -48,6 +48,7 @@ const STATE: AppState = {
       sourceIds: [],
       sourceMode: "all",
       chainIds: [],
+      monitorNodeIds: [],
       link: "https://worker.example.com/sub/tokenvalue",
       ageLink: "https://worker.example.com/age/agetokenvalue",
       createdAt: "2026-10-01T00:00:00.000Z",
@@ -93,7 +94,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.20.3");
+    expect(html).toContain("v1.21.0");
     expect(html).toContain("content");
   });
 
@@ -803,7 +804,7 @@ describe("dashboard and node rename rendering", () => {
       })
     );
     expect(html).toContain("命名模板");
-    // 八个变量按钮
+    // 十一个变量按钮
     expect(html).toContain("代理协议");
     expect(html).toContain("IP");
     expect(html).toContain("端口");
@@ -812,10 +813,117 @@ describe("dashboard and node rename rendering", () => {
     expect(html).toContain("源名称");
     expect(html).toContain("地区国旗");
     expect(html).toContain("地区名称");
+    expect(html).toContain("地区码");
+    expect(html).toContain("序号");
     expect(html).toContain("{region}");
     // 内联预览：所有节点都改名，并显示前后对比
     expect(html).toContain("改名 2 个节点");
     expect(html).toContain("ss-8388 香港 01");
+  });
+
+  it("previews {regionCode} and the padded {index:2} the way the worker renders them", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(NodeNameTemplateEditor, {
+        template: "{regionCode}{index:2} {name}",
+        onChange: () => {},
+        nodes: [
+          { key: "0123456789abcdef", name: "HK 香港 01", originName: "HK 香港 01", type: "ss", renamed: false },
+          { key: "fedcba9876543210", name: "JP 东京 02", originName: "JP 东京 02", type: "vless", renamed: false },
+        ],
+      })
+    );
+    expect(html).toContain("HK01 HK 香港 01");
+    expect(html).toContain("JP02 JP 东京 02");
+  });
+
+  it("wraps an over-long preview name instead of widening the dialog", () => {
+    // 预览行曾用 truncate（white-space: nowrap）：长名字按内容宽度参与布局，
+    // 把弹窗的 grid 轨道撑宽，右侧整块被裁掉。这里守住「可折行」这条机制。
+    const longName = `node-${"x".repeat(90)}`;
+    const html = renderToStaticMarkup(
+      React.createElement(NodeNameTemplateEditor, {
+        template: "{name}-tail",
+        onChange: () => {},
+        nodes: [
+          { key: "0123456789abcdef", name: longName, originName: longName, type: "ss", renamed: false },
+        ],
+      })
+    );
+    expect(html).not.toContain("truncate");
+    expect(html).toContain("break-all");
+    expect(html).toContain(`${longName}-tail`);
+  });
+
+  it("only shows the monitor variables for monitor sources", () => {
+    const plain = renderToStaticMarkup(
+      React.createElement(NodeNameTemplateEditor, { template: "", onChange: () => {} })
+    );
+    expect(plain).not.toContain("服务器名");
+    expect(plain).not.toContain("{monitorName}");
+
+    const monitor = renderToStaticMarkup(
+      React.createElement(NodeNameTemplateEditor, {
+        template: "",
+        onChange: () => {},
+        monitorVariables: true,
+      })
+    );
+    expect(monitor).toContain("服务器名");
+    expect(monitor).toContain("剩余流量");
+    expect(monitor).toContain("{monitorUsed}");
+    expect(monitor).toContain("｜ 已用/总量");
+  });
+
+  it("previews monitor variables and keeps the traffic tail", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(NodeNameTemplateEditor, {
+        template: "{regionCode}{index:2} {monitorName} {monitorLeft}",
+        onChange: () => {},
+        monitorVariables: true,
+        nodes: [
+          {
+            key: "0123456789abcdef",
+            name: "🇸🇬 SG 新加坡 01 ｜ 67.7G/250G",
+            originName: "🇸🇬 SG 新加坡 01 ｜ 67.7G/250G",
+            type: "direct",
+            renamed: false,
+            monitor: {
+              name: "新加坡 01",
+              used: "67.7G",
+              total: "250G",
+              left: "182G",
+              percent: "27%",
+              tail: "67.7G/250G",
+            },
+          },
+        ],
+      })
+    );
+    // 模板没写尾巴，预览把它补回去，和保存后生成的名字一致
+    expect(html).toContain("SG01 新加坡 01 182G ｜ 67.7G/250G");
+  });
+
+  it("keeps the traffic tail for a monitor node whose snapshot has no traffic detail yet", () => {
+    // 升级前的快照没有 `_monitor*` 明细，只剩服务器 id：预览也必须认出它是监控节点，
+    // 否则会按普通节点改名、丢掉名字里的流量尾巴，与保存后生成的结果对不上。
+    const html = renderToStaticMarkup(
+      React.createElement(NodeNameTemplateEditor, {
+        template: "{regionCode} 改名",
+        onChange: () => {},
+        monitorVariables: true,
+        nodes: [
+          {
+            key: "0123456789abcdef",
+            name: "🇸🇬 SG 新加坡 01 ｜ 67.7G/250G",
+            originName: "🇸🇬 SG 新加坡 01 ｜ 67.7G/250G",
+            type: "direct",
+            renamed: false,
+            monitorServerId: "srv-1",
+          },
+        ],
+      })
+    );
+    expect(html).toContain("SG 改名 ｜ 67.7G/250G");
   });
 
   it("renders an empty state when the template is blank", () => {

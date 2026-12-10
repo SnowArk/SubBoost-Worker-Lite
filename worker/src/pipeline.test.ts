@@ -112,9 +112,10 @@ describe("generateSubscription", () => {
     const infoTraffic = ssNode("Traffic: 46 GB | 150 GB", 10012);
     const infoExpire = ssNode("Expired: 2026-12-31", 10012);
     const hkExp = ssNode("🇭🇰 香港实验性 IEPL 专线 1", 10012);
+    const hkExp2 = ssNode("🇭🇰 香港实验性 IEPL 专线 2", 10012);
     const jp = ssNode("🇯🇵 日本节点 1", 10022);
     h.deps.fetchText = (async () =>
-      okResponse(base64Subscription([infoTraffic, infoExpire, hkExp, jp]))) as unknown as PipelineDeps["fetchText"];
+      okResponse(base64Subscription([infoTraffic, infoExpire, hkExp, hkExp2, jp]))) as unknown as PipelineDeps["fetchText"];
 
     await h.store.saveSources([
       {
@@ -132,9 +133,10 @@ describe("generateSubscription", () => {
     if (unfiltered.kind !== "ok") return;
     const unfilteredNames = proxiesFrom(unfiltered.cache.yaml).map((p) => p.name);
     expect(unfilteredNames).toEqual([
-      "[花云] Traffic: 46 GB | 150 GB",
-      "[花云] Expired: 2026-12-31",
+      "Traffic: 46 GB | 150 GB",
+      "Expired: 2026-12-31",
       "[花云] 🇭🇰 香港实验性 IEPL 专线 1",
+      "[花云] 🇭🇰 香港实验性 IEPL 专线 2",
       "[花云] 🇯🇵 日本节点 1",
     ]);
 
@@ -158,6 +160,7 @@ describe("generateSubscription", () => {
     if (filtered.kind !== "ok") return;
     expect(proxiesFrom(filtered.cache.yaml).map((p) => p.name)).toEqual([
       "[花云] 🇭🇰 香港实验性 IEPL 专线 1",
+      "[花云] 🇭🇰 香港实验性 IEPL 专线 2",
       "[花云] 🇯🇵 日本节点 1",
     ]);
   });
@@ -1344,7 +1347,6 @@ describe("源刷新与订阅开关拆分", () => {
   beforeEach(async () => {
     h = await createHarness();
   });
-
   it("开启参与刷新但关闭参与订阅时：定时刷新更新快照，订阅输出不包含该源节点", async () => {
     const fetchImpl = vi.fn(async (url: string) => {
       if (url.includes("refresh-only")) {
@@ -1515,5 +1517,307 @@ describe("花云刷新前自动激活流水线", () => {
     const preserved = await h.store.getSnapshot(source.id);
     expect(preserved?.nodeCount).toBe(1);
     expect(preserved?.nodes[0].name).toBe("fc-hk-1");
+  });
+});
+
+describe("监控源（kind: monitor）", () => {
+  let h: Harness;
+
+  beforeEach(async () => {
+    h = await createHarness();
+  });
+
+  const monitorPayload = (servers: unknown[]) =>
+    JSON.stringify({ servers });
+
+  function monitorFetch(servers: unknown[]) {
+    return (async () => ({
+      status: 200,
+      headers: {},
+      text: monitorPayload(servers),
+      finalUrl: "https://monitor.example.com/api/servers",
+    })) as unknown as PipelineDeps["fetchText"];
+  }
+
+  it("两个源的 direct 信息节点不再互相吞掉", async () => {
+    // 回归：跨源合并原先把信息节点也按内容指纹去重，而它们的指纹都是 {type:"direct"}，
+    // 结果第二个源的信息节点整条消失，只剩一条把两个源 id 并起来。
+    h.deps.fetchText = (async (url: string) => {
+      if (url === "https://a.example.com/sub") {
+        return okResponse(base64Subscription([ssNode("A 节点", 8388)]));
+      }
+      return okResponse(base64Subscription([ssNode("B 节点", 8389)]));
+    }) as unknown as PipelineDeps["fetchText"];
+
+    const sources = await h.store.saveSources([
+      { name: "a", kind: "manual", manualText: ssNode("A 节点", 8388) },
+      { name: "b", kind: "manual", manualText: ssNode("B 节点", 8389) },
+    ]);
+    // 两个源各自带一条 direct 信息节点（同内容、不同名字）
+    await h.store.putSnapshot({
+      sourceId: sources[0].id,
+      nodes: [
+        { name: "剩余流量：A 100 GB", type: "direct" } as ParsedNode,
+        { name: "A 节点", type: "ss", server: "example.com", port: 8388, cipher: "aes-256-gcm", password: "p" } as ParsedNode,
+      ],
+      nodeCount: 2,
+      fetchedAt: new Date().toISOString(),
+      parseErrors: [],
+    });
+    await h.store.putSnapshot({
+      sourceId: sources[1].id,
+      nodes: [
+        { name: "剩余流量：B 200 GB", type: "direct" } as ParsedNode,
+        { name: "B 节点", type: "ss", server: "example.com", port: 8389, cipher: "aes-256-gcm", password: "p" } as ParsedNode,
+      ],
+      nodeCount: 2,
+      fetchedAt: new Date().toISOString(),
+      parseErrors: [],
+    });
+
+    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
+    const result = await getOrGenerateSubscription(h.deps, token);
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+
+    const names = proxiesFrom(result.cache.yaml).map((node) => node.name);
+    expect(names).toContain("剩余流量：A 100 GB");
+    expect(names).toContain("剩余流量：B 200 GB");
+  });
+
+  it("生成信息节点且不产生 subscription-userinfo", async () => {
+    h.deps.fetchText = monitorFetch([
+      { id: "a", name: "香港 01", traffic_limit: "1000", net_rx_monthly: 100 * 1024 ** 3 },
+    ]);
+
+    const [source] = await h.store.saveSources([
+      {
+        name: "监控",
+        kind: "monitor",
+        monitorConfig: { baseUrl: "https://monitor.example.com" },
+      },
+    ]);
+    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [source.id] });
+    const result = await getOrGenerateSubscription(h.deps, token);
+
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+    expect(proxiesFrom(result.cache.yaml).map((node) => node.name)).toEqual([
+      "香港 01 ｜ 100G/1T",
+    ]);
+    // aggregateUserInfo 只处理 remote 源，监控源不该凭空造出流量头
+    expect(result.info).toBeNull();
+  });
+
+  it("订阅勾选监控节点后只输出被勾中的那几台", async () => {
+    h.deps.fetchText = monitorFetch([
+      { id: "a", name: "香港 01", traffic_limit: "1000", net_rx_monthly: 100 * 1024 ** 3 },
+      { id: "b", name: "日本 01", traffic_limit: "500", net_rx_monthly: 50 * 1024 ** 3 },
+      { id: "c", name: "新加坡 01", traffic_limit: "250", net_rx_monthly: 25 * 1024 ** 3 },
+    ]);
+    const [source] = await h.store.saveSources([
+      {
+        name: "监控",
+        kind: "monitor",
+        monitorConfig: { baseUrl: "https://monitor.example.com" },
+      },
+    ]);
+    const { token } = await h.store.createSubscription({
+      name: "s",
+      sourceIds: [source.id],
+      monitorNodeIds: ["日本 01 ｜ 50G/500G"],
+    });
+    const result = await getOrGenerateSubscription(h.deps, token);
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+
+    expect(proxiesFrom(result.cache.yaml).map((node) => node.name)).toEqual([
+      "日本 01 ｜ 50G/500G",
+    ]);
+  });
+
+  it("旧白名单存展示名时，套用命名模板改名也不会丢节点", async () => {
+    // 升级前勾选存的是「完整展示名」。模板把主体改掉后展示名不再等于白名单条目，
+    // 只能靠源里的原名兜底匹配，否则订阅会静默少掉这几台。
+    h.deps.fetchText = monitorFetch([
+      { id: "b", name: "日本 01", traffic_limit: "500", net_rx_monthly: 50 * 1024 ** 3 },
+    ]);
+    const [source] = await h.store.saveSources([
+      {
+        name: "监控",
+        kind: "monitor",
+        monitorConfig: { baseUrl: "https://monitor.example.com" },
+        nodeNameTemplate: "{monitorName} 备用",
+      },
+    ]);
+    const { token } = await h.store.createSubscription({
+      name: "s",
+      sourceIds: [source.id],
+      monitorNodeIds: ["日本 01 ｜ 50G/500G"],
+    });
+    const result = await getOrGenerateSubscription(h.deps, token);
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+
+    expect(proxiesFrom(result.cache.yaml).map((node) => node.name)).toEqual([
+      "日本 01 备用 ｜ 50G/500G",
+    ]);
+  });
+
+  it("监控节点白名单为空时输出该源全部监控节点", async () => {
+    h.deps.fetchText = monitorFetch([
+      { id: "a", name: "香港 01", traffic_limit: "1000", net_rx_monthly: 100 * 1024 ** 3 },
+      { id: "b", name: "日本 01", traffic_limit: "500", net_rx_monthly: 50 * 1024 ** 3 },
+    ]);
+    const [source] = await h.store.saveSources([
+      {
+        name: "监控",
+        kind: "monitor",
+        monitorConfig: { baseUrl: "https://monitor.example.com" },
+      },
+    ]);
+    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [source.id] });
+    const result = await getOrGenerateSubscription(h.deps, token);
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+
+    expect(proxiesFrom(result.cache.yaml).map((node) => node.name)).toEqual([
+      "香港 01 ｜ 100G/1T",
+      "日本 01 ｜ 50G/500G",
+    ]);
+  });
+
+  it("白名单只作用于监控源，普通源的节点不受影响", async () => {
+    h.deps.fetchText = monitorFetch([
+      { id: "a", name: "香港 01", traffic_limit: "1000", net_rx_monthly: 100 * 1024 ** 3 },
+    ]);
+    const sources = await h.store.saveSources([
+      {
+        name: "监控",
+        kind: "monitor",
+        monitorConfig: { baseUrl: "https://monitor.example.com" },
+      },
+      { name: "手动", kind: "manual", manualText: ssNode("真实节点", 8388) },
+    ]);
+    const { token } = await h.store.createSubscription({
+      name: "s",
+      sourceIds: sources.map((source) => source.id),
+      // 只勾了一个不存在的监控名：监控源被清空，手动源必须照旧输出
+      monitorNodeIds: ["不存在的服务器 ｜ 1G/1T"],
+    });
+    const result = await getOrGenerateSubscription(h.deps, token);
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+
+    expect(proxiesFrom(result.cache.yaml).map((node) => node.name)).toEqual(["真实节点"]);
+  });
+
+  it("信息节点只进「节点选择」，不进测速组与业务组", async () => {
+    h.deps.fetchText = monitorFetch([
+      { id: "a", name: "香港 01", traffic_limit: "1000", net_rx_monthly: 100 * 1024 ** 3 },
+    ]);
+    const sources = await h.store.saveSources([
+      {
+        name: "监控",
+        kind: "monitor",
+        monitorConfig: { baseUrl: "https://monitor.example.com" },
+      },
+      { name: "手动", kind: "manual", manualText: ssNode("真实节点", 8388) },
+    ]);
+    expect(sources).toHaveLength(2);
+
+    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
+    const result = await getOrGenerateSubscription(h.deps, token);
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+
+    const parsed = yaml.load(result.cache.yaml) as {
+      proxies: Array<{ name: string }>;
+      "proxy-groups": Array<{ name: string; proxies: string[] }>;
+    };
+    const infoName = parsed.proxies.find((node) => node.name.includes("｜"))?.name;
+    expect(infoName).toBeTruthy();
+
+    // 信息节点必须出现在「🚀 节点选择」里：mihomo 只把组成员暴露给用户，不在任何组内的
+    // proxies 条目在客户端节点列表里看不到（只有 API 的 GLOBAL 组能看到）。
+    const selectGroup = parsed["proxy-groups"].find((group) => group.name === "🚀 节点选择");
+    expect(selectGroup?.proxies).toContain(infoName);
+    // 其余测速组/业务组仍然把它们剔掉：direct 信息节点不该参与分流
+    for (const group of parsed["proxy-groups"]) {
+      if (group.name === "🚀 节点选择") continue;
+      expect(group.proxies).not.toContain(infoName);
+    }
+    // 真实节点照常进组
+    expect(parsed["proxy-groups"].some((group) => group.proxies.includes("真实节点"))).toBe(true);
+  });
+
+  it("监控快照刷新后缓存失效并重新生成", async () => {
+    let used = 100 * 1024 ** 3;
+    h.deps.fetchText = (async () => ({
+      status: 200,
+      headers: {},
+      text: monitorPayload([
+        { id: "a", name: "香港 01", traffic_limit: "1000", net_rx_monthly: used },
+      ]),
+      finalUrl: "https://monitor.example.com/api/servers",
+    })) as unknown as PipelineDeps["fetchText"];
+
+    const [source] = await h.store.saveSources([
+      {
+        name: "监控",
+        kind: "monitor",
+        monitorConfig: { baseUrl: "https://monitor.example.com" },
+      },
+    ]);
+    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [source.id] });
+
+    const first = await getOrGenerateSubscription(h.deps, token);
+    expect(first.kind).toBe("ok");
+    if (first.kind !== "ok") return;
+    expect(proxiesFrom(first.cache.yaml)[0].name).toContain("100G/1T");
+
+    // 上游流量涨了，配置本身一个字没改：只靠快照 fetchedAt 变化让哈希失效
+    used = 400 * 1024 ** 3;
+    h.clock.set([Date.parse("2026-10-12T01:00:00.000Z")]);
+    const refreshed = await refreshAll(h.deps, { trigger: "cron" });
+    expect("status" in refreshed).toBe(true);
+
+    const second = await getOrGenerateSubscription(h.deps, token);
+    expect(second.kind).toBe("ok");
+    if (second.kind !== "ok") return;
+    expect(proxiesFrom(second.cache.yaml)[0].name).toContain("400G/1T");
+  });
+
+  it("保存过节点顺序后，同一监控源的多台服务器仍全部输出", async () => {
+    // 回归：信息节点的节点体都是 {type:"direct"}，内容指纹完全一致。排序阶段原先把
+    // 「指纹 → 单个节点」建索引，命中一个指纹就把同指纹的其余节点当重复丢掉，
+    // 表现是「源里 5 台服务器，订阅与节点排序画布都只剩 1 台」。
+    h.deps.fetchText = monitorFetch([
+      { id: "a", name: "香港 01", traffic_limit: "1000", net_rx_monthly: 100 * 1024 ** 3 },
+      { id: "b", name: "日本 01", traffic_limit: "500", net_rx_monthly: 50 * 1024 ** 3 },
+      { id: "c", name: "新加坡 01", traffic_limit: "250", net_rx_monthly: 25 * 1024 ** 3 },
+    ]);
+    const [source] = await h.store.saveSources([
+      {
+        name: "监控",
+        kind: "monitor",
+        monitorConfig: { baseUrl: "https://monitor.example.com" },
+      },
+    ]);
+    // 顺序表里放一条指向这类节点内容指纹的条目：等价于用户在画布上排过一次序
+    await h.store.putConfig({
+      nodeOrder: [nodeRenameKey({ name: "占位", type: "direct" } as ParsedNode)],
+    });
+
+    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [source.id] });
+    const result = await getOrGenerateSubscription(h.deps, token);
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+
+    expect(proxiesFrom(result.cache.yaml).map((node) => node.name)).toEqual([
+      "香港 01 ｜ 100G/1T",
+      "日本 01 ｜ 50G/500G",
+      "新加坡 01 ｜ 25G/250G",
+    ]);
   });
 });

@@ -87,6 +87,14 @@ export const DEMO_SOURCES: SourceInput[] = [
     manualText: DISABLED_NODES.join("\n"),
     enabled: false,
   },
+  {
+    // 监控源：演示后端把 monitor.example.com 的 /api/servers 拦成固定 JSON（不联网），
+    // 生成「旗帜 地区码 名称 ｜ 已用/总量」信息节点，用来展示这条链路
+    name: "演示服务器监控（剩余流量）",
+    kind: "monitor",
+    monitorConfig: { baseUrl: "https://monitor.example.com" },
+    enabled: true,
+  },
 ];
 
 /**

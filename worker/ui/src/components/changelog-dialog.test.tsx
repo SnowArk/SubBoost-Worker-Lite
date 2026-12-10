@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { AppShell } from "./app-shell";
 import { ChangelogContent, ChangelogDialogButton } from "./changelog-dialog";
-import { CHANGELOG } from "../lib/changelog";
+import { CHANGELOG, changelogReleaseUrl } from "../lib/changelog";
 
 /**
  * 更新日志弹窗与页头入口的守卫。
@@ -25,20 +25,35 @@ describe("changelog dialog content", () => {
     const { container } = render(React.createElement(ChangelogContent, {}));
 
     expect(container.querySelector("ol")).not.toBeNull();
+
+    // 只取一次全文档文本与标题集合：逐条调 getAllByText 是对整棵 DOM 重复扫描，
+    // 复杂度随条目数平方增长，条目攒到二十几条后在 CI 的覆盖率插桩下会顶到 5s 超时。
+    const text = container.textContent ?? "";
+    const renderedTitles = new Set(
+      [...container.querySelectorAll("li")].map((node) => node.textContent?.trim() ?? "")
+    );
+    const releaseHrefs = new Set(
+      [...container.querySelectorAll("a[href]")].map((node) => node.getAttribute("href") ?? "")
+    );
+
     for (const entry of CHANGELOG) {
-      expect(screen.getAllByText(`v${entry.version}`).length).toBeGreaterThan(0);
-      expect(screen.getByText(entry.title)).toBeTruthy();
+      expect(text, `v${entry.version} 的版本号没有渲染`).toContain(`v${entry.version}`);
+      expect(text, `v${entry.version} 的标题没有渲染`).toContain(entry.title);
+      expect(
+        [...renderedTitles].some((nodeText) => nodeText.includes(entry.title)),
+        `v${entry.version} 的标题不在任何条目里`
+      ).toBe(true);
       for (const section of entry.sections) {
-        expect(screen.getAllByText(section.label).length).toBeGreaterThan(0);
+        expect(text, `v${entry.version} 缺少「${section.label}」分区`).toContain(section.label);
         for (const item of section.items) {
           // 条目正文里的变量名渲染成行内代码，按去掉反引号的纯文本比对即可
-          expect(container.textContent).toContain(item.replaceAll("`", ""));
+          expect(text, `v${entry.version} 缺少条目正文`).toContain(item.replaceAll("`", ""));
         }
       }
       expect(
-        container.querySelector(`a[href$="/releases/tag/v${entry.version}"]`),
+        releaseHrefs.has(changelogReleaseUrl(entry.version)),
         `v${entry.version} 缺少发布页链接`
-      ).not.toBeNull();
+      ).toBe(true);
     }
   }, 20000);
 

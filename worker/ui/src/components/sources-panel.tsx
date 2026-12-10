@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Boxes, LoaderCircle, Network, Pencil, Plus, Trash2 } from "lucide-react";
+import { Boxes, Check, LoaderCircle, Network, Pencil, Plus, Trash2 } from "lucide-react";
 import { Icon } from "@subboost/ui/components/ui/icon";
 import { Badge } from "@subboost/ui/components/ui/badge";
 import { Button } from "@subboost/ui/components/ui/button";
@@ -15,6 +15,7 @@ import {
 } from "@subboost/ui/components/ui/dialog";
 import { FormField } from "@subboost/ui/components/ui/form-field";
 import { IconButton } from "@subboost/ui/components/ui/icon-button";
+import { InlineNote } from "@subboost/ui/components/ui/inline-note";
 import { Input } from "@subboost/ui/components/ui/input";
 import { LoadingButton } from "@subboost/ui/motion/loading-button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@subboost/ui/components/ui/select";
@@ -27,12 +28,15 @@ import {
   validateNodeNameFilterConfig,
   type NodeNameFilterConfig,
 } from "@subboost/core/subscription/node-name-filter";
+import { cn } from "@subboost/ui/lib/utils";
 import { previewFlowerCloudProductUrl, validateFlareSolverrEndpoint } from "../lib/flowercloud";
 import { NodeNameTemplateEditor } from "./node-name-template-editor";
 import { NodeRenameEditor } from "./node-rename-editor";
 import { SourceNodeFilterEditor, normalizeSourceFilterDraft } from "./source-node-filter-editor";
 import type {
   AppState,
+  MonitorServerPreview,
+  MonitorServersResponse,
   NodeRenames,
   NodeSummary,
   ParseNodesResponse,
@@ -50,6 +54,16 @@ export type SourcesPanelProps = {
   onParseNodes?: (text: string) => Promise<ParseNodesResponse>;
   /** 读取某个源当前解析出的节点，用于单独改名与筛选预览 */
   onLoadNodes?: (sourceId: string, options?: { raw?: boolean }) => Promise<SourceNodesResponse>;
+  /**
+   * 拉取监控实例的服务器列表，供「只监控这些服务器」勾选。
+   *
+   * 服务器 id 是上游生成的 UUID，用户没法从监控面板抄到，
+   * 所以必须由后端代拉一次，前端才能给出可选列表。
+   */
+  onPreviewMonitorServers?: (input: {
+    baseUrl: string;
+    appPassword?: string;
+  }) => Promise<MonitorServersResponse>;
 };
 
 type Draft = {
@@ -58,6 +72,12 @@ type Draft = {
   kind: SourceKind;
   url: string;
   manualText: string;
+  /** 监控源：实例根地址 */
+  monitorBaseUrl: string;
+  /** 监控源：私有站点访问口令 */
+  monitorAppPassword: string;
+  /** 监控源：服务器白名单，界面用逗号分隔的文本编辑 */
+  monitorServerIds: string;
   userAgent: string;
   enabled: boolean;
   refreshEnabled: boolean;
@@ -90,6 +110,9 @@ function emptyDraft(): Draft {
     kind: "remote",
     url: "",
     manualText: "",
+    monitorBaseUrl: "",
+    monitorAppPassword: "",
+    monitorServerIds: "",
     userAgent: "",
     enabled: true,
     refreshEnabled: true,
@@ -114,6 +137,9 @@ function toDraft(source: SourceDto): Draft {
     kind: source.kind,
     url: source.url ?? "",
     manualText: source.manualText ?? "",
+    monitorBaseUrl: source.monitorConfig?.baseUrl ?? "",
+    monitorAppPassword: source.monitorConfig?.appPassword ?? "",
+    monitorServerIds: (source.monitorConfig?.serverIds ?? []).join(", "),
     userAgent: source.userAgent ?? "",
     enabled: source.enabled,
     refreshEnabled: source.refreshEnabled ?? source.enabled,
@@ -131,12 +157,24 @@ function toDraft(source: SourceDto): Draft {
   };
 }
 
+/** 逗号（中英文）与空白都当分隔符，便于用户直接从别处粘贴 */
+function parseServerIdsInput(value: string): string[] {
+  return value
+    .split(/[,，\s]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
 function toInput(source: SourceDto): SourceInput {
   return {
     id: source.id,
     name: source.name,
     kind: source.kind,
-    ...(source.kind === "remote" ? { url: source.url } : { manualText: source.manualText }),
+    ...(source.kind === "remote" ? { url: source.url } : {}),
+    ...(source.kind === "manual" ? { manualText: source.manualText } : {}),
+    ...(source.kind === "monitor" && source.monitorConfig
+      ? { monitorConfig: source.monitorConfig }
+      : {}),
     enabled: source.enabled,
     ...(typeof source.refreshEnabled === "boolean" ? { refreshEnabled: source.refreshEnabled } : {}),
     ...(source.userAgent ? { userAgent: source.userAgent } : {}),
@@ -160,7 +198,14 @@ function toInput(source: SourceDto): SourceInput {
   };
 }
 
-export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNodes }: SourcesPanelProps) {
+export function SourcesPanel({
+  state,
+  onSave,
+  onReorder,
+  onParseNodes,
+  onLoadNodes,
+  onPreviewMonitorServers,
+}: SourcesPanelProps) {
   const { toast } = useToast();
   const [open, setOpen] = React.useState(false);
   const [draft, setDraft] = React.useState<Draft>(emptyDraft());
@@ -173,6 +218,12 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
     nodes: NodeSummary[];
     error: string;
   }>({ loading: false, nodes: [], error: "" });
+  /** 监控实例的服务器列表：填了地址后手动点「拉取」，避免边打字边打上游 */
+  const [monitorPreview, setMonitorPreview] = React.useState<{
+    status: "idle" | "loading" | "ready" | "error";
+    servers: MonitorServerPreview[];
+    message: string;
+  }>({ status: "idle", servers: [], message: "" });
 
   const [nodesDialog, setNodesDialog] = React.useState<{
     source: SourceDto;
@@ -254,6 +305,7 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
     setEditingIndex(null);
     setError("");
     setParse(EMPTY_PARSE);
+    setMonitorPreview({ status: "idle", servers: [], message: "" });
     setOpen(true);
   };
 
@@ -262,9 +314,53 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
     setEditingIndex(state.sources.findIndex((item) => item.id === source.id));
     setError("");
     setParse(EMPTY_PARSE);
+    setMonitorPreview({ status: "idle", servers: [], message: "" });
     setOpen(true);
   };
 
+  /**
+   * 拉取监控实例的服务器列表。
+   *
+   * 只在用户点按钮时触发：地址与口令都可能还在编辑中，自动拉取会打出一串失败请求。
+   */
+  const handleLoadMonitorServers = async () => {
+    if (!onPreviewMonitorServers) return;
+    const baseUrl = draft.monitorBaseUrl.trim();
+    if (!baseUrl) {
+      setMonitorPreview({ status: "error", servers: [], message: "先填监控地址" });
+      return;
+    }
+    setMonitorPreview({ status: "loading", servers: [], message: "" });
+    try {
+      const result = await onPreviewMonitorServers({
+        baseUrl,
+        ...(draft.monitorAppPassword.trim() ? { appPassword: draft.monitorAppPassword.trim() } : {}),
+      });
+      const servers = result.servers.filter((item) => item.id);
+      setMonitorPreview({
+        status: "ready",
+        servers,
+        message: servers.length === 0 ? "该实例没有服务器" : "",
+      });
+    } catch (err) {
+      setMonitorPreview({
+        status: "error",
+        servers: [],
+        message: err instanceof Error ? err.message : "拉取失败",
+      });
+    }
+  };
+
+  /** 勾选/取消某台服务器：直接把 id 写回 draft 的逗号分隔文本 */
+  const toggleMonitorServer = (id: string, checked: boolean) => {
+    const current = parseServerIdsInput(draft.monitorServerIds);
+    const next = checked
+      ? current.includes(id)
+        ? current
+        : [...current, id]
+      : current.filter((item) => item !== id);
+    setDraft({ ...draft, monitorServerIds: next.join(", ") });
+  };
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     setError("");
@@ -279,6 +375,17 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
     if (draft.kind === "manual" && !draft.manualText.trim()) {
       setError("请填写节点文本");
       return;
+    }
+    const monitorBaseUrl = draft.monitorBaseUrl.trim();
+    if (draft.kind === "monitor") {
+      if (!monitorBaseUrl) {
+        setError("请填写监控地址");
+        return;
+      }
+      if (!/^https?:\/\/\S+$/i.test(monitorBaseUrl)) {
+        setError("监控地址必须是 http:// 或 https:// 开头的完整地址");
+        return;
+      }
     }
 
     const filterValidation = validateNodeNameFilterConfig(draft.nodeNameFilter);
@@ -335,6 +442,8 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
       filterValidation.config.enabled || hasFilterRules ? filterValidation.config : undefined;
 
     const renames = Object.keys(draft.nodeRenames).length > 0 ? draft.nodeRenames : undefined;
+    const monitorServerIds = parseServerIdsInput(draft.monitorServerIds);
+    const monitorAppPassword = draft.monitorAppPassword.trim();
     const input: SourceInput = {
       ...(draft.id ? { id: draft.id } : {}),
       name: draft.name.trim(),
@@ -345,8 +454,18 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
       ...(activation ? { activation } : {}),
       ...(renames ? { nodeRenames: renames } : {}),
       ...(draft.nodeNameTemplate.trim() ? { nodeNameTemplate: draft.nodeNameTemplate.trim() } : {}),
-      ...(nodeNameFilter ? { nodeNameFilter } : {}),
-      ...(draft.kind === "remote" ? { url: draft.url.trim() } : { manualText: draft.manualText }),
+      ...(nodeNameFilter && draft.kind !== "monitor" ? { nodeNameFilter } : {}),
+      ...(draft.kind === "remote" ? { url: draft.url.trim() } : {}),
+      ...(draft.kind === "manual" ? { manualText: draft.manualText } : {}),
+      ...(draft.kind === "monitor"
+        ? {
+            monitorConfig: {
+              baseUrl: monitorBaseUrl,
+              ...(monitorAppPassword ? { appPassword: monitorAppPassword } : {}),
+              ...(monitorServerIds.length > 0 ? { serverIds: monitorServerIds } : {}),
+            },
+          }
+        : {}),
     };
 
     const next = state.sources.map(toInput);
@@ -455,6 +574,13 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
   const visibleIds = orderedIds && orderedIds.length === sourceIds.length &&
     orderedIds.every((id) => sourceIds.includes(id)) ? orderedIds : sourceIds;
   const visibleSources = visibleIds.map((id) => sourceById.get(id)!);
+  /**
+   * 监控源与普通源在列表里分段显示。
+   *
+   * 分隔符插在同一个 `SortableList` 内部，而不是拆成两个列表：拖拽排序要跨两类源
+   * 生效（源顺序决定节点顺序），拆开后跨组拖动会失效。分段只影响视觉。
+   */
+  const groupOf = (source: { kind: string }) => (source.kind === "monitor" ? "monitor" : "normal");
   const reorder = async (ids: string[]) => {
     if (!onReorder || reordering) return;
     setOrderedIds(ids);
@@ -497,70 +623,87 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
            * 每行自带边框与圆角，行间用 space-y 分隔，边界清楚。
            */
           <SortableList ids={visibleIds} onReorder={(ids) => void reorder(ids).catch(() => {})} labelOf={(id) => sourceById.get(id)?.name ?? id} disabled={reordering || !onReorder} className="space-y-2.5">
-            {visibleSources.map((source) => {
+            {visibleSources.map((source, index) => {
               const status = statusBySource.get(source.id);
               const renamed = Object.keys(source.nodeRenames ?? {}).length;
+              // 分组切换处插一条分隔：第一项之前不插，避免列表顶部凭空多一条线
+              const prev = index > 0 ? visibleSources[index - 1] : null;
+              const showDivider = prev !== null && groupOf(prev) !== groupOf(source);
               return (
-                <SortableItem key={source.id} id={source.id} label={source.name} disabled={reordering || !onReorder}>
-                  {/* 窄屏改成上下两段：文本一行、操作一行贴右，避免长源名把三个图标挤出屏幕 */}
-                  <div className="group flex flex-col gap-2 rounded-xl border border-card-border bg-surface py-3 pl-9 pr-3 transition-[border-color,background-color] duration-200 hover:border-card-border-hover hover:bg-ink/[0.03] sm:flex-row sm:items-center sm:gap-3 sm:pr-4">
-                    <SortableHandle />
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate text-sm font-medium text-fg">{source.name}</span>
-                        <Badge variant="secondary">
-                          {source.kind === "remote" ? "远程" : "手动"}
-                        </Badge>
-                        {(() => {
-                          const refreshOn = source.refreshEnabled ?? source.enabled;
-                          return (
-                            <>
-                              <Badge variant={refreshOn ? "success" : "outline"}>
-                                {refreshOn ? "参与刷新" : "跳过刷新"}
-                              </Badge>
-                              <Badge variant={source.enabled ? "success" : "outline"}>
-                                {source.enabled ? "参与订阅" : "不进订阅"}
-                              </Badge>
-                            </>
-                          );
-                        })()}
-                        {source.activation?.enabled ? <Badge variant="secondary">自动激活</Badge> : null}
-                        {source.nodeNameFilter?.enabled ? <Badge variant="secondary">已筛选</Badge> : null}
-                        {status?.ok === false ? <Badge variant="destructive">失败</Badge> : null}
+                <React.Fragment key={source.id}>
+                  {showDivider ? (
+                    /* 文字居中：两侧各一条线，把列表切成两段，而不是贴左的小标签 */
+                    <div
+                      role="separator"
+                      aria-orientation="horizontal"
+                      className="flex items-center gap-3 pb-0.5 pt-1.5"
+                    >
+                      <span aria-hidden="true" className="h-px flex-1 bg-ink/10" />
+                      <span className="shrink-0 text-2xs font-medium text-fg-45">监控源</span>
+                      <span aria-hidden="true" className="h-px flex-1 bg-ink/10" />
+                    </div>
+                  ) : null}
+                  <SortableItem key={source.id} id={source.id} label={source.name} disabled={reordering || !onReorder}>
+                    {/* 窄屏改成上下两段：文本一行、操作一行贴右，避免长源名把三个图标挤出屏幕 */}
+                    <div className="group flex flex-col gap-2 rounded-xl border border-card-border bg-surface py-3 pl-9 pr-3 transition-[border-color,background-color] duration-200 hover:border-card-border-hover hover:bg-ink/[0.03] sm:flex-row sm:items-center sm:gap-3 sm:pr-4">
+                      <SortableHandle />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate text-sm font-medium text-fg">{source.name}</span>
+                          <Badge variant="secondary">
+                            {source.kind === "remote" ? "远程" : source.kind === "monitor" ? "监控" : "手动"}
+                          </Badge>
+                          {(() => {
+                            const refreshOn = source.refreshEnabled ?? source.enabled;
+                            return (
+                              <>
+                                <Badge variant={refreshOn ? "success" : "outline"}>
+                                  {refreshOn ? "参与刷新" : "跳过刷新"}
+                                </Badge>
+                                <Badge variant={source.enabled ? "success" : "outline"}>
+                                  {source.enabled ? "参与订阅" : "不进订阅"}
+                                </Badge>
+                              </>
+                            );
+                          })()}
+                          {source.activation?.enabled ? <Badge variant="secondary">自动激活</Badge> : null}
+                          {source.nodeNameFilter?.enabled ? <Badge variant="secondary">已筛选</Badge> : null}
+                          {status?.ok === false ? <Badge variant="destructive">失败</Badge> : null}
+                        </div>
+                        <p className="flex flex-wrap items-center gap-x-2 text-2xs text-fg-45">
+                          <span className="tabular-nums">{status?.nodeCount ?? "-"} 个节点</span>
+                          {renamed > 0 ? <span>· 已改名 {renamed} 个</span> : null}
+                        </p>
                       </div>
-                      <p className="flex flex-wrap items-center gap-x-2 text-2xs text-fg-45">
-                        <span className="tabular-nums">{status?.nodeCount ?? "-"} 个节点</span>
-                        {renamed > 0 ? <span>· 已改名 {renamed} 个</span> : null}
-                      </p>
+                      <div className="flex shrink-0 items-center gap-1 self-end sm:self-auto">
+                        <IconButton
+                          label={`查看 ${source.name} 的节点`}
+                          variant="ghost"
+                          onClick={() => void openNodes(source).catch(() => {})}
+                          className="min-h-9 min-w-9"
+                        >
+                          <Icon icon={Network} />
+                        </IconButton>
+                        <IconButton
+                          label={`编辑 ${source.name}`}
+                          variant="ghost"
+                          onClick={() => openEdit(source)}
+                          className="min-h-9 min-w-9"
+                        >
+                          <Icon icon={Pencil} />
+                        </IconButton>
+                        <IconButton
+                          label={`删除 ${source.name}`}
+                          variant="ghost"
+                          onClick={() => handleDelete(source)}
+                          className="min-h-9 min-w-9"
+                        >
+                          <Icon icon={Trash2} />
+                        </IconButton>
+                      </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1 self-end sm:self-auto">
-                      <IconButton
-                        label={`查看 ${source.name} 的节点`}
-                        variant="ghost"
-                        onClick={() => void openNodes(source).catch(() => {})}
-                        className="min-h-9 min-w-9"
-                      >
-                        <Icon icon={Network} />
-                      </IconButton>
-                      <IconButton
-                        label={`编辑 ${source.name}`}
-                        variant="ghost"
-                        onClick={() => openEdit(source)}
-                        className="min-h-9 min-w-9"
-                      >
-                        <Icon icon={Pencil} />
-                      </IconButton>
-                      <IconButton
-                        label={`删除 ${source.name}`}
-                        variant="ghost"
-                        onClick={() => handleDelete(source)}
-                        className="min-h-9 min-w-9"
-                      >
-                        <Icon icon={Trash2} />
-                      </IconButton>
-                    </div>
-                  </div>
-                </SortableItem>
+                  </SortableItem>
+                </React.Fragment>
               );
             })}
           </SortableList>
@@ -592,6 +735,7 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
                 <SelectContent>
                   <SelectItem value="remote">远程订阅 URL</SelectItem>
                   <SelectItem value="manual">手动节点文本</SelectItem>
+                  <SelectItem value="monitor">服务器监控（剩余流量）</SelectItem>
                 </SelectContent>
               </Select>
             </FormField>
@@ -604,6 +748,121 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
                   placeholder="https://example.com/sub?token=..."
                 />
               </FormField>
+            ) : draft.kind === "monitor" ? (
+              <>
+                <FormField
+                  label="监控地址"
+                  required
+                  description="CF-Server-Monitor 实例根地址，仅支持 http/https 且必须通过 SSRF 校验。"
+                >
+                  <Input
+                    value={draft.monitorBaseUrl}
+                    onChange={(event) => setDraft({ ...draft, monitorBaseUrl: event.target.value })}
+                    placeholder="https://monitor.example.com"
+                  />
+                </FormField>
+                <FormField
+                  label="访问口令"
+                  description="私有站点填写「App 访问口令」，公开站点留空。"
+                >
+                  <Input
+                    type="password"
+                    value={draft.monitorAppPassword}
+                    onChange={(event) =>
+                      setDraft({ ...draft, monitorAppPassword: event.target.value })
+                    }
+                    placeholder="留空表示公开站点"
+                    autoComplete="off"
+                  />
+                </FormField>
+                <div className="space-y-2 rounded-xl border border-ink/10 bg-ink/5 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-fg-80">只监控这些服务器</p>
+                      <p className="text-2xs text-fg-45">
+                        不勾选表示该实例全部服务器。
+                      </p>
+                    </div>
+                    <LoadingButton
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      loading={monitorPreview.status === "loading"}
+                      onClick={() => void handleLoadMonitorServers()}
+                      disabled={!onPreviewMonitorServers || !draft.monitorBaseUrl.trim()}
+                    >
+                      拉取服务器列表
+                    </LoadingButton>
+                  </div>
+
+                  {monitorPreview.status === "error" ? (
+                    <p className="text-2xs text-danger-note-fg">{monitorPreview.message}</p>
+                  ) : null}
+                  {monitorPreview.status === "ready" && monitorPreview.servers.length === 0 ? (
+                    <p className="text-2xs text-fg-45">{monitorPreview.message || "该实例没有服务器"}</p>
+                  ) : null}
+
+                  {monitorPreview.servers.length > 0 ? (
+                    <>
+                      {/* 与「绑定源」列表同一种勾选卡片：方形勾选框 + 整行可点 + 高亮态，
+                          裸 checkbox 与项目其它表单控件不是一套视觉 */}
+                      <ul className="stable-scrollbar max-h-56 space-y-1.5 overflow-y-auto">
+                        {monitorPreview.servers.map((server) => {
+                          const checked = parseServerIdsInput(draft.monitorServerIds).includes(
+                            server.id
+                          );
+                          return (
+                            <li key={server.id}>
+                              <button
+                                type="button"
+                                onClick={() => toggleMonitorServer(server.id, !checked)}
+                                aria-pressed={checked}
+                                className={cn(
+                                  "flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-[border-color,background-color,color] duration-200",
+                                  checked
+                                    ? "border-primary-500/50 bg-primary-500/20 text-fg"
+                                    : "border-ink/10 bg-surface text-fg-70 hover:border-ink/20 hover:bg-ink/10"
+                                )}
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className={cn(
+                                    "flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
+                                    checked ? "border-primary-500 bg-primary-500/70" : "border-ink/25"
+                                  )}
+                                >
+                                  {checked ? <Icon icon={Check} size="xs" className="text-fg" /> : null}
+                                </span>
+                                <span className="min-w-0 flex-1 break-all">
+                                  {server.preview || server.name || server.id}
+                                </span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <p className="text-2xs text-fg-45">
+                        已选 {parseServerIdsInput(draft.monitorServerIds).length} / {monitorPreview.servers.length}
+                      </p>
+                    </>
+                  ) : null}
+
+                  {/* 列表拉不到时（或用户想手填）仍可手工输入 id */}
+                  <Input
+                    value={draft.monitorServerIds}
+                    onChange={(event) =>
+                      setDraft({ ...draft, monitorServerIds: event.target.value })
+                    }
+                    placeholder="服务器 id，逗号分隔；留空表示全部"
+                    aria-label="服务器 id 列表"
+                  />
+                </div>
+                <p className="rounded-xl border border-ink/10 bg-ink/5 p-3 text-2xs text-fg-60">
+                  每台服务器生成一条「🇸🇬 SG 名称 ｜ 已用/总量」信息节点，只出现在 🚀
+                  节点选择里，不会被测速组与业务组使用。流量上限需在监控实例里填纯数字（单位
+                  GB）。
+                </p>
+              </>
             ) : (
               <FormField label="节点文本" required description="每行一个节点链接，最多 512 KiB。">
                 <Textarea
@@ -771,13 +1030,15 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
               </div>
             ) : null}
 
-            <SourceNodeFilterEditor
-              value={draft.nodeNameFilter}
-              onChange={(next) => setDraft({ ...draft, nodeNameFilter: next })}
-              nodes={draft.kind === "manual" ? dialogNodes : filterPreview.nodes}
-              loadingNodes={draft.kind === "manual" ? parse.status === "loading" : filterPreview.loading}
-              nodesError={draft.kind === "manual" ? parse.message : filterPreview.error}
-            />
+            {draft.kind !== "monitor" ? (
+              <SourceNodeFilterEditor
+                value={draft.nodeNameFilter}
+                onChange={(next) => setDraft({ ...draft, nodeNameFilter: next })}
+                nodes={draft.kind === "manual" ? dialogNodes : filterPreview.nodes}
+                loadingNodes={draft.kind === "manual" ? parse.status === "loading" : filterPreview.loading}
+                nodesError={draft.kind === "manual" ? parse.message : filterPreview.error}
+              />
+            ) : null}
 
             {error ? (
               <p className="text-sm text-danger-note-fg" role="alert">
@@ -802,8 +1063,9 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
           <DialogHeader>
             <DialogTitle>{nodesDialog ? `节点 · ${nodesDialog.source.name}` : "节点"}</DialogTitle>
           </DialogHeader>
+          {/* 内容区 min-w-0：弹窗是 grid 容器，子项默认 min-width: auto，长名称会把轨道撑宽 */}
           {nodesDialog ? (
-            <div className="space-y-4">
+            <div className="min-w-0 space-y-4">
               {nodesDialog.error ? (
                 <p className="text-sm text-danger-note-fg" role="alert">
                   {nodesDialog.error}
@@ -819,7 +1081,13 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
                 onChange={(next) => setNodesDialog({ ...nodesDialog, template: next })}
                 sourceName={nodesDialog.source.name}
                 nodes={nodesDialog.data?.nodes ?? []}
+                monitorVariables={nodesDialog.source.kind === "monitor"}
               />
+              {nodesDialog.source.kind === "monitor" ? (
+                <InlineNote tone="warning">
+                  每台服务器是一条信息节点。改名时请保留「｜ 已用/总量」后缀，否则这个节点会被当成可连接的代理节点，进入测速组与业务组。
+                </InlineNote>
+              ) : null}
               <NodeRenameEditor
                 nodes={nodesDialog.data?.nodes ?? []}
                 renames={nodesDialog.renames}

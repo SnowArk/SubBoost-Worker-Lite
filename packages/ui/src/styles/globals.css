@@ -464,6 +464,14 @@
   .custom-scrollbar::-webkit-scrollbar-thumb:hover {
     background: var(--custom-scrollbar-thumb-hover);
   }
+  /* 滚动条占位固定：内容跨过 max-height 阈值时（例如开关切换后列表出现/消失）
+   * 滚动条会凭空出现或消失，容器内容宽度随之少/多十来像素，弹窗里整块表单跟着
+   * 重排 —— 用户看到的就是"开关一按，整个界面形变"。scrollbar-gutter 把这段宽度
+   * 一直留着，内容宽度在有无滚动条时完全一致。
+   * 只对经典滚动条生效；移动端与 macOS 的覆盖式滚动条不占布局宽度，加了也无影响。 */
+  .stable-scrollbar {
+    scrollbar-gutter: stable;
+  }
 }
 
 /* ===== 管理端页面动效 =====
@@ -677,8 +685,11 @@
   }
 }
 
-/* 生成配置页挂出底部保存条时，将桌面端 Toast 视口抬高到保存条上方，避免遮挡保存按钮。
-   该规则必须写在 @layer 之外，避免被 utilities 层里的 sm:bottom-0 覆盖。 */
+/* ===== Toast 视口与底部常驻条的堆叠 =====
+   生成配置页有未保存修改时会挂出一条 fixed 的保存条（z-30）。Toast 视口是 z-100 的 fixed 层，
+   桌面端落在右下角，正好压在保存条右侧的「保存」按钮上：卡片挡住按钮，视口整块也会吃掉点击，
+   表现就是「保存偶尔按不动」。有保存条时把视口抬到它上面（保存条约 3.5rem 高 + 自身 pb-4，留 5rem）。
+   这条规则必须写在 @layer 之外：utilities 层里的 sm:bottom-0 会把分层规则盖掉。 */
 @media (min-width: 640px) {
   body:has([data-config-save-bar="true"]) [data-toast-viewport] {
     bottom: 5rem;

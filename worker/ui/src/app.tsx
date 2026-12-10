@@ -27,10 +27,12 @@ import type {
   ChainOption,
   ConfigPreview,
   DashboardStats,
+  MonitorServersResponse,
   ParseNodesResponse,
   SourceInput,
   SourceNodesResponse,
   SubscriptionNodesResponse,
+  SubscriptionMonitorNodesResponse,
   StatusRecord,
   SubscriptionSourceMode,
 } from "./lib/types";
@@ -51,10 +53,10 @@ type SubscriptionResponse = { subscription: AppState["subscriptions"][number] };
 /** `PUT /api/sources` 的响应：带回剔除失效绑定后的订阅，管理端据此立即更新卡片 */
 type SaveSourcesResponse = {
   sources: AppState["sources"];
-  /** 某条订阅读不出来时后端会省略该字段，此时沿用当前列表 */
+  /** 某条订阅读不出来时后端会省略该字段（保存本身已成功），此时沿用当前列表 */
   subscriptions?: AppState["subscriptions"];
 };
-/** 排序接口只返回源列表，不更新订阅 */
+/** 排序接口只回源列表，不动订阅 */
 type SourcesResponse = { sources: AppState["sources"] };
 type StatusResponse = { status: StatusRecord };
 type ConfigResponse = { config: Record<string, unknown>; configIsDefault: boolean };
@@ -374,7 +376,9 @@ export function App() {
 
   const handleSaveSources = async (sources: SourceInput[]) => {
     const result = await client.send<SaveSourcesResponse>("PUT", "/api/sources", { sources });
-    // 响应同时带回最新 sources 与剔除失效绑定后的 subscriptions，删源后订阅列表立即同步
+    // 响应带回最新 sources，以及剔除失效绑定后的 subscriptions：删掉源之后订阅卡片与
+    // 「修改订阅」弹窗立即按现存源显示，不必再等一次整页刷新。仍然不回拉 /api/state
+    // 与 /api/dashboard，一次保存还是 2 个请求。
     setState((current) =>
       current
         ? {
@@ -405,6 +409,21 @@ export function App() {
     [client]
   );
 
+  /** 拉取监控实例的服务器列表，供「只监控这些服务器」勾选 */
+  const handlePreviewMonitorServers = React.useCallback(
+    async (input: { baseUrl: string; appPassword?: string }) =>
+      client.send<MonitorServersResponse>("POST", "/api/monitor/servers", input),
+    [client]
+  );
+
+  /** 某条订阅可勾选的监控节点（读快照，不打上游） */
+  const handleLoadSubscriptionMonitorNodes = React.useCallback(
+    async (subscriptionId: string) =>
+      client.get<SubscriptionMonitorNodesResponse>(
+        `/api/subscriptions/${encodeURIComponent(subscriptionId)}/monitor-nodes`
+      ),
+    [client]
+  );
   const handleLoadNodes = React.useCallback(
     async (sourceId: string, options?: { raw?: boolean }) => {
       const suffix = options?.raw ? "?raw=1" : "";
@@ -622,6 +641,7 @@ export function App() {
                 onSave={handleSaveSources}
                 onReorder={handleReorderSources}
                 onParseNodes={handleParseNodes}
+                onPreviewMonitorServers={handlePreviewMonitorServers}
                 onLoadNodes={handleLoadNodes}
               />
             ) : null}
@@ -637,6 +657,7 @@ export function App() {
                 onRevokeShortLink={handleRevokeShortLink}
                 onRotateShortLink={handleRotateShortLink}
                 onDelete={handleDeleteSubscription}
+                onLoadMonitorNodes={handleLoadSubscriptionMonitorNodes}
               />
             ) : null}
             {page === "status" ? (

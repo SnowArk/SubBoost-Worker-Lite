@@ -1,4 +1,5 @@
 import type { ParsedNode } from "@subboost/core/types/node";
+import type { MonitorSourceConfig } from "@subboost/core/subscription/monitor-traffic-nodes";
 import type { NodeNameFilterConfig } from "@subboost/core/subscription/node-name-filter";
 import type { SubscriptionResponseInfo } from "@subboost/core/subscription/subscription-response-info";
 
@@ -39,6 +40,17 @@ export const MAX_NODE_NAME_LENGTH = 120;
 export const MAX_NODE_RENAMES = 4000;
 export const MAX_PREVIEW_NODES = 500;
 /**
+ * 监控源（`kind: "monitor"`）的业务上限。
+ *
+ * `serverIds` 是「只输出这几台」的白名单，条数与节点上限同量级即可；
+ * 口令沿用 App 访问口令的长度区间（16-32 位可见 ASCII），上限放宽到 64 只为容错，
+ * 真正的强度要求由监控实例自己决定。
+ */
+export const MAX_MONITOR_SERVER_IDS = 100;
+/** 单条订阅最多勾选多少个监控信息节点：与单源节点上限对齐 */
+export const MAX_MONITOR_NODE_IDS = 100;
+export const MAX_MONITOR_APP_PASSWORD_LENGTH = 64;
+/**
  * 「节点排序」画布一次加载的节点上限。
  *
  * 画布是全量渲染的（跨行拖拽排序与虚拟化不兼容），上千张卡片还能拖，
@@ -78,7 +90,15 @@ export const SHORT_CODE_LENGTH = 16;
  */
 export const SHORT_CODE_PATTERN = /^(?:[A-Za-z0-9_-]{8}|[A-Za-z0-9_-]{16})$/;
 
-export type SourceKind = "remote" | "manual";
+/**
+ * 源的类型。
+ *
+ * - `remote`：远程订阅 URL，抓下来解析成节点；
+ * - `manual`：手写节点文本；
+ * - `monitor`：绑定一个 CF-Server-Monitor 实例，把每台服务器的剩余流量变成信息节点。
+ *   `monitor` 源不产出可用代理，也不会参与 `subscription-userinfo` 的聚合。
+ */
+export type SourceKind = "remote" | "manual" | "monitor";
 
 export type FlowerCloudActivationInput = {
   enabled: boolean;
@@ -119,6 +139,8 @@ export type SourceInput = {
   kind: SourceKind;
   url?: string;
   manualText?: string;
+  // 仅 kind === "monitor" 时有值
+  monitorConfig?: MonitorSourceConfig;
   /** 是否参与订阅生成（缺省 true）；与 refreshEnabled 独立 */
   enabled?: boolean;
   /** 是否参与定时/手动刷新（缺省跟随 enabled） */
@@ -139,6 +161,7 @@ export type SourceDto = {
   kind: SourceKind;
   url?: string;
   manualText?: string;
+  monitorConfig?: MonitorSourceConfig;
   enabled: boolean;
   refreshEnabled?: boolean;
   userAgent?: string;
@@ -209,7 +232,6 @@ export function resolveSourceMode(
 ): SubscriptionSourceMode {
   return subscription.sourceMode ?? (subscription.sourceIds.length === 0 ? "all" : "explicit");
 }
-
 export type StoredSubscription = {
   id: string;
   name: string;
@@ -223,11 +245,20 @@ export type StoredSubscription = {
   sourceMode?: SubscriptionSourceMode;
   /** 勾选的链（链在这条订阅里充当「一个源」）：只有点名的链才会生成 */
   chainIds: string[];
+  /**
+   * 勾选的监控信息节点（节点名），只在 `monitor` 源上生效。
+   *
+   * 监控源里一台服务器就是一个节点，用户常常只想把其中几台放进某条订阅。
+   * 空数组 = 该源的全部监控节点。它与 `monitorConfig.serverIds` 是两层白名单：
+   * 前者决定「这个源拉哪些服务器」，这里决定「这条订阅用哪些节点」，取交集。
+   */
+  monitorNodeIds?: string[];
   createdAt: string;
   updatedAt: string;
   // 已生成的短链码（不加密：随机生成的公开定位符，不是秘密材料）
   shortCode?: string;
 };
+
 
 export type SubscriptionDto = {
   id: string;
@@ -238,6 +269,8 @@ export type SubscriptionDto = {
   link: string;
   /** 独立凭据的 age 密文订阅地址：`${origin}/age/${ageToken}` */
   ageLink: string;
+  /** 订阅级监控节点白名单；空 = 该源全部监控节点 */
+  monitorNodeIds: string[];
   // 已生成短链时才有值：`${origin}/s/${shortCode}`
   shortLink?: string;
   createdAt: string;
@@ -332,8 +365,13 @@ export type UpdateCheckRecord = {
 export type NodeRenames = Record<string, string>;
 
 export type NodeSummary = {
-  // 稳定的节点标识（内容指纹哈希），供前端回写重命名映射
+  // 稳定的节点标识（内容指纹哈希），供链式代理等按内容匹配的逻辑使用
   key: string;
+  /**
+   * 改名表的键（`nodeOrderEntry`）：普通节点等于 `key`，监控信息节点是「原名 + 指纹」。
+   * 信息节点指纹完全相同，只有用这个键才能逐台命名；前端改名编辑器回写时必须用它。
+   */
+  renameKey: string;
   // 最终展示名（已应用重命名）
   name: string;
   // 解析出来的原始名称（未应用重命名）
@@ -354,6 +392,29 @@ export type NodeSummary = {
    * 界面据此区分「我手输的名字」和「模板算出来的名字」。
    */
   renameSource?: "manual" | "template";
+  /**
+   * 监控源节点的上游服务器 id（节点上的 `_monitorServerId`），改名与刷新都不影响它。
+   * 管理端预览靠它认出「这是监控节点」：快照里还没有 `_monitor*` 明细时也要保住流量尾巴。
+   */
+  monitorServerId?: string;
+  /**
+   * 监控源的流量明细：命名模板的 `{monitorName}` / `{monitorUsed}` 等就取这几项。
+   * 普通节点没有该字段；管理端预览把它还原成节点上的 `_monitor*` 内部键再求值。
+   */
+  monitor?: {
+    /** 探针里的服务器名，不含旗帜、地区码与流量 */
+    name: string;
+    /** 已用（`67.7G`） */
+    used: string;
+    /** 总量（`250G`）；未配置上限时缺省 */
+    total?: string;
+    /** 剩余（`182.3G`）；未配置上限时缺省 */
+    left?: string;
+    /** 使用率（`27%`）；未配置上限时缺省 */
+    percent?: string;
+    /** 名字里的流量尾巴（`67.7G/250G`），补回信息节点格式时用 */
+    tail: string;
+  };
 };
 
 

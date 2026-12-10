@@ -54,7 +54,10 @@ const DialogContent = React.forwardRef<
           // 既看不出效果又拖慢开合动画。这里直接给不透明底色 + 边框阴影。
           // 窄屏改成贴底的抽屉形态：键盘弹出时内容区不会被顶出视口，拇指也够得到底部按钮。
           // dvh 而不是 vh：移动浏览器地址栏收起/展开时 vh 不变，会让弹窗下沿被遮住。
-          "pointer-events-auto relative grid w-full max-w-lg gap-3 rounded-t-2xl border border-ink/10 bg-surface p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-(--popover-shadow) max-h-[92dvh] overflow-y-auto custom-scrollbar sm:gap-4 sm:rounded-2xl sm:p-6 sm:pb-6 sm:max-h-[85vh]",
+          // stable-scrollbar：内容高度会在弹窗里频繁变化（开关切换后列表出现/消失），
+          // 滚动条若跟着出现/消失，内容宽度就要少/多十来像素，整块表单当场重排。
+          // 固定占位后开合、切换开关时宽度都一致。
+          "pointer-events-auto relative grid w-full max-w-lg gap-3 rounded-t-2xl border border-ink/10 bg-surface p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-(--popover-shadow) max-h-[92dvh] overflow-y-auto custom-scrollbar stable-scrollbar sm:gap-4 sm:rounded-2xl sm:p-6 sm:pb-6 sm:max-h-[85vh]",
           "data-[state=open]:animate-modal-in data-[state=closed]:animate-modal-out",
           className
         )}

@@ -5,7 +5,17 @@ import type { NodeNameFilterConfig } from "@subboost/core/subscription/node-name
 export type NodeRenames = Record<string, string>;
 
 
-export type SourceKind = "remote" | "manual";
+export type SourceKind = "remote" | "manual" | "monitor";
+
+/** 监控源配置：绑定一个 CF-Server-Monitor 实例，取其服务器剩余流量 */
+export type MonitorSourceConfig = {
+  /** 监控实例根地址 */
+  baseUrl: string;
+  /** 私有站点需要的访问口令，公开站点留空 */
+  appPassword?: string;
+  /** 只输出这些服务器；空 = 全部 */
+  serverIds?: string[];
+};
 
 export type FlowerCloudActivationDto = {
   enabled: boolean;
@@ -29,6 +39,7 @@ export type SourceDto = {
   kind: SourceKind;
   url?: string;
   manualText?: string;
+  monitorConfig?: MonitorSourceConfig;
   enabled: boolean;
   /** 是否参与定时/手动刷新（缺省跟随 enabled） */
   refreshEnabled?: boolean;
@@ -60,6 +71,8 @@ export type SubscriptionDto = {
   sourceMode: SubscriptionSourceMode;
   /** 勾选的链：链在这条订阅里充当「一个源」 */
   chainIds: string[];
+  /** 订阅级监控节点白名单（节点名）；空 = 该源全部监控节点 */
+  monitorNodeIds: string[];
   link: string;
   /** 独立凭据的 age 密文订阅地址：`${origin}/age/${ageToken}` */
   ageLink: string;
@@ -140,6 +153,7 @@ export type SourceInput = {
   kind: SourceKind;
   url?: string;
   manualText?: string;
+  monitorConfig?: MonitorSourceConfig;
   enabled?: boolean;
   refreshEnabled?: boolean;
   userAgent?: string;
@@ -152,6 +166,11 @@ export type SourceInput = {
 /** 解析出的节点摘要（名称 + 协议 + 身份字段） */
 export type NodeSummary = {
   key: string;
+  /**
+   * 改名表的键：普通节点等于 `key`，监控信息节点是「原名 + 指纹」。
+   * 信息节点指纹相同，用 `key` 改名会一次改掉整源所有服务器；编辑器必须用这个字段。
+   */
+  renameKey?: string;
   name: string;
   originName: string;
   type: string;
@@ -162,6 +181,20 @@ export type NodeSummary = {
   renamed: boolean;
   /** 名字是谁改的：手动逐节点改名，还是命名模板 */
   renameSource?: "manual" | "template";
+  /** 监控源节点的上游服务器 id；预览靠它认出监控节点，缺 `_monitor*` 明细时也要保住流量尾巴 */
+  monitorServerId?: string;
+  /**
+   * 监控源的流量明细，命名模板的 `{monitorName}` / `{monitorUsed}` 等取这几项。
+   * 普通节点没有该字段。
+   */
+  monitor?: {
+    name: string;
+    used: string;
+    total?: string;
+    left?: string;
+    percent?: string;
+    tail: string;
+  };
 };
 
 export type ParseNodesResponse = {
@@ -170,7 +203,41 @@ export type ParseNodesResponse = {
   totalFailed: number;
   errors: string[];
 };
+/**
+ * `POST /api/monitor/servers` 的响应：监控实例里的服务器列表。
+ *
+ * `id` 是上游生成的 UUID，用户无法从监控面板抄到，所以必须先拉一次再勾选。
+ * `preview` 与生成的节点名同源，前端直接展示即可，不必再实现一遍格式化。
+ */
+export type MonitorServerPreview = {
+  id: string;
+  name: string;
+  region?: string;
+  /** 流量上限（GB）；上游填了带单位的文本时为 undefined */
+  limitGb?: number;
+  usedBytes: number;
+  /** 预览节点名，例如 `🇸🇬 SG 新加坡 01 ｜ 67.7G/1T` */
+  preview: string;
+};
 
+export type MonitorServersResponse = {
+  servers: MonitorServerPreview[];
+};
+
+/**
+ * `GET /api/subscriptions/:id/monitor-nodes` 的响应：这条订阅可勾选的监控节点。
+ *
+ * 数据来自源最近一次刷新（不重新抓上游），`selected` 是订阅当前的勾选，
+ * 空数组表示「全部监控节点」。
+ */
+export type SubscriptionMonitorNodesResponse = {
+  /**
+   * 一条服务器一个节点。`serverId` 是上游稳定 id：勾选与保存优先用它，
+   * 展示名会随流量数字与改名变化，只能作为旧数据的回退。
+   */
+  nodes: Array<{ sourceId: string; sourceName: string; name: string; serverId?: string }>;
+  selected: string[];
+};
 export type SourceNodesResponse = {
   source: {
     id: string;
@@ -194,7 +261,9 @@ export type SourceNodesResponse = {
 /**
  * 「节点排序」画布上的一张卡片。
  *
- * `key` 是内容指纹（与改名表、链引用同一套），画布顺序就是按它落库的 `config.nodeOrder`。
+ * `key` 是内容指纹（与改名表、链引用同一套），但它**不是唯一标识**：监控信息节点的
+ * 节点体都是 `{type:"direct"}`，一台服务器一条、指纹完全相同。画布与顺序表统一用
+ * `canvasNodeId`（信息节点把名称算进身份），保存时逐卡写进 `config.nodeOrder`。
  */
 export type CanvasNodeSummary = NodeSummary & {
   sourceId?: string;

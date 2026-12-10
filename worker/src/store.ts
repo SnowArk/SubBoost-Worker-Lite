@@ -171,6 +171,49 @@ export function createStore(env: Env) {
     }));
   }
 
+  /**
+   * 源的 payload 三路编码。
+   *
+   * `remote` 存 URL、`manual` 存节点文本、`monitor` 存监控配置的 JSON。三者共用
+   * `payloadEnc` 一个加密字段，所以读写必须成对：只改一边会让另一类源读出乱码。
+   */
+  function encodeSourcePayload(input: SourceInput): string {
+    if (input.kind === "remote") return input.url ?? "";
+    if (input.kind === "monitor") return JSON.stringify(input.monitorConfig ?? { baseUrl: "" });
+    return input.manualText ?? "";
+  }
+
+  function decodeSourcePayload(
+    stored: StoredSource,
+    payload: string
+  ): Pick<SourceDto, "url" | "manualText" | "monitorConfig"> {
+    if (stored.kind === "remote") return { url: payload };
+    if (stored.kind === "monitor") {
+      try {
+        const parsed = JSON.parse(payload) as unknown;
+        if (parsed && typeof parsed === "object") {
+          const record = parsed as Record<string, unknown>;
+          const baseUrl = typeof record.baseUrl === "string" ? record.baseUrl : "";
+          const appPassword = typeof record.appPassword === "string" ? record.appPassword : "";
+          const serverIds = Array.isArray(record.serverIds)
+            ? record.serverIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+            : [];
+          return {
+            monitorConfig: {
+              baseUrl,
+              ...(appPassword ? { appPassword } : {}),
+              ...(serverIds.length > 0 ? { serverIds } : {}),
+            },
+          };
+        }
+      } catch {
+        // 落盘内容损坏时退回空配置：让界面能打开并重新填写，而不是整个源列表 500
+      }
+      return { monitorConfig: { baseUrl: "" } };
+    }
+    return { manualText: payload };
+  }
+
   async function toSourceDto(stored: StoredSource): Promise<SourceDto> {
     const keys = requireEncryptionKeys(env);
     let payload: string;
@@ -187,7 +230,7 @@ export function createStore(env: Env) {
       id: stored.id,
       name: stored.name,
       kind: stored.kind,
-      ...(stored.kind === "remote" ? { url: payload } : { manualText: payload }),
+      ...decodeSourcePayload(stored, payload),
       enabled: stored.enabled,
       refreshEnabled: stored.refreshEnabled ?? stored.enabled,
       ...(stored.userAgent ? { userAgent: stored.userAgent } : {}),
@@ -237,7 +280,7 @@ export function createStore(env: Env) {
       const previous = existingById.get(input.id ?? "");
       const id = previous?.id ?? randomId();
       nextIds.add(id);
-      const payload = input.kind === "remote" ? input.url ?? "" : input.manualText ?? "";
+      const payload = encodeSourcePayload(input);
       const nodeRenames =
         input.nodeRenames && Object.keys(input.nodeRenames).length > 0 ? input.nodeRenames : undefined;
       const nodeNameTemplate =
@@ -410,6 +453,7 @@ export function createStore(env: Env) {
       sourceIds: stored.sourceIds,
       sourceMode: resolveSourceMode(stored),
       chainIds: stored.chainIds ?? [],
+      monitorNodeIds: stored.monitorNodeIds ?? [],
       link: `${origin}/sub/${token}`,
       ageLink: `${origin}/age/${ageToken}`,
       // 创建订阅时 origin 为空，此时不产出半截短链
@@ -445,6 +489,7 @@ export function createStore(env: Env) {
     sourceIds: string[];
     sourceMode?: SubscriptionSourceMode;
     chainIds?: string[];
+    monitorNodeIds?: string[];
   }): Promise<{ dto: SubscriptionDto; token: string; ageToken: string }> {
     const keys = requireEncryptionKeys(env);
     const subs = await listStoredSubscriptions();
@@ -463,6 +508,7 @@ export function createStore(env: Env) {
       sourceIds: resolveSourceMode(input) === "all" ? [] : input.sourceIds,
       sourceMode: resolveSourceMode(input),
       chainIds: input.chainIds ?? [],
+      monitorNodeIds: input.monitorNodeIds ?? [],
       createdAt: now,
       updatedAt: now,
     };
@@ -534,6 +580,7 @@ export function createStore(env: Env) {
       sourceIds?: string[];
       sourceMode?: SubscriptionSourceMode;
       chainIds?: string[];
+      monitorNodeIds?: string[];
     },
     origin: string
   ): Promise<SubscriptionDto | null> {
@@ -552,6 +599,7 @@ export function createStore(env: Env) {
       sourceIds: sourceMode === "all" ? [] : patch.sourceIds ?? previous.sourceIds,
       ...(patch.name !== undefined ? { name: patch.name } : {}),
       ...(patch.chainIds !== undefined ? { chainIds: patch.chainIds } : {}),
+      ...(patch.monitorNodeIds !== undefined ? { monitorNodeIds: patch.monitorNodeIds } : {}),
       updatedAt: new Date().toISOString(),
     };
     subs[index] = updated;

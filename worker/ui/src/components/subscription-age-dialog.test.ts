@@ -17,6 +17,7 @@ const SUBSCRIPTION: SubscriptionDto = {
   sourceIds: [],
   sourceMode: "all",
   chainIds: [],
+  monitorNodeIds: [],
   link: "https://worker.example.com/sub/tokenvalue",
   ageLink: "https://worker.example.com/age/agetokenvalue",
   createdAt: "2026-01-01T00:00:00.000Z",
