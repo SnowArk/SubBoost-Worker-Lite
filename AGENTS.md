@@ -268,45 +268,38 @@ gh release create "v$version" --target $sha --title "v$version" --notes-file $no
 
 ## 分支规范
 
-- 仓库远端只保留 `dev` 与 `main` 两个分支：日常改动直接提交到 `dev`，验证通过后合入 `main`；
-  合入 `main` 视为发布，步骤见「发布流程（dev 累积 → main 发版）」与「发布公告（大版本强制）」。
-- 不再新开功能、修复、文档等远端分支。每个远端分支的 push / PR 都会重复触发 GitHub Actions CI，
+- 仓库远端只保留 `main` 一个分支：日常改动直接提交到 `main` 并推送，部署到 Cloudflare Worker
+  上实测验证；发布动作只剩打 tag 与发公告，步骤见「发布流程（main 直接发版）」与「发布公告（大版本强制）」。
+- 不新开功能、修复、文档等远端分支。每个远端分支的 push / PR 都会重复触发 GitHub Actions CI，
   浪费额度；需要隔离时用本地临时分支，用完即删，不要推送。
 
-## 发布流程（dev 累积 → main 发版）
+## 发布流程（main 直接发版）
 
-日常改动全部累积在 `dev`，发版时一次性合入 `main`。**一次发布 = 一个 tag + 一条 Release**：
-版本号在 `dev` 上可以连续上涨（见「版本号规范」），但公告只发一次，`dev` 上没单独发公告的
-中间版本在正文末尾用「说明」交代。
+`main` 是唯一分支，改动随提交随推送，验证靠 Cloudflare Worker 的实测部署。
+**一次发布 = 一个 tag + 一条 Release**：版本号随每次改动上涨（见「版本号规范」），
+公告一次发清，之前没单独发公告的中间版本在正文末尾用「说明」交代。
 
-| 阶段 | 分支状态 | 要做的事 | 完成判据 |
-| --- | --- | --- | --- |
-| 开发期 | `dev` 领先 `main` | 一个任务一个提交；四项必跑校验；`version:set` + `changelog.ts` 补条目；提交到本地 `dev` | 每个提交都能独立 revert；`npm run lint` 绿 |
-| 收尾 | `dev` 冻结 | 定发布版本号（默认取 `dev` 顶部版本）；用 `git log --no-merges --oneline v<上一个 tag>..dev` 列出范围，逐条判断用户可见性 | 能说清本次发布包含哪些用户可见变化 |
-| 发版 | `main` = `dev` | `merge --no-ff dev` → `tag vX.Y.Z` → Release → 推送 → 把 `main` 合回 `dev` | `package.json` 版本 = tag = README 徽章 = `changelog.ts` 顶部条目 |
+| 阶段 | 要做的事 | 完成判据 |
+| --- | --- | --- |
+| 提交 | 一个任务一个提交；四项必跑校验；`version:set` + `changelog.ts` 补条目；直接提交到 `main` | 每个提交都能独立 revert；`npm run lint` 绿 |
+| 发版 | 定发布版本号（取 `main` 顶部版本）；用 `git log --no-merges --oneline v<上一个 tag>..main` 列出范围，逐条判断用户可见性；`tag vX.Y.Z` → Release → 推送 | `package.json` 版本 = tag = README 徽章 = `changelog.ts` 顶部条目 |
 
 发版命令（顺序照抄，不要跳步）：
 
 ```powershell
-git switch dev; git pull
+git switch main; git pull
 npm run lint; npm run test:unit; npm run worker:typecheck; npm run worker:build
 
-git switch main; git pull
-git merge --no-ff dev          # 保留发布节点：需要整版回滚时 git revert -m 1 <merge-sha>
 git tag vX.Y.Z
 git push origin main --follow-tags
-
-git switch dev; git merge --no-ff main   # 让 dev 不落后，否则下次合并会把 main 的旧内容带回去
 ```
 
 - 版本号策略固定为「每次改动都升」，不要在发版时再补一轮 bump 制造空版本；
-  发版那次的版本号就是 `dev` 顶部版本。
+  发版那次的版本号就是 `main` 顶部版本。
 - `changelog.ts` 顶部条目必须与发布版本一致，`changelog.test.ts` 会断言当前 `package.json`
   版本有条目；漏写会在 `npm run test:unit` 里红。
 - 破坏性变更在写代码的那次提交里就把「升级注意」写进条目，不要等发版时回忆。
-- CI（`.github/workflows/ci.yml`）在 `push: dev` / `push: main` 与 PR 上都会跑，
-  所以不需要为隔离再开功能分支。
-- 授权边界：推 `dev`、推 `main` / 打 tag / 建 Release 是**两次独立授权**，前一次不隐含后一次；
+- 授权边界：日常改动提交推 `main`、打 tag / 建 Release 是**两次独立授权**，前一次不隐含后一次；
   都沿用「未经用户当次明确同意不 push」的红线。
 
 ## 提交规范
