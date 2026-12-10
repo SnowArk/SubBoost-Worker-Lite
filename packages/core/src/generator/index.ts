@@ -383,9 +383,13 @@ export function generateClashConfig(
     dnsMode: ruleMode,
   }) as Record<string, unknown>;
 
-  const baseTopLevelPatch = shouldUseDefaultBaseSections
-    ? defaultBaseConfigPatch
-    : normalizeBaseConfigPatch(baseConfigRecord);
+  const baseTopLevelPatch = (() => {
+    if (shouldUseDefaultBaseSections) return defaultBaseConfigPatch;
+    const patch = normalizeBaseConfigPatch(baseConfigRecord);
+    // 用户整段接管基础配置时，profile 没写就沿用默认值：缺了它内核重启后会丢掉手动选中的节点。
+    if (patch.profile === undefined) patch.profile = defaultBaseConfigPatch.profile;
+    return patch;
+  })();
 
   const proxyGroups = (() => {
     const allGroups = generateProxyGroups(generateOpts);
