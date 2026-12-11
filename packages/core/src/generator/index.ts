@@ -334,12 +334,18 @@ export function generateClashConfig(
   ) as unknown as ProxyGroup[];
 
   // 出口组与它自己的前置组成对出现，顺序跟着链的数组顺序
-  const chainExitGroups = generateChainExitGroups(chainSpecs, config.testUrl, config.testInterval);
+  const chainExitGroups = generateChainExitGroups(
+    chainSpecs,
+    config.testUrl,
+    config.testInterval,
+    config.urlTestTolerance
+  );
   const chainRelayGroups = generateDialerProxyGroups(
     chainDialerGroups,
     config.testUrl,
     config.testInterval,
-    proxyProviderNames
+    proxyProviderNames,
+    config.urlTestTolerance
   ) as unknown as ProxyGroup[];
   const chainRelayGroupByName = new Map(chainRelayGroups.map((group) => [group.name, group]));
   const chainOutputGroups = chainSpecs
@@ -357,6 +363,7 @@ export function generateClashConfig(
     ruleProviderBaseUrl: config.ruleProviderBaseUrl,
     ruleProviderProxy: config.ruleProviderProxy,
     urlTestLazy: config.urlTestLazy === true,
+    urlTestTolerance: config.urlTestTolerance,
     testUrl: config.testUrl,
     testInterval: config.testInterval,
     customProxyGroups,

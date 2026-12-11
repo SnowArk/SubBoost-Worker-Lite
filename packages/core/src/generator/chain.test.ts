@@ -103,6 +103,7 @@ describe("dialer proxy chain helpers", () => {
         use: ["provider-a", "provider-b"],
         url: "https://probe.example.com/204",
         interval: 120,
+        lazy: true,
       },
       {
         name: "Balance Relay",
@@ -111,6 +112,7 @@ describe("dialer proxy chain helpers", () => {
         use: ["provider-a", "provider-b"],
         url: "https://probe.example.com/204",
         interval: 120,
+        lazy: true,
         strategy: "round-robin",
       },
       {

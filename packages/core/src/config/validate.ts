@@ -58,6 +58,7 @@ export const CONFIG_FIELD_SPECS = {
   ruleProviderBaseUrl: { kind: "string", maxLength: MAX_CONFIG_URL_LENGTH },
   ruleProviderProxy: { kind: "object" },
   urlTestLazy: { kind: "boolean" },
+  urlTestTolerance: { kind: "number", integer: true, min: 0, max: 5000 },
   ruleMode: { kind: "enum", values: RULE_MODES },
   dnsMode: { kind: "enum", values: RULE_MODES },
   dnsYaml: { kind: "string", maxLength: MAX_DNS_YAML_LENGTH },

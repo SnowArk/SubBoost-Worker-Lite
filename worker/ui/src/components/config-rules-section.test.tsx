@@ -131,6 +131,26 @@ describe("规则模式与规则集基础设置", () => {
     expect(lastConfig(onChange).urlTestLazy).toBe(true);
   });
 
+  it("测速切换容差默认不写入，输入正整数后写入，清空或填 0 时删除该字段", () => {
+    const { onChange } = renderSection();
+    const input = screen.getByLabelText("测速切换容差") as HTMLInputElement;
+    expect(input.value).toBe("");
+
+    fireEvent.change(input, { target: { value: "50" } });
+    expect(lastConfig(onChange).urlTestTolerance).toBe(50);
+
+    fireEvent.change(input, { target: { value: "12a" } });
+    expect(lastConfig(onChange).urlTestTolerance).toBe(12);
+
+    fireEvent.change(input, { target: { value: "0" } });
+    expect(lastConfig(onChange)).not.toHaveProperty("urlTestTolerance");
+  });
+
+  it("已保存的测速切换容差会回显在输入框里", () => {
+    renderSection({ urlTestTolerance: 50 });
+    expect((screen.getByLabelText("测速切换容差") as HTMLInputElement).value).toBe("50");
+  });
+
   it("规则集下载代理默认直连，可以改成走某个分流组，也可以改回直连", () => {
     const { onChange } = renderSection();
     const trigger = screen.getByRole("combobox", { name: "规则集下载代理" });

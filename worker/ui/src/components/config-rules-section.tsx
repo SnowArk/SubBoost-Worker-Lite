@@ -59,6 +59,20 @@ function readFlag(config: ConfigRecord, field: string, fallback: boolean): boole
 /** 下拉框里「直连下载」的取值；空字符串会被下拉组件当成未选择，所以单独占一个值 */
 const DIRECT_DOWNLOAD_VALUE = "none";
 
+function readUrlTestTolerance(config: ConfigRecord): string {
+  return typeof config.urlTestTolerance === "number" ? String(config.urlTestTolerance) : "";
+}
+
+/** 输入过程中允许为空和超出上限的数字，落库前由接口校验拦截 */
+function setUrlTestTolerance(config: ConfigRecord, text: string): ConfigRecord {
+  const digits = text.replace(/\D/g, "").slice(0, 4);
+  if (!digits || Number(digits) === 0) {
+    const { urlTestTolerance: _dropped, ...rest } = config;
+    return rest;
+  }
+  return { ...config, urlTestTolerance: Number(digits) };
+}
+
 function readRuleProviderProxyValue(config: ConfigRecord): string {
   const target = normalizeProxyGroupTargetRef(config.ruleProviderProxy);
   if (target) return `${target.kind}:${target.id}`;
@@ -278,10 +292,24 @@ export function ConfigRulesSection({
 
           <SwitchField
             label="测速分组只在被使用时测速（lazy）"
-            description="打开后 url-test 分组不再按固定间隔探测组内全部节点，后台连接明显减少；代价是分组闲置后再次使用需要重新测速（默认关闭）。"
+            description="打开后 url-test、fallback、load-balance 分组不再按固定间隔探测组内全部节点，后台连接明显减少；代价是分组闲置后再次使用需要重新测速（默认关闭）。"
             checked={readFlag(config, "urlTestLazy", false)}
             onCheckedChange={(checked) => onChange({ ...config, urlTestLazy: checked })}
           />
+
+          <FormField
+            label="测速切换容差（urlTestTolerance）"
+            description="单位毫秒，0–5000。新节点的延迟要比当前节点低出这个数值才切换，避免延迟小幅波动时频繁换节点；留空或 0 表示按最低延迟直接切换。"
+          >
+            <Input
+              value={readUrlTestTolerance(config)}
+              inputMode="numeric"
+              onChange={(event) => onChange(setUrlTestTolerance(config, event.target.value))}
+              placeholder="0"
+              aria-label="测速切换容差"
+              className="w-full font-mono text-xs sm:max-w-xs"
+            />
+          </FormField>
         </CardContent>
       </Card>
 

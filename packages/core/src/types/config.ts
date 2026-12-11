@@ -226,10 +226,15 @@ export interface UserConfig {
   // 实验性：为“国内服务”额外启用 cn（geosite/cn.mrs），并将其规则后置（放到 global 之后）
   experimentalCnUseCnRuleSet?: boolean;
   /**
-   * url-test 分组只在被使用时才测速，默认关闭。关闭时内核按固定间隔探测组内全部节点，
+   * 测速分组只在被使用时才测速，默认关闭。关闭时内核按固定间隔探测组内全部节点，
    * 节点多的分组会持续产生后台连接。
    */
   urlTestLazy?: boolean;
+  /**
+   * url-test 分组的切换容差，单位毫秒。新节点的延迟要比当前节点低出这个数值才会切换，
+   * 避免延迟小幅波动时频繁换节点。缺省或为 0 时内核按最低延迟直接切换。
+   */
+  urlTestTolerance?: number;
   /**
    * 规则与 DNS 的整体生成模式，默认 `generic`（跨内核通用）。
    *

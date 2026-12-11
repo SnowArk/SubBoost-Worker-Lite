@@ -33,7 +33,8 @@ export function generateDialerProxyGroups(
   groups: DialerProxyGroup[],
   testUrl: string = DEFAULT_SUBBOOST_CONFIG.testUrl,
   testInterval: number = DEFAULT_SUBBOOST_CONFIG.testInterval,
-  proxyProviderNames: string[] = []
+  proxyProviderNames: string[] = [],
+  tolerance?: number
 ): Array<Record<string, unknown>> {
   const providerUse = proxyProviderNames.length > 0 ? { use: proxyProviderNames } : {};
   return groups
@@ -49,6 +50,7 @@ export function generateDialerProxyGroups(
         strategy: group.group.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY,
         extraFields: providerUse,
         urlTestLazy: true,
+        urlTestTolerance: tolerance,
       });
     });
 }
@@ -220,7 +222,8 @@ export function buildChainDialerGroups(chains: ChainProxyGroupSpec[]): DialerPro
 export function generateChainExitGroups(
   chains: ChainProxyGroupSpec[],
   testUrl: string = DEFAULT_SUBBOOST_CONFIG.testUrl,
-  testInterval: number = DEFAULT_SUBBOOST_CONFIG.testInterval
+  testInterval: number = DEFAULT_SUBBOOST_CONFIG.testInterval,
+  tolerance?: number
 ): ProxyGroup[] {
   return chains.map((chain) => {
     const proxies = (() => {
@@ -237,6 +240,7 @@ export function generateChainExitGroups(
       strategy: DEFAULT_LOAD_BALANCE_STRATEGY,
       extraFields: {},
       urlTestLazy: true,
+      urlTestTolerance: tolerance,
     });
   });
 }

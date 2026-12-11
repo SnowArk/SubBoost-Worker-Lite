@@ -407,6 +407,9 @@ export function buildGenerateOptionsFromConfig(
     ...(ruleProviderBaseUrl ? { ruleProviderBaseUrl } : {}),
     ...(ruleProviderProxy ? { ruleProviderProxy } : {}),
     ...(typeof config.urlTestLazy === "boolean" ? { urlTestLazy: config.urlTestLazy } : {}),
+    ...(typeof config.urlTestTolerance === "number" && Number.isFinite(config.urlTestTolerance)
+      ? { urlTestTolerance: config.urlTestTolerance }
+      : {}),
     ...(listenerPorts ? { listenerPorts } : {}),
     ...(autoSelectStrategy ? { autoSelectStrategy } : {}),
     testUrl,

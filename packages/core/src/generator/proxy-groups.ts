@@ -63,6 +63,7 @@ export interface ProxyGroupGenerateOptions {
   ruleProviderProxy?: ProxyGroupRuleTarget;
   /** url-test 分组只在被使用时才测速，默认关闭 */
   urlTestLazy?: boolean;
+  urlTestTolerance?: number;
   testUrl: string;
   testInterval: number;
   customProxyGroups?: CustomProxyGroup[];
@@ -256,6 +257,7 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
       strategy,
       extraFields,
       urlTestLazy: options.urlTestLazy === true,
+      urlTestTolerance: options.urlTestTolerance,
     });
 
   const generateGroup = (module: ProxyGroupModule) => {
