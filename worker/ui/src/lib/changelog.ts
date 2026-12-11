@@ -37,6 +37,26 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.26.0",
+    date: "2026-12-11",
+    title: "测速切换容差与故障转移分组按需测速",
+    sections: [
+      {
+        label: "新增",
+        items: [
+          "「生成配置 → 规则」新增「测速切换容差」（配置字段 `urlTestTolerance`，单位毫秒）：url-test 分组里，新节点的延迟要比当前节点低出这个数值才切换，避免延迟小幅波动时频繁换节点。留空或 0 保持按最低延迟直接切换。",
+        ],
+      },
+      {
+        label: "变更",
+        items: [
+          "打开「测速分组只在被使用时测速（lazy）」后，fallback 与 load-balance 分组也只在被使用时测速，此前只对 url-test 生效。",
+          "中转链生成的出口组与前置组为 fallback 或 load-balance 时带上 `lazy: true`，分组闲置时不再按固定间隔探测。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.25.1",
     date: "2026-12-11",
     title: "落地与中转分组固定排在代理组列表最后",
