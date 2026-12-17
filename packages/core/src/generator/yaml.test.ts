@@ -302,4 +302,49 @@ describe("configToYaml", () => {
       ["+.z.example.com", "9.9.9.9"],
     ]);
   });
+
+  it("quotes control characters so untrusted node fields cannot break the flow mapping", () => {
+    const rules = ["DOMAIN,x.example.com,\u000bGroup"];
+    const uuid = "11111111-1111-4111-8111-111111111111";
+    const output = configToYaml({
+      proxies: [
+        {
+          name: "CR",
+          type: "vless",
+          server: "192.0.2.10",
+          port: 443,
+          uuid,
+          servername: "a\rb",
+        },
+        {
+          name: "TAB",
+          type: "vless",
+          server: "192.0.2.11",
+          port: 443,
+          uuid,
+          servername: "a\tb",
+        },
+        {
+          name: "NUL",
+          type: "vless",
+          server: "192.0.2.12",
+          port: 443,
+          uuid,
+          servername: "a\u0000b",
+        },
+      ],
+      "proxy-groups": [],
+      "rule-providers": {},
+      rules,
+    } as unknown as ClashConfig);
+
+    expect(output).toContain('servername: "a\\rb"');
+    expect(output).toContain('servername: "a\\tb"');
+    expect(output).toContain('servername: "a\\x00b"');
+    expect(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(output)).toBe(false);
+
+    const parsed = yamlParser.load(output) as ClashConfig;
+    expect(parsed.proxies?.map((proxy) => proxy.servername)).toEqual(["a\rb", "a\tb", "a\u0000b"]);
+    expect(parsed.rules).toEqual(rules);
+  });
 });

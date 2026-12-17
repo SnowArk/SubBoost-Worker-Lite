@@ -175,7 +175,9 @@ function escapeYamlDoubleQuotedString(value: string): string {
     .replace(/"/g, '\\"')
     .replace(/\r/g, "\\r")
     .replace(/\n/g, "\\n")
-    .replace(/\t/g, "\\t");
+    .replace(/\t/g, "\\t")
+    // 其余 C0 控制字符与 DEL 在双引号里写字面量也会让下游解析器整份失败
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, (char) => `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`);
 }
 
 /**
@@ -188,9 +190,11 @@ function toInlineYaml(value: unknown): string {
   if (typeof value === "string") {
     const shouldQuoteYamlString = (s: string) => {
       if (s === "") return true;
+      // 控制字符会截断 flow style 的当前行，必须加引号后再转义
+      if (/[\u0000-\u001f\u007f]/.test(s)) return true;
       // 需要引号的情况：包含特殊字符或空格
       // 注意：在 flow style（{...} / [...]）里，`?` 等字符会触发更严格的 YAML 解析器报错（例如 PyYAML / 部分 Clash 客户端）。
-      if (/[+":,\[\]{}#&*!|>'%@`?\n]/.test(s) || s.includes(" ")) return true;
+      if (/[+":,\[\]{}#&*!|>'%@`?]/.test(s) || s.includes(" ")) return true;
 
       // YAML 的“易被误判为标量类型”的字符串（布尔/空值/数字）
       // 例如：short-id: 7250（若不加引号，Clash 侧 YAML 解析可能会当成数字）
@@ -244,7 +248,7 @@ function toBlockSequenceScalar(value: string): string {
   const ambiguous =
     !value ||
     trimmed !== value ||
-    /[\r\n#]/.test(value) ||
+    /[\u0000-\u001f\u007f#]/.test(value) ||
     /:\s/.test(value) ||
     /^[\-?:,\[\]{}&*!|>'"%@`]/.test(value) ||
     /^(?:null|~|true|false|yes|no|on|off)$/i.test(value) ||
