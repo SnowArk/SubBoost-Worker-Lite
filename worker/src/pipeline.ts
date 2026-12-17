@@ -1,5 +1,6 @@
 import { buildGenerateOptionsFromConfig, normalizeProxyChains } from "@subboost/core/subscription/config-utils";
 import { configToYaml, generateClashConfig, generateClashYaml } from "@subboost/core/generator";
+import { ensureIpCountryReady } from "@subboost/core/geo/ip-country";
 import { buildNodeContentKey, buildScopedNodeIdentityKey, stableJsonStringify } from "@subboost/core/node-identity";
 import {
   collectChainSourceIds,
@@ -20,12 +21,14 @@ import { buildV2rayNInnerSubscription } from "@subboost/core/subscription/v2rayn
 import type { SubscriptionResponseInfo } from "@subboost/core/subscription/subscription-response-info";
 import type { ProxyChain } from "@subboost/core/types/config";
 import type { ParsedNode } from "@subboost/core/types/node";
+import pkg from "../package.json";
 import { sha256Hex } from "./crypto";
 import {
   activateFlowerCloudSubscription,
   FLARESOLVERR_MIN_ACTIVATION_BUDGET_MS,
   type FlareSolverrAccessCredentials,
 } from "./flowercloud";
+import { recordMetric } from "./metrics";
 import { refreshSource, sanitizeErrorMessage, type RefreshSourceDeps, type RefreshSourceResult } from "./sources";
 import {
   isSubscriptionInfoNodeName,
@@ -42,6 +45,7 @@ import {
   ON_DEMAND_CONCURRENCY,
   ON_DEMAND_SOFT_DEADLINE_MS,
   REFRESH_CONCURRENCY,
+  REFRESH_GENERATE_CONCURRENCY,
   REFRESH_SOFT_DEADLINE_MS,
   type CacheRecord,
   type NodeRenames,
@@ -67,6 +71,8 @@ export type PipelineDeps = {
   activationFlareSolverrAccess?: FlareSolverrAccessCredentials;
   now: () => Date;
   defaultUserAgent: string;
+  /** 可选运行环境，仅用于旁路指标记录 */
+  env?: Env;
 };
 
 function createRefreshSourceDeps(deps: PipelineDeps): RefreshSourceDeps {
@@ -80,12 +86,12 @@ function createRefreshSourceDeps(deps: PipelineDeps): RefreshSourceDeps {
       if (!credentials) {
         return { ok: false, error: "花云自动激活配置或密码缺失，请在源管理中重新保存" };
       }
-      // FlareSolverr 无头浏览器流程耗时以十秒计，按需生成的剩余预算装不下时
-      // 直接跳过激活照常拉取；订阅更新开关若已关闭，拉取会按原有失败路径处理。
+      // FlareSolverr 无头浏览器流程耗时以十秒计，剩余激活预算装不下时直接跳过激活照常拉取
+      const activationBudgetMs = options.activationTimeoutMs ?? options.timeoutMs;
       if (
         credentials.flaresolverrUrl &&
-        typeof options.timeoutMs === "number" &&
-        options.timeoutMs < FLARESOLVERR_MIN_ACTIVATION_BUDGET_MS
+        typeof activationBudgetMs === "number" &&
+        activationBudgetMs < FLARESOLVERR_MIN_ACTIVATION_BUDGET_MS
       ) {
         return { ok: true };
       }
@@ -151,8 +157,20 @@ export type GetOrGenerateResult =
  */
 export const GENERATOR_CACHE_VERSION = 7;
 
-export async function computeConfigHash(config: Record<string, unknown>): Promise<string> {
-  return sha256Hex(stableJsonStringify({ generator: GENERATOR_CACHE_VERSION, config }));
+/** 生成器部署版本，随包版本自动变更以实现部署后缓存失效 */
+export const GENERATOR_VERSION: string = pkg.version;
+
+export async function computeConfigHash(
+  config: Record<string, unknown>,
+  generatorVersion: string = GENERATOR_VERSION
+): Promise<string> {
+  return sha256Hex(
+    stableJsonStringify({
+      generator: GENERATOR_CACHE_VERSION,
+      generatorVersion,
+      config,
+    })
+  );
 }
 
 /**
@@ -172,11 +190,13 @@ export async function computeSubscriptionCacheHash(
   sub: Pick<StoredSubscription, "sourceIds" | "chainIds"> & {
     sourceMode?: SubscriptionSourceMode;
   },
-  monitorDigest = ""
+  monitorDigest = "",
+  generatorVersion: string = GENERATOR_VERSION
 ): Promise<string> {
   return sha256Hex(
     stableJsonStringify({
       generator: GENERATOR_CACHE_VERSION,
+      generatorVersion,
       config,
       sourceMode: resolveSourceMode(sub),
       sourceIds: [...(sub.sourceIds ?? [])].sort(),
@@ -484,23 +504,29 @@ export async function generateSubscription(
     config?: Record<string, unknown>;
     // 调用方已经算出这条订阅的生效配置时直接传入，跳过配置读取
     resolvedConfig?: SubscriptionConfig;
+    sources?: SourceDto[];
+    /** 预读快照映射，用于整轮刷新复用同一批快照 */
+    snapshots?: Map<string, SnapshotRecord | null>;
   }
 ): Promise<GenerateSubscriptionResult> {
+  await ensureIpCountryReady();
   const { store } = deps;
   // 配置要先读：链是订阅级选择，得先知道这个订阅挂了哪些链，才能把它们的源并进目标集合
   const config =
     opts.resolvedConfig ??
     (await loadSubscriptionConfig(deps, sub, opts.config ?? (await store.getConfig()).config));
   const chains = selectSubscriptionChains(config, sub);
-  const sources = await store.listSources();
+  const sources = opts.sources ?? (await store.listSources());
   const targets = targetSources(sub, sources, collectChainSourceIds(chains));
   const deadline = opts.onDemand
     ? deps.now().getTime() + ON_DEMAND_SOFT_DEADLINE_MS
     : Number.POSITIVE_INFINITY;
 
-  // 一次批量读拿到全部快照（N 个源只消耗 ⌈N/100⌉ 次 KV 操作），
-  // 避免原来是 N 次串行往返。
-  const existing = await store.getSnapshots(targets.map((source) => source.id));
+  // 一次批量读拿到全部快照；整轮刷新直接复用预读结果，避免每条订阅重复读取 KV
+  const preloadedSnapshots = opts.snapshots;
+  const existing = preloadedSnapshots
+    ? targets.map((source) => preloadedSnapshots.get(source.id) ?? null)
+    : await store.getSnapshots(targets.map((source) => source.id));
 
   // 缺快照且允许按需抓取时并发补齐：串行抓取会让客户端一直等到超时。
   // 单个源失败不阻塞整体，用已有快照继续出结果。
@@ -588,6 +614,7 @@ export async function loadSubscriptionNodes(
   sub: StoredSubscription,
   options: { order?: "saved" | "source" } = {}
 ): Promise<SubscriptionCanvasNodes> {
+  await ensureIpCountryReady();
   const { store } = deps;
   const config = await loadSubscriptionConfig(deps, sub, (await store.getConfig()).config);
   const chains = selectSubscriptionChains(config, sub);
@@ -683,6 +710,7 @@ export async function previewConfig(
   config: Record<string, unknown>,
   options: { subscription?: StoredSubscription } = {}
 ): Promise<ConfigPreviewResult> {
+  await ensureIpCountryReady();
   const draftChains = normalizeProxyChains(config.proxyChains);
   // 链引用的源即使被停用也要读快照：链的节点可能恰好来自这些源
   const summaries = await deps.store.listSourceSummaries();
@@ -747,7 +775,12 @@ async function getOrGenerateForStored(
   sub: StoredSubscription
 ): Promise<GetOrGenerateResult> {
   const { store } = deps;
-  const { config: defaultConfig } = await store.getConfig();
+  // 订阅热路径将默认配置、源摘要和缓存并发读取，减少串行 KV 往返
+  const [{ config: defaultConfig }, summaries, cached] = await Promise.all([
+    store.getConfig(),
+    store.listSourceSummaries(),
+    store.getCache(sub.id),
+  ]);
   const config = await loadSubscriptionConfig(deps, sub, defaultConfig);
 
   // 监控源的流量不体现在配置里：哈希必须带上快照新鲜度，否则定时刷新拉到新数字后
@@ -755,7 +788,6 @@ async function getOrGenerateForStored(
   //
   // 只有「没有 remote 源、也没有 monitor 源」时才真的不需要快照：纯手动源订阅既不聚合
   // subscription-userinfo，也没有监控摘要，读快照纯属白花 KV 往返。
-  const summaries = await store.listSourceSummaries();
   const targets = targetSources(sub, summaries, []);
   const needsSnapshots = targets.some(
     (source) => source.kind === "remote" || source.kind === "monitor"
@@ -766,7 +798,6 @@ async function getOrGenerateForStored(
   const monitorDigest = buildMonitorDigest(targets, snapshots);
 
   const configHash = await computeSubscriptionCacheHash(config, sub, monitorDigest);
-  const cached = await store.getCache(sub.id);
   if (cached && cached.configHash === configHash) {
     return {
       kind: "ok",
@@ -825,6 +856,7 @@ async function recordGenerationError(
   subscriptionId: string,
   err: unknown
 ): Promise<void> {
+  recordMetric(deps.env, { name: "generation-error", stage: "generate" });
   try {
     const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
     const status = await deps.store.getStatus();
@@ -892,10 +924,20 @@ function buildRefreshStatusRecord(params: {
 
 async function generateSubscriptionStatus(
   deps: PipelineDeps,
-  sub: StoredSubscription
+  sub: StoredSubscription,
+  preloaded?: {
+    config?: Record<string, unknown>;
+    sources?: SourceDto[];
+    snapshots?: Map<string, SnapshotRecord | null>;
+  }
 ): Promise<SubscriptionRefreshStatus> {
   try {
-    const generated = await generateSubscription(deps, sub, { onDemand: false });
+    const generated = await generateSubscription(deps, sub, {
+      onDemand: false,
+      ...(preloaded?.config ? { config: preloaded.config } : {}),
+      ...(preloaded?.sources ? { sources: preloaded.sources } : {}),
+      ...(preloaded?.snapshots ? { snapshots: preloaded.snapshots } : {}),
+    });
     if (generated.kind === "ok") {
       return {
         subscriptionId: sub.id,
@@ -942,6 +984,9 @@ async function persistRefreshFailureStatus(
   }
 }
 
+/** 单次抓取的超时上限，防止个别慢源耗尽整轮刷新的剩余预算 */
+export const REFRESH_FETCH_TIMEOUT_CEILING_MS = ON_DEMAND_SOFT_DEADLINE_MS;
+
 export async function refreshAll(
   deps: PipelineDeps,
   opts: { trigger: "cron" | "manual" }
@@ -958,18 +1003,25 @@ export async function refreshAll(
 
   try {
     previous = await store.getStatus();
-    const sources = await store.listSources();
-    const subs = await store.listStoredSubscriptions();
+    const [sources, subs] = await Promise.all([
+      store.listSources(),
+      store.listStoredSubscriptions(),
+    ]);
     const enabled = sources.filter((source) => isSourceRefreshEnabled(source));
 
     const sourceResults = await runWithConcurrency(
       REFRESH_CONCURRENCY,
       enabled,
       async (source): Promise<RefreshSourceResult> => {
-        if (deps.now().getTime() > deadline) {
+        const remainingMs = deadline - deps.now().getTime();
+        if (remainingMs <= 0) {
           return { ok: false, error: "deadline-exceeded" };
         }
-        const result = await refreshSource(source, createRefreshSourceDeps(deps));
+        const result = await refreshSource(source, createRefreshSourceDeps(deps), {
+          timeoutMs: Math.min(remainingMs, REFRESH_FETCH_TIMEOUT_CEILING_MS),
+          activationTimeoutMs: remainingMs,
+          maxRetries: 0,
+        });
         if (result.ok) {
           try {
             await store.putSnapshot(result.snapshot);
@@ -997,23 +1049,56 @@ export async function refreshAll(
       return { sourceId: source.id, ok: false, error: result.error };
     });
 
-    const subscriptionStatuses: SubscriptionRefreshStatus[] = [];
-    for (const sub of subs) {
-      subscriptionStatuses.push(await generateSubscriptionStatus(deps, sub));
+    let config: Record<string, unknown> | undefined;
+    try {
+      config = (await store.getConfig()).config;
+    } catch {
+      config = undefined;
+    }
+    let snapshotById: Map<string, SnapshotRecord | null> | undefined;
+    try {
+      const list = await store.getSnapshots(sources.map((source) => source.id));
+      snapshotById = new Map(sources.map((source, index) => [source.id, list[index] ?? null]));
+    } catch {
+      snapshotById = undefined;
     }
 
+    const subscriptionStatuses = await runWithConcurrency(
+      REFRESH_GENERATE_CONCURRENCY,
+      subs,
+      (sub) =>
+        generateSubscriptionStatus(deps, sub, {
+          config,
+          sources,
+          snapshots: snapshotById,
+        })
+    );
+
+    const finishedAt = deps.now();
     const status = buildRefreshStatusRecord({
       startedAt,
-      finishedAt: deps.now(),
+      finishedAt,
       trigger: opts.trigger,
       previous,
       sources: sourceStatuses,
       subscriptions: subscriptionStatuses,
     });
     await store.putStatus(status);
+    recordMetric(deps.env, {
+      name: "refresh",
+      trigger: opts.trigger,
+      ok: status.ok === true,
+      durationMs: status.durationMs,
+    });
     return { status };
   } catch (err) {
     await persistRefreshFailureStatus(deps, startedAt, opts.trigger, previous, err);
+    recordMetric(deps.env, {
+      name: "refresh",
+      trigger: opts.trigger,
+      ok: false,
+      durationMs: Math.max(0, deps.now().getTime() - startedMs),
+    });
     throw err;
   } finally {
     await store.releaseLock(owner);

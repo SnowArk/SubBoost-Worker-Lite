@@ -26,6 +26,15 @@ interface ExecutionContext {
   passThroughOnException(): void;
 }
 
+/** Analytics Engine 数据集的最小写入接口，未绑定时由 metrics 模块静默跳过。 */
+interface AnalyticsEngineDataset {
+  writeDataPoint(event: {
+    blobs?: string[];
+    doubles?: number[];
+    indexes?: string[];
+  }): void;
+}
+
 interface ScheduledController {
   readonly cron: string;
 }
@@ -59,4 +68,6 @@ interface Env {
   RATE_LIMITER_AUTH?: {
     limit(options: { key: string }): Promise<{ success: boolean }>;
   };
+  // 可选的 Analytics Engine 指标数据集，未绑定时静默跳过
+  ANALYTICS?: AnalyticsEngineDataset;
 }

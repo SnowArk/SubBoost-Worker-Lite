@@ -28,6 +28,7 @@ export function buildWorkerDeps(env: Env, overrides: WorkerDeps = {}): RouterDep
       : {}),
     now: overrides.now ?? (() => new Date()),
     defaultUserAgent: resolveDefaultUserAgent(env),
+    env,
   };
 
   return { pipeline, now: overrides.now };

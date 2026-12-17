@@ -1,6 +1,6 @@
 {
   "name": "@subboost/server-core",
-  "version": "1.26.0",
+  "version": "1.27.0",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
@@ -14,6 +14,7 @@
     "./crypto/age-armor": "./src/crypto/age-armor.ts",
     "./crypto/bech32": "./src/crypto/bech32.ts",
     "./repository": "./src/repository.ts",
+    "./records/latest-updated-at": "./src/records/latest-updated-at.ts",
     "./update/latest-version": "./src/update/latest-version.ts"
   },
   "dependencies": {

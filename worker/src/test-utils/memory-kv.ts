@@ -1,3 +1,14 @@
+/** 与线上 Workers KV 一致的三条硬限制：单值 25 MiB、key 512 字节、expirationTtl 最小 60 秒 */
+export const MEMORY_KV_MAX_VALUE_BYTES = 25 * 1024 * 1024;
+export const MEMORY_KV_MIN_TTL_SECONDS = 60;
+export const MEMORY_KV_MAX_KEY_BYTES = 512;
+
+const UTF8_ENCODER = new TextEncoder();
+
+function utf8Bytes(value: string): number {
+  return UTF8_ENCODER.encode(value).byteLength;
+}
+
 type MemoryEntry = {
   value: string;
   expirationTtl?: number;
@@ -42,9 +53,20 @@ export class MemoryKV {
     value: string,
     options?: { expirationTtl?: number }
   ): Promise<void> {
+    if (utf8Bytes(key) > MEMORY_KV_MAX_KEY_BYTES) {
+      throw new Error(`KV key 超过 ${MEMORY_KV_MAX_KEY_BYTES} 字节上限`);
+    }
+    if (utf8Bytes(value) > MEMORY_KV_MAX_VALUE_BYTES) {
+      throw new Error(`KV value 超过 ${MEMORY_KV_MAX_VALUE_BYTES} 字节上限（25 MiB）`);
+    }
+    const ttl = options?.expirationTtl;
+    if (ttl !== undefined && ttl < MEMORY_KV_MIN_TTL_SECONDS) {
+      throw new Error(`KV expirationTtl 不得小于 ${MEMORY_KV_MIN_TTL_SECONDS} 秒`);
+    }
+
     this.operationCount += 1;
-    this.entries.set(key, { value, expirationTtl: options?.expirationTtl });
-    this.expirationTtls.set(key, options?.expirationTtl);
+    this.entries.set(key, { value, expirationTtl: ttl });
+    this.expirationTtls.set(key, ttl);
   }
 
   async delete(key: string): Promise<void> {

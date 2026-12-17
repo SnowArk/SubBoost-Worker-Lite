@@ -1,4 +1,5 @@
 import { buildDefaultUserConfig } from "@subboost/core/config/defaults";
+import { latestUpdatedAt } from "@subboost/server-core/records/latest-updated-at";
 import {
   decryptString,
   encryptString,
@@ -42,9 +43,18 @@ import {
 // Workers 批量读上限是 100 个 key，超过就分片并发读（每片仍只算 1 次操作）
 const KV_BULK_READ_LIMIT = 100;
 
+export { latestUpdatedAt };
+
+/**
+ * token 索引内联整条 StoredSubscription JSON，命中时只读 1 次 KV；
+ * 升级前只存裸 id 的旧记录仍通过回表兼容。
+ */
 export function tokenIndexKey(tokenHash: string): string {
   return `tokidx:${tokenHash}`;
 }
+
+/** 写入与回读刷新锁之间的短延迟，用于缩小 KV 并发覆盖窗口 */
+export const LOCK_SETTLE_MS = 150;
 
 /** 订阅自己的生成配置：`subcfg:<subscriptionId>`，与订阅记录分开存 */
 export function subscriptionConfigKey(subscriptionId: string): string {
@@ -149,8 +159,35 @@ export function reorderByIds<T extends { id: string }>(items: T[], ids: string[]
   return ids.map((id) => byId.get(id)!);
 }
 
-export function createStore(env: Env) {
+export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<void> } = {}) {
   const kv = env.SUBBOOST_KV;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  async function writeTokenIndex(sub: StoredSubscription): Promise<void> {
+    await kv.put(tokenIndexKey(sub.tokenHash), JSON.stringify(sub));
+  }
+
+  async function deleteTokenIndex(tokenHash: string): Promise<void> {
+    await kv.delete(tokenIndexKey(tokenHash));
+  }
+
+  async function writeAgeTokenIndex(sub: StoredSubscription): Promise<void> {
+    if (!sub.ageTokenHash) return;
+    await kv.put(ageTokenIndexKey(sub.ageTokenHash), JSON.stringify(sub));
+  }
+
+  async function deleteAgeTokenIndex(ageTokenHash?: string): Promise<void> {
+    if (!ageTokenHash) return;
+    await kv.delete(ageTokenIndexKey(ageTokenHash));
+  }
+
+  async function writeSubscriptionIndexes(sub: StoredSubscription): Promise<void> {
+    await Promise.all([writeTokenIndex(sub), writeAgeTokenIndex(sub)]);
+  }
+
+  async function deleteSubscriptionIndexes(sub: Pick<StoredSubscription, "tokenHash" | "ageTokenHash">): Promise<void> {
+    await Promise.all([deleteTokenIndex(sub.tokenHash), deleteAgeTokenIndex(sub.ageTokenHash)]);
+  }
 
   async function listStoredSources(): Promise<StoredSource[]> {
     return readJsonArray<StoredSource>(kv, KEY_SOURCES);
@@ -276,9 +313,15 @@ export function createStore(env: Env) {
     return Promise.all(stored.map((item) => toSourceDto(item)));
   }
 
-  async function saveSources(inputs: SourceInput[]): Promise<SourceDto[]> {
+  async function saveSources(
+    inputs: SourceInput[],
+    options: { baseUpdatedAt?: string } = {}
+  ): Promise<SourceDto[]> {
     const keys = requireEncryptionKeys(env);
     const existing = await listStoredSources();
+    if (options.baseUpdatedAt !== undefined && options.baseUpdatedAt !== latestUpdatedAt(existing)) {
+      throw new ApiError(409, "CONFLICT", "数据已被其他标签页修改，请刷新后重试");
+    }
     const existingById = new Map(existing.map((item) => [item.id, item]));
     const now = new Date().toISOString();
     const nextIds = new Set<string>();
@@ -356,48 +399,38 @@ export function createStore(env: Env) {
     await kv.put(KEY_SOURCES, JSON.stringify(stored));
 
     // 删除已移除源的快照与会话缓存，以及激活配置变更后的旧会话缓存
-    for (const item of existing) {
-      if (nextIds.has(item.id)) continue;
-      try {
-        await kv.delete(snapshotKey(item.id));
-      } catch {
-        // ignore
-      }
-      try {
-        await kv.delete(activationSessionKey(item.id));
-      } catch {
-        // ignore
-      }
-    }
-    for (const id of sessionInvalidationIds) {
-      try {
-        await kv.delete(activationSessionKey(id));
-      } catch {
-        // ignore
-      }
-    }
+    const removedIds = existing.filter((item) => !nextIds.has(item.id)).map((item) => item.id);
+    await Promise.all([
+      ...removedIds.map((id) => kv.delete(snapshotKey(id)).catch(() => {})),
+      ...removedIds.map((id) => kv.delete(activationSessionKey(id)).catch(() => {})),
+      ...sessionInvalidationIds.map((id) => kv.delete(activationSessionKey(id)).catch(() => {})),
+    ]);
 
     // 源集合或节点改名都会影响已生成的 YAML：清掉订阅缓存，下次访问重新生成。
     // 顺带把「指向已删除源」的绑定剔掉：删掉一个源不需要逐条重存订阅，刷新后自然
     // 只聚合仍然存在的源。剔空也保持 explicit——绝不退回「全部启用源」，否则用户没
     // 勾选过的源会悄悄进订阅（详见 `SubscriptionSourceMode`）。
     const subs = await listStoredSubscriptions();
-    let bindingsChanged = false;
+    const pruned: StoredSubscription[] = [];
     const nextSubs = subs.map((sub) => {
       if (resolveSourceMode(sub) !== "explicit") return sub;
       const sourceIds = sub.sourceIds.filter((id) => nextIds.has(id));
       if (sourceIds.length === sub.sourceIds.length) return sub;
-      bindingsChanged = true;
-      return { ...sub, sourceIds, sourceMode: "explicit" as SubscriptionSourceMode };
+      const next = {
+        ...sub,
+        sourceIds,
+        sourceMode: "explicit" as SubscriptionSourceMode,
+        updatedAt: now,
+      };
+      pruned.push(next);
+      return next;
     });
-    if (bindingsChanged) await writeSubscriptions(nextSubs);
-    for (const sub of nextSubs) {
-      try {
-        await kv.delete(cacheKey(sub.id));
-      } catch {
-        // ignore
-      }
+    if (pruned.length > 0) {
+      // 收紧绑定时先更新内联索引再写主表，确保快路径不会拿旧绑定生成已删除源的内容
+      await Promise.all(pruned.map((sub) => writeSubscriptionIndexes(sub)));
+      await writeSubscriptions(nextSubs);
     }
+    await Promise.all(nextSubs.map((sub) => kv.delete(cacheKey(sub.id)).catch(() => {})));
 
     return Promise.all(stored.map((item) => toSourceDto(item)));
   }
@@ -429,8 +462,9 @@ export function createStore(env: Env) {
       const ageToken = generateToken();
       const ageTokenHash = await sha256Hex(ageToken);
       const ageTokenEnc = await encryptString(ageToken, keys[0]);
-      await kv.put(ageTokenIndexKey(ageTokenHash), item.id);
-      next.push({ ...item, ageTokenHash, ageTokenEnc });
+      const updated = { ...item, ageTokenHash, ageTokenEnc };
+      await writeSubscriptionIndexes(updated);
+      next.push(updated);
       changed = true;
     }
     if (changed) await writeSubscriptions(next);
@@ -574,15 +608,26 @@ export function createStore(env: Env) {
     await kv.put(KEY_SUBS, JSON.stringify(subs));
   }
 
-  async function createSubscription(input: {
-    name: string;
-    sourceIds: string[];
-    sourceMode?: SubscriptionSourceMode;
-    chainIds?: string[];
-    monitorNodeIds?: string[];
-  }): Promise<{ dto: SubscriptionDto; token: string; ageToken: string }> {
+  function assertSubsVersion(current: StoredSubscription[], baseUpdatedAt?: string): void {
+    if (baseUpdatedAt === undefined) return;
+    if (baseUpdatedAt !== latestUpdatedAt(current)) {
+      throw new ApiError(409, "CONFLICT", "数据已被其他标签页修改，请刷新后重试");
+    }
+  }
+
+  async function createSubscription(
+    input: {
+      name: string;
+      sourceIds: string[];
+      sourceMode?: SubscriptionSourceMode;
+      chainIds?: string[];
+      monitorNodeIds?: string[];
+    },
+    options: { baseUpdatedAt?: string } = {}
+  ): Promise<{ dto: SubscriptionDto; token: string; ageToken: string }> {
     const keys = requireEncryptionKeys(env);
     const subs = await listStoredSubscriptions();
+    assertSubsVersion(subs, options.baseUpdatedAt);
     const token = generateToken();
     const tokenHash = await sha256Hex(token);
     const ageToken = generateToken();
@@ -603,22 +648,29 @@ export function createStore(env: Env) {
       updatedAt: now,
     };
     subs.push(stored);
+    // 新增时先写主表再写索引，写索引失败只会暂时查不到而不会泄漏多余权限
     await writeSubscriptions(subs);
-    await kv.put(tokenIndexKey(tokenHash), stored.id);
-    await kv.put(ageTokenIndexKey(ageTokenHash), stored.id);
+    await writeSubscriptionIndexes(stored);
     return { dto: await toSubscriptionDto(stored, "", null), token, ageToken };
   }
 
-  async function deleteSubscription(id: string): Promise<boolean> {
+  async function deleteSubscription(
+    id: string,
+    options: { baseUpdatedAt?: string } = {}
+  ): Promise<boolean> {
     const subs = await listStoredSubscriptions();
+    // 版本校验必须在存在性判断之前，确保其他标签页已删除时也能回 409 触发刷新
+    assertSubsVersion(subs, options.baseUpdatedAt);
     const target = subs.find((item) => item.id === id);
     if (!target) return false;
+    // 撤销时先失效索引再写主表，确保已删除的链接不会因索引残留继续命中
+    await deleteSubscriptionIndexes(target);
     await writeSubscriptions(subs.filter((item) => item.id !== id));
-    await kv.delete(tokenIndexKey(target.tokenHash));
-    if (target.ageTokenHash) await kv.delete(ageTokenIndexKey(target.ageTokenHash));
-    await kv.delete(cacheKey(id));
-    if (target.shortCode) await kv.delete(shortCodeKey(target.shortCode));
-    await kv.delete(subscriptionConfigKey(id));
+    await Promise.all([
+      kv.delete(cacheKey(id)),
+      target.shortCode ? kv.delete(shortCodeKey(target.shortCode)) : Promise.resolve(),
+      kv.delete(subscriptionConfigKey(id)),
+    ]);
     return true;
   }
 
@@ -628,10 +680,12 @@ export function createStore(env: Env) {
    */
   async function rotateSubscriptionToken(
     id: string,
-    origin: string
+    origin: string,
+    options: { baseUpdatedAt?: string } = {}
   ): Promise<SubscriptionDto | null> {
     const keys = requireEncryptionKeys(env);
     const subs = await listStoredSubscriptions();
+    assertSubsVersion(subs, options.baseUpdatedAt);
     const index = subs.findIndex((item) => item.id === id);
     if (index < 0) return null;
 
@@ -651,11 +705,9 @@ export function createStore(env: Env) {
     };
     delete rotated.shortCode;
     subs[index] = rotated;
+    await deleteSubscriptionIndexes(previous);
     await writeSubscriptions(subs);
-    await kv.delete(tokenIndexKey(previous.tokenHash));
-    await kv.put(tokenIndexKey(tokenHash), rotated.id);
-    if (previous.ageTokenHash) await kv.delete(ageTokenIndexKey(previous.ageTokenHash));
-    await kv.put(ageTokenIndexKey(ageTokenHash), rotated.id);
+    await writeSubscriptionIndexes(rotated);
     if (shortCode) await kv.delete(shortCodeKey(shortCode));
     return toSubscriptionDtoWithConfig(rotated, origin);
   }
@@ -678,10 +730,11 @@ export function createStore(env: Env) {
       customConfigEnabled?: boolean;
       customConfig?: SubscriptionConfig;
     },
-    origin: string
+    origin: string,
+    options: { baseUpdatedAt?: string } = {}
   ): Promise<SubscriptionDto | null> {
-
     const subs = await listStoredSubscriptions();
+    assertSubsVersion(subs, options.baseUpdatedAt);
     const index = subs.findIndex((item) => item.id === id);
     if (index < 0) return null;
 
@@ -709,39 +762,61 @@ export function createStore(env: Env) {
     };
     if (!customConfigEnabled) delete updated.customConfigEnabled;
     subs[index] = updated;
-    await writeSubscriptions(subs);
     // 开关与配置分两次写入：任一次失败时，另一次留下的状态都按「跟随默认配置」生成，不会出错
     if (customConfig) await putSubscriptionConfig(id, customConfig);
-    else await deleteSubscriptionConfig(id);
+    await writeSubscriptionIndexes(updated);
+    await writeSubscriptions(subs);
+    if (!customConfig) await deleteSubscriptionConfig(id);
     await kv.delete(cacheKey(id));
     return toSubscriptionDto(updated, origin, customConfig);
   }
 
   async function findSubscriptionByToken(token: string): Promise<StoredSubscription | null> {
     const tokenHash = await sha256Hex(token);
-    const id = await kv.get(tokenIndexKey(tokenHash), "text");
-    if (!id) return null;
-    const subs = await listStoredSubscriptions();
-    const target = subs.find((item) => item.id === id && item.tokenHash === tokenHash);
-    return target ?? null;
+    const raw = await kv.get(tokenIndexKey(tokenHash), "text");
+    if (!raw) return null;
+    if (!raw.startsWith("{")) {
+      const subs = await listStoredSubscriptions();
+      return subs.find((item) => item.id === raw && item.tokenHash === tokenHash) ?? null;
+    }
+    try {
+      const record = JSON.parse(raw) as StoredSubscription;
+      if (record && record.tokenHash === tokenHash && typeof record.id === "string") return record;
+    } catch {
+      // 索引损坏时按未命中处理
+    }
+    return null;
   }
 
   async function findSubscriptionByAgeToken(ageToken: string): Promise<StoredSubscription | null> {
     const ageTokenHash = await sha256Hex(ageToken);
-    const id = await kv.get(ageTokenIndexKey(ageTokenHash), "text");
-    if (!id) return null;
-    const subs = await listStoredSubscriptions();
-    const target = subs.find((item) => item.id === id && item.ageTokenHash === ageTokenHash);
-    return target ?? null;
+    const raw = await kv.get(ageTokenIndexKey(ageTokenHash), "text");
+    if (!raw) return null;
+    if (!raw.startsWith("{")) {
+      const subs = await listStoredSubscriptions();
+      return subs.find((item) => item.id === raw && item.ageTokenHash === ageTokenHash) ?? null;
+    }
+    try {
+      const record = JSON.parse(raw) as StoredSubscription;
+      if (record && record.ageTokenHash === ageTokenHash && typeof record.id === "string") return record;
+    } catch {
+      // 索引损坏时按未命中处理
+    }
+    return null;
   }
 
   /**
    * 为订阅生成短链。同一订阅最多保留一条，重复调用幂等返回现有短码。
    * 短码是 16 字符 base64url（96 bit 熵），索引 `short:{code}` -> subscriptionId。
    */
-  async function createShortLink(id: string, origin: string): Promise<SubscriptionDto | null> {
+  async function createShortLink(
+    id: string,
+    origin: string,
+    options: { baseUpdatedAt?: string } = {}
+  ): Promise<SubscriptionDto | null> {
     requireEncryptionKeys(env);
     const subs = await listStoredSubscriptions();
+    assertSubsVersion(subs, options.baseUpdatedAt);
     const index = subs.findIndex((item) => item.id === id);
     if (index < 0) return null;
 
@@ -767,12 +842,18 @@ export function createStore(env: Env) {
     };
     subs[index] = updated;
     await writeSubscriptions(subs);
+    await writeSubscriptionIndexes(updated);
     return toSubscriptionDtoWithConfig(updated, origin);
   }
 
   /** 撤销短链：清订阅记录里的短码并删索引。本来没有短链时幂等返回当前状态。 */
-  async function revokeShortLink(id: string, origin: string): Promise<SubscriptionDto | null> {
+  async function revokeShortLink(
+    id: string,
+    origin: string,
+    options: { baseUpdatedAt?: string } = {}
+  ): Promise<SubscriptionDto | null> {
     const subs = await listStoredSubscriptions();
+    assertSubsVersion(subs, options.baseUpdatedAt);
     const index = subs.findIndex((item) => item.id === id);
     if (index < 0) return null;
 
@@ -786,6 +867,7 @@ export function createStore(env: Env) {
     };
     delete updated.shortCode;
     subs[index] = updated;
+    await writeSubscriptionIndexes(updated);
     await writeSubscriptions(subs);
     await kv.delete(shortCodeKey(shortCode));
     return toSubscriptionDtoWithConfig(updated, origin);
@@ -797,9 +879,14 @@ export function createStore(env: Env) {
    * 与 createShortLink 的幂等语义不同，每次调用都换新码——短链外泄后只需要换分享入口，
    * 已导入的客户端仍可继续用原 token 链接。
    */
-  async function rotateShortLink(id: string, origin: string): Promise<SubscriptionDto | null> {
+  async function rotateShortLink(
+    id: string,
+    origin: string,
+    options: { baseUpdatedAt?: string } = {}
+  ): Promise<SubscriptionDto | null> {
     requireEncryptionKeys(env);
     const subs = await listStoredSubscriptions();
+    assertSubsVersion(subs, options.baseUpdatedAt);
     const index = subs.findIndex((item) => item.id === id);
     if (index < 0) return null;
 
@@ -824,6 +911,7 @@ export function createStore(env: Env) {
     };
     subs[index] = updated;
     await writeSubscriptions(subs);
+    await writeSubscriptionIndexes(updated);
     if (previousCode && previousCode !== code) await kv.delete(shortCodeKey(previousCode));
     return toSubscriptionDtoWithConfig(updated, origin);
   }
@@ -944,16 +1032,23 @@ export function createStore(env: Env) {
     await kv.put(KEY_UPDATE_CHECK, JSON.stringify(record), { expirationTtl: TTL_UPDATE_CHECK });
   }
 
+  /** 抢刷新锁并在短延迟后回读校验，发现被其他实例覆盖则按竞争失败返回 false 且不删对方的锁。 */
   async function acquireLock(owner: string): Promise<boolean> {
     const existing = await kv.get(KEY_LOCK, "text");
     if (existing) return false;
     await kv.put(KEY_LOCK, owner, { expirationTtl: TTL_LOCK });
-    return true;
+    await sleep(LOCK_SETTLE_MS);
+    return (await kv.get(KEY_LOCK, "text")) === owner;
   }
 
   async function releaseLock(owner: string): Promise<void> {
     const existing = await kv.get(KEY_LOCK, "text");
     if (existing === owner) await kv.delete(KEY_LOCK);
+  }
+
+  /** 返回当前刷新锁的持有者，没有锁时返回 null。 */
+  async function getLockOwner(): Promise<string | null> {
+    return (await kv.get(KEY_LOCK, "text")) || null;
   }
 
   /** 读取单条源解密后的激活凭据，仅在后台刷新链路使用，禁止通过管理接口返回。 */
@@ -1042,6 +1137,7 @@ export function createStore(env: Env) {
     putStatus,
     acquireLock,
     releaseLock,
+    getLockOwner,
     getUpdateCheck,
     putUpdateCheck,
   };

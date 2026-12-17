@@ -87,7 +87,7 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.26.0" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.27.0" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(body.statusStaleAfterMs).toBe(24 * 60 * 60 * 1000);
@@ -2227,5 +2227,61 @@ describe("single source & subscription refresh routes", () => {
     );
     expect(locked.status).toBe(409);
     expect(await locked.json()).toMatchObject({ code: "REFRESH_IN_PROGRESS" });
+  });
+});
+
+describe("state refreshInProgress and optimistic concurrency", () => {
+  it("GET /api/state 返回当前刷新锁状态 refreshInProgress", async () => {
+    const h = createHarness();
+    const idleRes = await route(apiRequest("/api/state"), h.env, h.deps);
+    expect(idleRes.status).toBe(200);
+    expect(await idleRes.json()).toMatchObject({ refreshInProgress: false });
+
+    await h.store.acquireLock("worker-1");
+    const busyRes = await route(apiRequest("/api/state"), h.env, h.deps);
+    expect(busyRes.status).toBe(200);
+    expect(await busyRes.json()).toMatchObject({ refreshInProgress: true });
+  });
+
+  it("PUT /api/sources 支持查询串与 body 里的 baseUpdatedAt 冲突检测", async () => {
+    const h = createHarness();
+    const [saved] = await h.store.saveSources([{ name: "a", kind: "manual", manualText: SS }]);
+
+    const conflict = await route(
+      apiRequest("/api/sources?baseUpdatedAt=2000-01-01T00:00:00.000Z", {
+        method: "PUT",
+        body: JSON.stringify({
+          sources: [{ id: saved.id, name: "a", kind: "manual", manualText: SS }],
+        }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(conflict.status).toBe(409);
+
+    const mismatch = await route(
+      apiRequest("/api/sources?baseUpdatedAt=2000-01-01T00:00:00.000Z", {
+        method: "PUT",
+        body: JSON.stringify({
+          baseUpdatedAt: saved.updatedAt,
+          sources: [{ id: saved.id, name: "a", kind: "manual", manualText: SS }],
+        }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(mismatch.status).toBe(400);
+
+    const ok = await route(
+      apiRequest(`/api/sources?baseUpdatedAt=${encodeURIComponent(saved.updatedAt)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          sources: [{ id: saved.id, name: "a2", kind: "manual", manualText: SS }],
+        }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(ok.status).toBe(200);
   });
 });

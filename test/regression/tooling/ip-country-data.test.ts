@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import {
   createIpCountryLookup,
+  decodeGzipIpCountryTable,
   decodeIpCountryTable,
 } from "../../../packages/core/src/geo/ip-country";
 
@@ -49,6 +50,7 @@ const lib = requireCjs("../../../scripts/lib/ip-country-data.cjs") as {
       skipped: number;
       overlaps: number;
       payloadBytes: number;
+      gzipBytes: number;
       base64Bytes: number;
       contentBytes: number;
     };
@@ -198,5 +200,28 @@ describe("buildModule", () => {
   it("refuses to generate from data with no valid range", () => {
     expect(() => lib.buildModule("", { date })).toThrow(/没有任何有效区间/);
     expect(() => lib.buildModule("bad,row,XX", { date })).toThrow(/没有任何有效区间/);
+  });
+});
+
+describe("gzip 往返：生成的数据必须能被运行时解开", () => {
+  it("模块里的 gzip 字面量解出来的段表与编码前一致", async () => {
+    const { content } = lib.buildModule(CSV, { date: new Date("2026-01-02T03:04:05Z"), sha256: "ABC123" });
+    const literal = content.match(/export const IP_COUNTRY_RUNS_GZIP = "([^"]*)";/);
+    expect(literal).not.toBeNull();
+    if (!literal) return;
+
+    const { ranges } = lib.parseRanges(CSV);
+    const runs = lib.buildPartition(ranges);
+    const { codes } = lib.buildCodeTable(runs);
+
+    const decoded = await decodeGzipIpCountryTable(literal[1], codes.join(""));
+    expect([...decoded.starts]).toEqual(runs.map(([start]) => start));
+    expect([...decoded.countryIndexes]).toEqual([0, 1, 2, 0, 2, 0]);
+  });
+
+  it("模块里不再有未压缩的段表字面量", () => {
+    const { content } = lib.buildModule(CSV, { date: new Date("2026-01-02T03:04:05Z") });
+    expect(content).toContain("export const IP_COUNTRY_RUNS_GZIP = ");
+    expect(content).not.toMatch(/export const IP_COUNTRY_RUNS = /);
   });
 });

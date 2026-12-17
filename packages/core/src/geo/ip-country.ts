@@ -1,4 +1,4 @@
-import { IP_COUNTRY_CODES, IP_COUNTRY_RUNS } from "./ip-country-data";
+import { IP_COUNTRY_CODES, IP_COUNTRY_RUNS_GZIP } from "./ip-country-data";
 
 /*
  * IPv4 → 国家/地区（ISO 3166-1 alpha-2）离线查表。
@@ -15,7 +15,7 @@ export type IpCountryLookup = (ip: string) => string;
 export type IpCountryTable = {
   /** 两位国家/地区码按字母序拼接；索引 i 对应码位 [i*2, i*2+1] */
   codes: string;
-  /** base64 的「起点差值 varint + 国家码索引」串 */
+  /** 未压缩 base64 的起点差值 varint 与国家码索引串，供单测使用 */
   runs: string;
 };
 
@@ -55,7 +55,7 @@ export function parseIpv4ToNumber(value: string): number | null {
 }
 
 /** base64 → 字节；用 atob 而不是 Buffer，Worker 与浏览器里都没有 Buffer */
-function decodeBase64(value: string): Uint8Array {
+function decodeBase64(value: string): Uint8Array<ArrayBuffer> {
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) {
@@ -65,13 +65,11 @@ function decodeBase64(value: string): Uint8Array {
 }
 
 /**
- * 解码段表。
+ * 解码段表字节流。
  *
- * 一次性把 31 万段展开成两个定型数组（约 1.5MB 内存），之后每次查表都是纯二分，
- * 每个 isolate 只做一次；如果按次解析字符串，光是拆分就会超过 Worker 的 CPU 限制。
+ * 一次性把 31 万段展开成两个定型数组，之后每次查表都是纯二分，每个 isolate 只做一次。
  */
-export function decodeIpCountryTable(table: IpCountryTable): DecodedTable {
-  const bytes = decodeBase64(table.runs);
+function decodeRunsBytes(bytes: Uint8Array, codes: string): DecodedTable {
   const starts: number[] = [];
   const countryIndexes: number[] = [];
   let position = 0;
@@ -95,8 +93,27 @@ export function decodeIpCountryTable(table: IpCountryTable): DecodedTable {
   return {
     starts: Uint32Array.from(starts),
     countryIndexes: Uint8Array.from(countryIndexes),
-    codes: table.codes,
+    codes,
   };
+}
+
+/** 解码未压缩 base64 段表，主要供单测使用 */
+export function decodeIpCountryTable(table: IpCountryTable): DecodedTable {
+  return decodeRunsBytes(decodeBase64(table.runs), table.codes);
+}
+
+/** gzip 解压；无 DecompressionStream 时抛出，由调用方降级为空表 */
+async function gunzip(bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  if (typeof DecompressionStream !== "function") {
+    throw new Error("当前运行时没有 DecompressionStream，无法解开内置 IP 库");
+  }
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/** 解码 gzip + base64 段表 */
+export async function decodeGzipIpCountryTable(gzipBase64: string, codes: string): Promise<DecodedTable> {
+  return decodeRunsBytes(await gunzip(decodeBase64(gzipBase64)), codes);
 }
 
 /** 二分查找最后一个起点不晚于 ip 的段；段是连续分区，所以命中即为该段 */
@@ -116,17 +133,19 @@ function findRun(starts: Uint32Array, ip: number): number {
   return found;
 }
 
+function lookupFromDecoded(decoded: DecodedTable, ip: string): string {
+  const value = parseIpv4ToNumber(ip);
+  if (value === null || decoded.starts.length === 0) return "";
+  const index = findRun(decoded.starts, value);
+  if (index < 0) return "";
+  const countryIndex = decoded.countryIndexes[index];
+  if (countryIndex === 0) return "";
+  const offset = (countryIndex - 1) * 2;
+  return decoded.codes.slice(offset, offset + 2);
+}
+
 function createLookupFromDecoded(decoded: DecodedTable): IpCountryLookup {
-  return (ip: string) => {
-    const value = parseIpv4ToNumber(ip);
-    if (value === null || decoded.starts.length === 0) return "";
-    const index = findRun(decoded.starts, value);
-    if (index < 0) return "";
-    const countryIndex = decoded.countryIndexes[index];
-    if (countryIndex === 0) return "";
-    const offset = (countryIndex - 1) * 2;
-    return decoded.codes.slice(offset, offset + 2);
-  };
+  return (ip: string) => lookupFromDecoded(decoded, ip);
 }
 
 /**
@@ -144,16 +163,33 @@ export function createIpCountryLookup(table: IpCountryTable): IpCountryLookup {
 }
 
 let defaultLookup: IpCountryLookup | null = null;
+let readyPromise: Promise<void> | null = null;
+
+/** 用 gzip+base64 数据构建查表函数；解压失败时降级返回空串且不抛出异常 */
+export async function createGzipIpCountryLookup(
+  gzipBase64: string,
+  codes: string
+): Promise<IpCountryLookup> {
+  try {
+    return createLookupFromDecoded(await decodeGzipIpCountryTable(gzipBase64, codes));
+  } catch {
+    return () => "";
+  }
+}
+
+/** 解开内置表（幂等，每个 isolate 只执行一次） */
+export function ensureIpCountryReady(): Promise<void> {
+  readyPromise ??= createGzipIpCountryLookup(IP_COUNTRY_RUNS_GZIP, IP_COUNTRY_CODES).then((lookup) => {
+    defaultLookup = lookup;
+  });
+  return readyPromise;
+}
 
 /**
  * 按仓库内置的国家/地区库判断 IPv4 归属地。
  *
- * 返回大写两位码，查不到（未分配、保留地址、域名、IPv6）返回空串，由调用方决定回退。
+ * 返回大写两位码，查不到或内置表尚未解压时返回空串。
  */
 export function lookupIpCountry(ip: string): string {
-  defaultLookup ??= createIpCountryLookup({
-    codes: IP_COUNTRY_CODES,
-    runs: IP_COUNTRY_RUNS,
-  });
-  return defaultLookup(ip);
+  return defaultLookup ? defaultLookup(ip) : "";
 }

@@ -69,6 +69,8 @@ export const MAX_MANUAL_TEXT_BYTES = 512 * 1024;
 export const MAX_TOTAL_MANUAL_TEXT_BYTES = 4 * 1024 * 1024;
 export const MAX_PARSE_ERRORS = 20;
 export const REFRESH_CONCURRENCY = 4;
+/** 单轮刷新中并发生成多条订阅的上限 */
+export const REFRESH_GENERATE_CONCURRENCY = 4;
 export const REFRESH_SOFT_DEADLINE_MS = 12 * 60 * 1000;
 /**
  * 订阅按需生成（客户端拉取且无缓存）时的抓取预算。

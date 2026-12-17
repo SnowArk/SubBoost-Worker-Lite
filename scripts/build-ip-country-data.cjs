@@ -58,11 +58,15 @@ async function main() {
   if (stats.skipped > 0) console.log(`跳过非法行：${stats.skipped}`);
   if (stats.overlaps > 0) console.log(`截断重叠区间：${stats.overlaps}`);
   console.log(
-    `二进制：${formatBytes(stats.payloadBytes)}（gzip ${formatBytes(
-      gzipSync(Buffer.from(content, "utf8"), { level: 9 }).length
-    )} 为整份模块）`
+    `段表：${formatBytes(stats.payloadBytes)}（gzip ${formatBytes(stats.gzipBytes)}，base64 字面量 ${formatBytes(
+      stats.base64Bytes
+    )}）`
   );
-  console.log(`base64：${formatBytes(stats.base64Bytes)}（生成文件 ${formatBytes(stats.contentBytes)}）`);
+  console.log(
+    `生成文件：${formatBytes(stats.contentBytes)}（gzip ${formatBytes(
+      gzipSync(Buffer.from(content, "utf8"), { level: 9 }).length
+    )}）`
+  );
 
   if (checkOnly) {
     const current = existsSync(OUTPUT_PATH) ? readFileSync(OUTPUT_PATH, "utf8") : "";

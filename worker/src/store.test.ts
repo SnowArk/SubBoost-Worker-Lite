@@ -558,3 +558,66 @@ describe("createStore 源绑定方式", () => {
     expect(updated?.sourceIds).toEqual([]);
   });
 });
+
+describe("createStore 并发控制与内联索引", () => {
+  let kv: MemoryKV;
+  let store: ReturnType<typeof createStore>;
+
+  beforeEach(() => {
+    const created = createEnv();
+    kv = created.kv;
+    store = createStore(created.env, { sleep: async () => {} });
+  });
+
+  it("token 与 ageToken 索引内联完整记录且兼容旧版裸 id 索引", async () => {
+    const { dto, token, ageToken } = await store.createSubscription({ name: "inline", sourceIds: [] });
+    const tokenHash = (JSON.parse(kv.raw("meta:subs") as string) as Array<{ tokenHash: string }>)[0].tokenHash;
+    const ageTokenHash = (JSON.parse(kv.raw("meta:subs") as string) as Array<{ ageTokenHash: string }>)[0].ageTokenHash;
+
+    expect(kv.raw(tokenIndexKey(tokenHash))?.startsWith("{")).toBe(true);
+    expect(kv.raw(ageTokenIndexKey(ageTokenHash))?.startsWith("{")).toBe(true);
+
+    const before = kv.operationCount;
+    await expect(store.findSubscriptionByToken(token)).resolves.toMatchObject({ id: dto.id });
+    expect(kv.operationCount - before).toBe(1);
+
+    const beforeAge = kv.operationCount;
+    await expect(store.findSubscriptionByAgeToken(ageToken)).resolves.toMatchObject({ id: dto.id });
+    expect(kv.operationCount - beforeAge).toBe(1);
+
+    // 模拟旧版裸 id 索引仍能回表找到记录
+    await kv.put(tokenIndexKey(tokenHash), dto.id);
+    await expect(store.findSubscriptionByToken(token)).resolves.toMatchObject({ id: dto.id });
+  });
+
+  it("删除与更新在版本冲突时返回 409，deleteSubscription 先校验版本再判存在性", async () => {
+    const [source] = await store.saveSources([{ name: "a", kind: "manual", manualText: "ss://a" }]);
+    await expect(
+      store.saveSources([{ id: source.id, name: "b", kind: "manual", manualText: "ss://b" }], {
+        baseUpdatedAt: "2000-01-01T00:00:00.000Z",
+      })
+    ).rejects.toMatchObject({ status: 409, code: "CONFLICT" });
+
+    const { dto } = await store.createSubscription({ name: "s1", sourceIds: [] });
+    await store.createSubscription({ name: "s2", sourceIds: [] });
+    await expect(
+      store.deleteSubscription(dto.id, { baseUpdatedAt: "2000-01-01T00:00:00.000Z" })
+    ).rejects.toMatchObject({ status: 409, code: "CONFLICT" });
+
+    // 删除不存在的 id 但版本过期时同样先报 409，方便前端重拉最新列表
+    await expect(
+      store.deleteSubscription("missing-id", { baseUpdatedAt: "2000-01-01T00:00:00.000Z" })
+    ).rejects.toMatchObject({ status: 409, code: "CONFLICT" });
+  });
+
+  it("acquireLock 在写入后被其他实例覆盖时返回 false 且不误删对方的锁", async () => {
+    const originalPut = kv.put.bind(kv);
+    vi.spyOn(kv, "put").mockImplementationOnce(async (key, value, opts) => {
+      await originalPut(key, value, opts);
+      await originalPut(key, "other-owner", opts);
+    });
+
+    await expect(store.acquireLock("self-owner")).resolves.toBe(false);
+    await expect(store.getLockOwner()).resolves.toBe("other-owner");
+  });
+});

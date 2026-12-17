@@ -7,6 +7,8 @@
  * 数据源：sapics/ip-location-db 的 `user-country`（PDDL 1.0，公共领域，无需署名），
  * 由公开路由数据 + geofeed 编制，与 GeoLite2 的国家一致率约 97.5%。
  */
+const { gzipSync } = require("node:zlib");
+
 const IPV4_MAX = 0xffffffff;
 const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/;
 const SOURCE_URL =
@@ -139,7 +141,7 @@ function encodeRuns(runs, codeIndex) {
  */
 function renderModule({ sourceLabel, sha256, runs, codes, payload }) {
   const codesText = codes.join("");
-  const payloadText = payload.toString("base64");
+  const payloadText = gzipSync(payload, { level: 9 }).toString("base64");
   return `/**
  * 自动生成，请勿手工编辑。
  *
@@ -150,8 +152,8 @@ function renderModule({ sourceLabel, sha256, runs, codes, payload }) {
  * 区间数：${runs.length}（已补全为覆盖全部 IPv4 的连续分区）
  * 国家/地区码：${codes.length} 个
  *
- * 编码：IP_COUNTRY_RUNS 是 base64 的「每段起点差值（varint）+ 国家码索引（1 字节）」，
- * 段与段首尾相接，最后一段一直延伸到 255.255.255.255。解码与查表见 ./ip-country.ts。
+ * 编码：IP_COUNTRY_RUNS_GZIP 是 gzip 后 base64 的每段起点差值（varint）与国家码索引（1 字节），
+ * 段与段首尾相接，最后一段延伸到 255.255.255.255。运行时在查表前用 DecompressionStream 解压一次。
  */
 export const IP_COUNTRY_DATA_SOURCE = ${JSON.stringify(SOURCE_URL)};
 export const IP_COUNTRY_DATA_LABEL = ${JSON.stringify(sourceLabel)};
@@ -162,7 +164,8 @@ export const IP_COUNTRY_RUN_COUNT = ${runs.length};
 /** 两位国家/地区码按字母序拼接；索引 i 对应码位 [i*2, i*2+1] */
 export const IP_COUNTRY_CODES = ${JSON.stringify(codesText)};
 
-export const IP_COUNTRY_RUNS = ${JSON.stringify(payloadText)};
+/** gzip 压缩后的段表 base64，解锁见 ./ip-country.ts 的 decodeGzipIpCountryTable */
+export const IP_COUNTRY_RUNS_GZIP = ${JSON.stringify(payloadText)};
 `;
 }
 
@@ -184,6 +187,7 @@ function buildModule(csvText, { date = new Date(), sha256 = "" } = {}) {
   const runs = buildPartition(ranges);
   const { codes, codeIndex } = buildCodeTable(runs);
   const payload = encodeRuns(runs, codeIndex);
+  const gzipBytes = gzipSync(payload, { level: 9 }).length;
   const sourceLabel = sourceLabelFor(date);
   const content = renderModule({ sourceLabel, sha256, runs, codes, payload });
 
@@ -196,7 +200,8 @@ function buildModule(csvText, { date = new Date(), sha256 = "" } = {}) {
       skipped,
       overlaps,
       payloadBytes: payload.length,
-      base64Bytes: payload.toString("base64").length,
+      gzipBytes,
+      base64Bytes: Math.ceil(gzipBytes / 3) * 4,
       contentBytes: Buffer.byteLength(content, "utf8"),
     },
   };

@@ -15,6 +15,7 @@ import { ApiError, BODY_LIMITS } from "./errors";
 import { buildApiErrorBody } from "@subboost/server-core/http";
 import { error, json, readJsonBody, withSecurityHeaders, WORKER_DOCUMENT_CSP } from "./http";
 import { logRequest, SLOW_REQUEST_MS } from "./log";
+import { recordMetric } from "./metrics";
 import {
   API_AUTH_FAILURE_POLICY,
   API_RATE_LIMIT_POLICY,
@@ -45,6 +46,7 @@ import {
   type PipelineDeps,
 } from "./pipeline";
 import { buildDashboardStats } from "./dashboard";
+import { ensureIpCountryReady } from "@subboost/core/geo/ip-country";
 import { collectNodeSummaries, countRenamedNodes, getResolvedNodeName, resolveNodeNames, sanitizeNodeRenames } from "./node-renames";
 import { monitorServerIdOf } from "@subboost/core/subscription/node-order";
 import { monitorNameCore } from "@subboost/core/subscription/info-node-name";
@@ -65,7 +67,7 @@ import { fetchText } from "./safe-fetch";
 import { parseFlowerCloudProductUrl } from "./flowercloud";
 import { fetchMonitorServers, resolveDefaultUserAgent } from "./sources";
 import { validatePublicHttpUrl } from "./ssrf";
-import { createStore, type Store } from "./store";
+import { createStore, latestUpdatedAt, type Store } from "./store";
 import { normalizeProxyChains } from "@subboost/core/subscription/config-utils";
 import { validateConfigInput } from "@subboost/core/config/validate";
 import {
@@ -145,6 +147,7 @@ function buildPipelineDeps(env: Env, overrides: RouterDeps): PipelineDeps {
       fetchText,
       now,
       defaultUserAgent: resolveDefaultUserAgent(env),
+      env,
       ...(activationFlareSolverrAccess ? { activationFlareSolverrAccess } : {}),
     }
   );
@@ -606,6 +609,24 @@ function requireObjectBody(body: unknown): Record<string, unknown> {
   return body;
 }
 
+function parseBaseUpdatedAt(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.length === 0) {
+    throw new ApiError(400, "VALIDATION_ERROR", "baseUpdatedAt 必须是字符串");
+  }
+  return value;
+}
+
+/** 读取 body 或查询串里的基线时间戳；两处同时给出且不一致时拒绝请求。 */
+function readBaseUpdatedAt(body: Record<string, unknown>, url?: URL): string | undefined {
+  const fromBody = parseBaseUpdatedAt(body.baseUpdatedAt);
+  const fromQuery = parseBaseUpdatedAt(url?.searchParams.get("baseUpdatedAt") ?? undefined);
+  if (fromBody !== undefined && fromQuery !== undefined && fromBody !== fromQuery) {
+    throw new ApiError(400, "VALIDATION_ERROR", "baseUpdatedAt 不能同时给出两个不同的值");
+  }
+  return fromBody ?? fromQuery;
+}
+
 function rateLimitedResponse(retryAfterSeconds: number): Response {
   return json(buildApiErrorBody("请求过于频繁，请稍后重试", "RATE_LIMITED"), 429, {
     "retry-after": String(retryAfterSeconds),
@@ -712,22 +733,31 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   try {
     await requireAdmin(request, env);
   } catch (err) {
-    // 只有「带了凭据但不对」才算一次猜解：没带 Authorization 的请求（未登录页面、探针、爬虫）
-    // 不可能是猜 token，计入锁定只会把同一出口 IP 的正常使用先锁死。
-    if (err instanceof ApiError && err.status === 401 && hasAuthorizationHeader(request)) {
-      const locked = await recordUnauthorizedAttempt(ip, env, now);
-      if (locked) return locked;
+    // 只有带了凭据但不对才计入锁定；没带 Authorization 的请求单独记为未认证
+    if (err instanceof ApiError && err.status === 401) {
+      if (!hasAuthorizationHeader(request)) {
+        recordMetric(env, { name: "auth", result: "unauthenticated" });
+      } else {
+        const locked = await recordUnauthorizedAttempt(ip, env, now);
+        recordMetric(env, { name: "auth", result: locked ? "locked" : "invalid" });
+        if (locked) return locked;
+      }
     }
     throw err;
   }
 
   if (path === "/api/state" && method === "GET") {
-    const [{ config, isDefault }, sources, subscriptions, status] = await Promise.all([
-      store.getConfig(),
-      store.listSources(),
-      store.listSubscriptions(url.origin),
-      store.getStatus(),
-    ]);
+    const [{ config, isDefault }, sources, subscriptions, status, refreshInProgress] =
+      await Promise.all([
+        store.getConfig(),
+        store.listSources(),
+        store.listSubscriptions(url.origin),
+        store.getStatus(),
+        store
+          .getLockOwner()
+          .then((owner) => owner !== null)
+          .catch(() => false),
+      ]);
     return json({
       app: { name: appName(env), version: pkg.version },
       sources,
@@ -735,6 +765,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       config,
       configIsDefault: isDefault,
       status,
+      refreshInProgress,
       // 陈旧阈值由服务端下发，避免管理端自己写死「多久算久」
       statusStaleAfterMs: STATUS_STALE_AFTER_MS,
       // 管理端据此决定是否显示 age 加密链接与一键导入按钮
@@ -773,7 +804,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   if (path === "/api/sources" && method === "PUT") {
     const body = await readJsonBody(request, BODY_LIMITS.sources);
     const inputs = await validateSources(body);
-    const sources = await store.saveSources(inputs);
+    const baseUpdatedAt = readBaseUpdatedAt(requireObjectBody(body), url);
+    const sources = await store.saveSources(inputs, { baseUpdatedAt });
     await rebuildManualSourceSnapshots(pipelineDeps, sources);
     // 保存源会同步剔除订阅里指向已删除源的绑定，这里一并返回最新订阅列表供管理端立即更新。
     // 若历史订阅因密钥丢失无法解密，不能让已经成功的源保存变成 500，降级省略 subscriptions 字段即可。
@@ -822,6 +854,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     if (!text.trim()) {
       return json({ nodes: [], totalParsed: 0, totalFailed: 0, errors: [] });
     }
+    await ensureIpCountryReady();
     let parsed;
     try {
       parsed = parseSubscription(text);
@@ -912,6 +945,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     const snapshots = await store.getSnapshots(monitorSources.map((source) => source.id));
 
     const nodes: Array<{ sourceId: string; sourceName: string; name: string; serverId?: string }> = [];
+    await ensureIpCountryReady();
     const storedSelected = stored.monitorNodeIds ?? [];
     // 旧白名单按完整展示名存储，流量刷新或改名后会失配：回显时归一化为服务器 id，
     // 用户在弹窗里保存一次就完成迁移。
@@ -983,6 +1017,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     const useRaw = url.searchParams.get("raw") === "1";
     const outputNodes = useRaw ? rawNodes : filterResult.effectiveNodes;
 
+    await ensureIpCountryReady();
     return json({
       source: {
         id: source.id,
@@ -1202,13 +1237,16 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       throw new ApiError(400, "VALIDATION_ERROR", `最多允许 ${MAX_SUBSCRIPTIONS} 条订阅`);
     }
 
-    const { dto, token, ageToken } = await store.createSubscription({
-      name,
-      sourceIds,
-      sourceMode,
-      chainIds,
-      monitorNodeIds,
-    });
+    const { dto, token, ageToken } = await store.createSubscription(
+      {
+        name,
+        sourceIds,
+        sourceMode,
+        chainIds,
+        monitorNodeIds,
+      },
+      { baseUpdatedAt: readBaseUpdatedAt(body, url) }
+    );
     // 用本次创建的凭据组装链接，避免多订阅时误取列表首项
     return json(
       {
@@ -1226,7 +1264,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   if (rotateMatch && method === "POST") {
     const subscription = await store.rotateSubscriptionToken(
       decodeURIComponent(rotateMatch[1]),
-      url.origin
+      url.origin,
+      { baseUpdatedAt: readBaseUpdatedAt({}, url) }
     );
     if (!subscription) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
     return json({ subscription });
@@ -1237,7 +1276,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   if (shortRotateMatch && method === "POST") {
     const subscription = await store.rotateShortLink(
       decodeURIComponent(shortRotateMatch[1]),
-      url.origin
+      url.origin,
+      { baseUpdatedAt: readBaseUpdatedAt({}, url) }
     );
     if (!subscription) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
     return json({ subscription });
@@ -1247,10 +1287,11 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   const shortLinkMatch = /^\/api\/subscriptions\/([^/]+)\/short-link$/.exec(path);
   if (shortLinkMatch && (method === "POST" || method === "DELETE")) {
     const id = decodeURIComponent(shortLinkMatch[1]);
+    const baseUpdatedAt = readBaseUpdatedAt({}, url);
     const subscription =
       method === "POST"
-        ? await store.createShortLink(id, url.origin)
-        : await store.revokeShortLink(id, url.origin);
+        ? await store.createShortLink(id, url.origin, { baseUpdatedAt })
+        : await store.revokeShortLink(id, url.origin, { baseUpdatedAt });
     if (!subscription) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
     return json({ subscription });
   }
@@ -1262,7 +1303,12 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     const id = decodeURIComponent(subscriptionIdMatch[1]);
     // 请求体可能带着整份生成配置，上限与 PUT /api/config 对齐
     const body = requireObjectBody(await readJsonBody(request, BODY_LIMITS.large));
-    const previous = (await store.listStoredSubscriptions()).find((item) => item.id === id);
+    const baseUpdatedAt = readBaseUpdatedAt(body, url);
+    const subs = await store.listStoredSubscriptions();
+    if (baseUpdatedAt !== undefined && baseUpdatedAt !== latestUpdatedAt(subs)) {
+      throw new ApiError(409, "CONFLICT", "数据已被其他标签页修改，请刷新后重试");
+    }
+    const previous = subs.find((item) => item.id === id);
     if (!previous) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
     const patch: {
       name?: string;
@@ -1320,13 +1366,15 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       patch.monitorNodeIds = validateMonitorNodeIds(body.monitorNodeIds);
     }
 
-    const subscription = await store.updateSubscription(id, patch, url.origin);
+    const subscription = await store.updateSubscription(id, patch, url.origin, { baseUpdatedAt });
     if (!subscription) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
     return json({ subscription });
   }
 
   if (subscriptionIdMatch && method === "DELETE") {
-    const deleted = await store.deleteSubscription(decodeURIComponent(subscriptionIdMatch[1]));
+    const deleted = await store.deleteSubscription(decodeURIComponent(subscriptionIdMatch[1]), {
+      baseUpdatedAt: readBaseUpdatedAt({}, url),
+    });
     if (!deleted) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
     return withSecurityHeaders(new Response(null, { status: 204 }));
   }
@@ -1456,6 +1504,7 @@ type SubscriptionEntry = {
   age: AgeResolution;
   format: SubscriptionFormat;
   target: ImportTargetId | null;
+  env: Env;
   /** 按 token / 短码生成或读取订阅缓存 */
   resolve: () => Promise<GetOrGenerateResult>;
   /** 只查订阅是否存在：深链跳转不该触发上游抓取 */
@@ -1526,11 +1575,14 @@ async function handleSubscription(request: Request, entry: SubscriptionEntry): P
   }
 
   if (result.kind === "not-found") {
+    recordMetric(entry.env, { name: "subscription", result: "not-found" });
     return textResponse("Not found", 404, undefined, isHead);
   }
   if (result.kind === "no-nodes") {
+    recordMetric(entry.env, { name: "subscription", result: "no-nodes" });
     return textResponse("No nodes available", 503, { "Retry-After": "600" }, isHead);
   }
+  recordMetric(entry.env, { name: "subscription", result: "ok" });
 
   if (entry.format === "b64") {
     return buildShareLinksSubscriptionResponse(result, result.cache.shareLinks ?? "", isHead);
@@ -1566,6 +1618,7 @@ async function handleAgeSubscription(
   entry: {
     age: AgeResolution;
     format: AgeSubscriptionFormat;
+    env: Env;
     resolve: () => Promise<GetOrGenerateResult>;
   }
 ): Promise<Response> {
@@ -1584,11 +1637,14 @@ async function handleAgeSubscription(
     return textResponse("Internal error", 500, undefined, isHead);
   }
   if (result.kind === "not-found") {
+    recordMetric(entry.env, { name: "subscription", result: "not-found" });
     return textResponse("Not found", 404, undefined, isHead);
   }
   if (result.kind === "no-nodes") {
+    recordMetric(entry.env, { name: "subscription", result: "no-nodes" });
     return textResponse("No nodes available", 503, { "Retry-After": "600" }, isHead);
   }
+  recordMetric(entry.env, { name: "subscription", result: "ok" });
 
   return await buildAgeSubscriptionResponse(
     result,
@@ -1713,6 +1769,7 @@ async function routeOnce(
         appName: appName(env),
         format: parseSubscriptionFormat(url.searchParams.get("format")),
         target: parseImportTarget(url.searchParams.get("target")),
+        env,
         // 未命中与无节点会被负缓存，命中后不再读 tokidx:* / meta:subs
         resolve: () =>
           guardSubscriptionLookup({
@@ -1743,6 +1800,7 @@ async function routeOnce(
         appName: appName(env),
         format: parseSubscriptionFormat(url.searchParams.get("format")),
         target: parseImportTarget(url.searchParams.get("target")),
+        env,
         resolve: () =>
           guardSubscriptionLookup({
             load: () => getOrGenerateSubscriptionByShortCode(pipelineDeps, code),
@@ -1769,6 +1827,7 @@ async function routeOnce(
       return await handleAgeSubscription(request, {
         age: resolveAgeConfig(env),
         format: parseAgeSubscriptionFormat(url.searchParams.get("format")),
+        env,
         resolve: () =>
           guardSubscriptionLookup({
             load: () => getOrGenerateSubscriptionByAgeToken(pipelineDeps, ageToken),

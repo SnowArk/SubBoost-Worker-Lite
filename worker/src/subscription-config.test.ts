@@ -228,8 +228,8 @@ describe("按订阅取生效配置", () => {
 
     const before = h.kv.operationCount;
     const cached = await getOrGenerateSubscription(h.pipeline, token);
-    // tokidx + subs + config + subcfg + sources + cache = 6；跟随默认配置的订阅是 5 次
-    expect(h.kv.operationCount - before).toBe(6);
+    // tokidx（内联） + config + subcfg + sources + cache = 5；跟随默认配置的订阅是 4 次
+    expect(h.kv.operationCount - before).toBe(5);
     expect(cached.kind === "ok" ? mixedPortOf(cached.cache.yaml) : null).toBe(2222);
 
     // 绕过接口直接改配置内容、不动缓存：哈希里带了配置本身，下一次拉取必须重新生成
