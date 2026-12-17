@@ -32,16 +32,18 @@ function customGroup(id: string, groupType: CustomProxyGroup["groupType"]): Cust
 }
 
 describe("proxy group generator", () => {
-  it("uses per-group test URLs only for automatic testing", () => {
+  it("组级测速地址对 url-test / fallback / load-balance 都生效", () => {
     const groups = generateProxyGroups({
       nodes: [node("A")],
-      enabledModules: ["select", "auto", "ai"],
+      enabledModules: ["select", "auto", "ai", "cn", "ad"],
       ruleProviderBaseUrl: "https://rules.example.com",
       testUrl: "https://probe.example.com/default",
       testInterval: 60,
       proxyGroupAdvanced: {
         auto: { testUrl: "https://probe.example.com/auto" },
         ai: { testUrl: "https://probe.example.com/ignored" },
+        cn: { groupType: "fallback", testUrl: "https://probe.example.com/module-fallback" },
+        ad: { groupType: "load-balance", testUrl: "https://probe.example.com/module-balance" },
       },
       customProxyGroups: [
         { ...customGroup("url", "url-test"), advanced: { testUrl: "https://probe.example.com/custom" } },
@@ -50,13 +52,19 @@ describe("proxy group generator", () => {
           memberSource: "filtered-nodes",
           advanced: { testUrl: "https://probe.example.com/filtered" },
         },
-        { ...customGroup("fallback", "fallback"), advanced: { testUrl: "https://probe.example.com/ignored" } },
+        { ...customGroup("fallback", "fallback"), advanced: { testUrl: "https://probe.example.com/fallback" } },
+        { ...customGroup("balance", "load-balance"), advanced: { testUrl: "https://probe.example.com/balance" } },
+        { ...customGroup("plain", "fallback") },
       ],
     });
     expect(groups.find((group) => group.name === "⚡ 自动选择")?.url).toBe("https://probe.example.com/auto");
     expect(groups.find((group) => group.name === "Custom url")?.url).toBe("https://probe.example.com/custom");
     expect(groups.find((group) => group.name === "Custom filtered")?.url).toBe("https://probe.example.com/filtered");
-    expect(groups.find((group) => group.name === "Custom fallback")?.url).toBe("https://probe.example.com/default");
+    expect(groups.find((group) => group.name === "Custom fallback")?.url).toBe("https://probe.example.com/fallback");
+    expect(groups.find((group) => group.name === "Custom balance")?.url).toBe("https://probe.example.com/balance");
+    expect(groups.find((group) => group.name === "Custom plain")?.url).toBe("https://probe.example.com/default");
+    expect(groups.find((group) => group.name === "🔒 国内服务")?.url).toBe("https://probe.example.com/module-fallback");
+    expect(groups.find((group) => group.name === "🛑 广告拦截")?.url).toBe("https://probe.example.com/module-balance");
     expect(groups.filter((group) => group.type === "select").every((group) => group.url === undefined)).toBe(true);
   });
 

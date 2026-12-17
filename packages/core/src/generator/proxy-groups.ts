@@ -244,18 +244,20 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
     name: string,
     groupType: ProxyGroupGroupType,
     proxies: string[],
-    strategy?: LoadBalanceStrategy,
-    extraFields: Record<string, unknown> = providerUse,
-    groupTestUrl?: string,
+    groupOptions: {
+      strategy?: LoadBalanceStrategy;
+      extraFields?: Record<string, unknown>;
+      groupTestUrl?: string;
+    } = {}
   ): ProxyGroup =>
     buildTypedProxyGroup({
       name,
       groupType,
       proxies,
-      testUrl: groupType === "url-test" ? groupTestUrl || testUrl : testUrl,
+      testUrl: groupOptions.groupTestUrl || testUrl,
       testInterval,
-      strategy,
-      extraFields,
+      strategy: groupOptions.strategy,
+      extraFields: groupOptions.extraFields ?? providerUse,
       urlTestLazy: options.urlTestLazy === true,
       urlTestTolerance: options.urlTestTolerance,
     });
@@ -308,9 +310,7 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
               id: module.id,
               name: moduleName,
             }),
-            undefined,
-            providerUse,
-            advanced?.testUrl
+            { groupTestUrl: advanced?.testUrl }
           )
         );
         break;
@@ -324,7 +324,8 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
               kind: "module",
               id: module.id,
               name: moduleName,
-            })
+            }),
+            { groupTestUrl: advanced?.testUrl }
           )
         );
         break;
@@ -339,7 +340,10 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
               id: module.id,
               name: moduleName,
             }),
-            advanced?.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY
+            {
+              strategy: advanced?.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY,
+              groupTestUrl: advanced?.testUrl,
+            }
           )
         );
         break;
@@ -397,9 +401,7 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
           customGroup.name,
           customGroup.groupType,
           resolveCustom(memberNames),
-          undefined,
-          {},
-          customGroup.advanced?.testUrl
+          { extraFields: {}, groupTestUrl: customGroup.advanced?.testUrl }
         );
       }
       if (customGroup.groupType === "load-balance") {
@@ -407,8 +409,11 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
           customGroup.name,
           customGroup.groupType,
           resolveCustom(memberNames),
-          customGroup.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY,
-          {}
+          {
+            strategy: customGroup.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY,
+            extraFields: {},
+            groupTestUrl: customGroup.advanced?.testUrl,
+          }
         );
       }
       return {
@@ -425,20 +430,26 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
         customGroup.name,
         customGroup.groupType,
         resolveCustom(memberNames),
-        undefined,
-        providerUse,
-        customGroup.advanced?.testUrl
+        { groupTestUrl: customGroup.advanced?.testUrl }
       );
     }
     if (customGroup.groupType === "fallback") {
-      return createGeneratedProxyGroup(customGroup.name, customGroup.groupType, resolveCustom(memberNames));
+      return createGeneratedProxyGroup(
+        customGroup.name,
+        customGroup.groupType,
+        resolveCustom(memberNames),
+        { groupTestUrl: customGroup.advanced?.testUrl }
+      );
     }
     if (customGroup.groupType === "load-balance") {
       return createGeneratedProxyGroup(
         customGroup.name,
         customGroup.groupType,
         resolveCustom(memberNames),
-        customGroup.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY
+        {
+          strategy: customGroup.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY,
+          groupTestUrl: customGroup.advanced?.testUrl,
+        }
       );
     }
     if (customGroup.groupType === "direct-first") {
