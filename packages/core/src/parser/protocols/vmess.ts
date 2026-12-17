@@ -526,7 +526,8 @@ function buildNodeFromConfig(config: VMessConfig): VMessNode {
             }
           : undefined;
 
-      if (wsPath !== "/" || wsHeaders || earlyData !== undefined) {
+      // isHttpUpgrade 必须单独参与判断，否则无 path/host/ed 的 httpupgrade 节点会静默丢失标记
+      if (wsPath !== "/" || wsHeaders || earlyData !== undefined || isHttpUpgrade) {
         node["ws-opts"] = {
           path: wsPath,
           headers: wsHeaders,

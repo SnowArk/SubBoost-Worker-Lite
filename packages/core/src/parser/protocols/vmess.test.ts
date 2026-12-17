@@ -209,6 +209,17 @@ describe("parseVMess", () => {
         "v2ray-http-upgrade-fast-open": true,
       },
     });
+    expect(
+      parseVMess(`vmess://${UUID}@upgrade.example.com:443?type=httpupgrade&security=tls#UpgradeBare`)
+    ).toMatchObject({
+      name: "UpgradeBare",
+      network: "ws",
+      "ws-opts": {
+        path: "/",
+        "v2ray-http-upgrade": true,
+        "v2ray-http-upgrade-fast-open": true,
+      },
+    });
     expect(httpObfs).toMatchObject({
       name: "HTTP",
       network: "http",
