@@ -1,3 +1,8 @@
+/**
+ * 带 SSRF 防护与体积上限的文本抓取。
+ *
+ * `timeoutMs` 是整次调用的总预算，重试与退避都从同一个预算里扣除，避免总耗时放大穿透软截止。
+ */
 import { validatePublicHttpUrl } from "./ssrf";
 
 export class FetchBlockedError extends Error {
@@ -28,6 +33,7 @@ export type SafeFetchDeps = {
 
 export type SafeFetchOptions = {
   userAgent: string;
+  /** 整次调用的总预算（含重试与退避），不是单次尝试的超时 */
   timeoutMs?: number;
   maxRedirects?: number;
   maxBytes?: number;
@@ -56,6 +62,15 @@ const ACCEPT_HEADER = "text/plain, application/yaml, application/x-yaml, */*;q=0
 
 function isAbortError(err: unknown): boolean {
   return Boolean(err) && typeof err === "object" && (err as { name?: string }).name === "AbortError";
+}
+
+/**
+ * 把总预算截止时间换算成本次尝试可用的超时。
+ * 返回 null 表示预算已耗尽，调用方不应再发起新的尝试。
+ */
+export function resolveAttemptTimeoutMs(deadlineMs: number, nowMs: number): number | null {
+  const remaining = deadlineMs - nowMs;
+  return remaining > 0 ? remaining : null;
 }
 
 function headersToRecord(headers: Headers): Record<string, string> {
@@ -96,42 +111,55 @@ async function readBodyWithLimit(response: Response, budget: ByteBudget): Promis
   return new TextDecoder().decode(bytes);
 }
 
+const RESERVED_REQUEST_HEADERS = new Set(["user-agent", "accept"]);
+
+/** 保留头由本模块统一设置，调用方传入的大小写变体必须过滤以免拼成重复头。 */
+function buildRequestHeaders(
+  customHeaders: Record<string, string> | undefined,
+  userAgent: string
+): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(customHeaders ?? {})) {
+    if (RESERVED_REQUEST_HEADERS.has(name.toLowerCase())) continue;
+    headers[name] = value;
+  }
+  headers["User-Agent"] = userAgent;
+  headers.Accept = ACCEPT_HEADER;
+  return headers;
+}
+
 async function performRequest(
   url: string,
-  options: Required<Pick<SafeFetchOptions, "userAgent" | "timeoutMs" | "maxRedirects" | "maxBytes">> & {
+  options: Required<Pick<SafeFetchOptions, "userAgent" | "maxRedirects" | "maxBytes">> & {
     headers?: Record<string, string>;
   },
-  deps: SafeFetchDeps
+  deps: SafeFetchDeps,
+  attemptTimeoutMs: number
 ): Promise<SafeFetchResult> {
   const fetchImpl = deps.fetchImpl ?? fetch;
   let currentUrl = url;
   let redirects = 0;
-  // 整条重定向链共用一个超时信号：每跳各自 timeout 会让最坏耗时变成 (maxRedirects + 1) × timeoutMs
-  const signal = AbortSignal.timeout(options.timeoutMs);
-  // 字节预算同样整链共享，避免「每跳各读一份上限」
+  // 自定义头只允许发往调用方指定的首跳主机，防止跨域重定向泄露凭据
+  let credentialHost: string | null = null;
+  // 整条重定向链共用一个超时信号
+  const signal = AbortSignal.timeout(attemptTimeoutMs);
+  // 字节预算同样整链共享，避免每跳各自占用一份上限
   const budget: ByteBudget = { remainingBytes: options.maxBytes };
 
   while (true) {
     const validation = validatePublicHttpUrl(currentUrl);
     if (!validation.ok) throw new FetchBlockedError(validation.reason);
+    credentialHost ??= new URL(currentUrl).host;
 
-    let response: Response;
-    try {
-      response = await fetchImpl(currentUrl, {
-        method: "GET",
-        // 自定义头在前、UA/Accept 在后：调用方不能覆盖这两个由本模块决定的头
-        headers: {
-          ...(options.headers ?? {}),
-          "User-Agent": options.userAgent,
-          Accept: ACCEPT_HEADER,
-        },
-        redirect: "manual",
-        signal,
-      });
-    } catch (err) {
-      if (isAbortError(err)) throw err;
-      throw err;
-    }
+    const response = await fetchImpl(currentUrl, {
+      method: "GET",
+      headers: buildRequestHeaders(
+        new URL(currentUrl).host === credentialHost ? options.headers : undefined,
+        options.userAgent
+      ),
+      redirect: "manual",
+      signal,
+    });
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get("location");
@@ -186,14 +214,27 @@ export async function fetchText(
     ...(options.headers ? { headers: options.headers } : {}),
   };
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const deadlineMs = Date.now() + resolved.timeoutMs;
+
+  async function waitBackoff(currentAttempt: number): Promise<boolean> {
+    const backoffMs = 1000 * 2 ** (currentAttempt - 1);
+    if (resolveAttemptTimeoutMs(deadlineMs, Date.now() + backoffMs) === null) return false;
+    await sleep(backoffMs);
+    return true;
+  }
 
   let attempt = 0;
+  let lastError: unknown;
   while (true) {
+    const attemptTimeoutMs = resolveAttemptTimeoutMs(deadlineMs, Date.now());
+    if (attemptTimeoutMs === null) {
+      throw lastError ?? new Error("请求超时（总预算已耗尽）");
+    }
     try {
-      const result = await performRequest(url, resolved, deps);
+      const result = await performRequest(url, resolved, deps, attemptTimeoutMs);
       if (RETRYABLE_STATUS.has(result.status) && attempt < resolved.maxRetries) {
         attempt += 1;
-        await sleep(1000 * 2 ** (attempt - 1));
+        if (!(await waitBackoff(attempt))) return result;
         continue;
       }
       return result;
@@ -206,9 +247,10 @@ export async function fetchText(
       ) {
         throw err;
       }
+      lastError = err;
       if (attempt >= resolved.maxRetries) throw err;
       attempt += 1;
-      await sleep(1000 * 2 ** (attempt - 1));
+      if (!(await waitBackoff(attempt))) throw err;
     }
   }
 }

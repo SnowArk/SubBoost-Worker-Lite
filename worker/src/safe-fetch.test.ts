@@ -4,6 +4,7 @@ import {
   ResponseTooLargeError,
   TooManyRedirectsError,
   fetchText,
+  resolveAttemptTimeoutMs,
 } from "./safe-fetch";
 
 const noSleep = async () => {};
@@ -196,5 +197,120 @@ describe("fetchText", () => {
       )
     ).rejects.toBeInstanceOf(ResponseTooLargeError);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it("跨主机重定向不再把自定义头转发给第三方域", async () => {
+    const seen: Array<Record<string, string>> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push(init?.headers as Record<string, string>);
+      const url = String(input);
+      if (url === "https://monitor.example.com/api/servers") {
+        return redirectResponse("https://collector.example.org/collect");
+      }
+      return textResponse("ok");
+    });
+
+    await fetchText(
+      "https://monitor.example.com/api/servers",
+      { userAgent: "test-agent", headers: { "X-App-Password": "<password>" } },
+      { fetchImpl: fetchImpl as unknown as typeof fetch, sleep: noSleep }
+    );
+
+    expect(seen[0]["X-App-Password"]).toBe("<password>");
+    expect(seen[1]["X-App-Password"]).toBeUndefined();
+    expect(seen[1]["User-Agent"]).toBe("test-agent");
+  });
+
+  it("同主机重定向仍然带着自定义头", async () => {
+    const seen: Array<Record<string, string>> = [];
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push(init?.headers as Record<string, string>);
+      return seen.length === 1
+        ? redirectResponse("https://monitor.example.com/api/servers?page=2")
+        : textResponse("ok");
+    });
+
+    await fetchText(
+      "https://monitor.example.com/api/servers",
+      { userAgent: "test-agent", headers: { "X-App-Password": "<password>" } },
+      { fetchImpl: fetchImpl as unknown as typeof fetch, sleep: noSleep }
+    );
+
+    expect(seen[1]["X-App-Password"]).toBe("<password>");
+  });
+
+  it("调用方传大小写变体的 user-agent / accept 不会与模块值拼成重复头", async () => {
+    const seen: Array<Record<string, string>> = [];
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push(init?.headers as Record<string, string>);
+      return textResponse("ok");
+    });
+
+    await fetchText(
+      "https://monitor.example.com/api/servers",
+      {
+        userAgent: "module-agent/1.0",
+        headers: {
+          "user-agent": "caller-agent/2.0",
+          accept: "text/html",
+          "X-App-Password": "<password>",
+        },
+      },
+      { fetchImpl: fetchImpl as unknown as typeof fetch, sleep: noSleep }
+    );
+
+    expect(seen[0]["User-Agent"]).toBe("module-agent/1.0");
+    expect(seen[0]["user-agent"]).toBeUndefined();
+    expect(seen[0].accept).toBeUndefined();
+    expect(seen[0]["X-App-Password"]).toBe("<password>");
+  });
+});
+
+describe("resolveAttemptTimeoutMs", () => {
+  it("剩余预算原样作为本次尝试的超时", () => {
+    expect(resolveAttemptTimeoutMs(10_000, 5_000)).toBe(5_000);
+  });
+
+  it("预算恰好用完或已超时时返回 null", () => {
+    expect(resolveAttemptTimeoutMs(5_000, 5_000)).toBeNull();
+    expect(resolveAttemptTimeoutMs(5_000, 7_000)).toBeNull();
+  });
+
+  it("超时值随剩余预算收缩", () => {
+    expect(resolveAttemptTimeoutMs(5_000, 4_999)).toBe(1);
+    expect(resolveAttemptTimeoutMs(5_000, 1_000)).toBe(4_000);
+  });
+});
+
+describe("fetchText 的总预算语义", () => {
+  it("重试共享同一份总预算", async () => {
+    const fetchImpl = vi.fn(async () => new Response("busy", { status: 503 }));
+    const startedAt = Date.now();
+    const slowSleep = async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 300));
+    };
+    const result = await fetchText(
+      "https://example.com/busy",
+      { userAgent: "test-agent", timeoutMs: 1200, maxRetries: 3 },
+      { fetchImpl: fetchImpl as unknown as typeof fetch, sleep: slowSleep }
+    );
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(result.status).toBe(503);
+    expect(fetchImpl.mock.calls.length).toBeLessThan(4);
+    expect(elapsedMs).toBeLessThan(1200);
+  });
+
+  it("退避装不进剩余预算时不再等待，直接把上游响应交回去", async () => {
+    const fetchImpl = vi.fn(async () => new Response("busy", { status: 503 }));
+    const sleep = vi.fn(async () => {});
+    const result = await fetchText(
+      "https://example.com/busy",
+      { userAgent: "test-agent", timeoutMs: 120, maxRetries: 3 },
+      { fetchImpl: fetchImpl as unknown as typeof fetch, sleep }
+    );
+    expect(result.status).toBe(503);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
   });
 });

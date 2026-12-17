@@ -25,11 +25,13 @@ export type RefreshSourceDeps = {
 };
 
 /**
- * 单次抓取的预算覆盖项。不传时保持 `safe-fetch` 的默认值（15s × 3 次尝试），
- * 由调用方按「剩余预算」收紧：按需生成的 20 秒总预算装不下一组完整默认值。
+ * 单次抓取的预算覆盖项。不传时保持 `safe-fetch` 的默认值（15s 总预算 × 最多 3 次尝试），
+ * 由调用方按剩余预算收紧；`timeoutMs` 是整次抓取的总预算，两条分支均透传给 `fetchText`。
  */
 export type RefreshSourceOptions = {
   timeoutMs?: number;
+  /** 仅用于激活预检步骤的独立预算（例如定期刷新需支持较慢的无头浏览器激活） */
+  activationTimeoutMs?: number;
   maxRetries?: number;
 };
 
