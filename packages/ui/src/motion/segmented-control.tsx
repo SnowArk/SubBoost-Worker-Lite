@@ -11,6 +11,8 @@ export type SegmentedOption = {
   icon?: React.ReactNode;
   /** 右侧小徽标，例如数量提示 */
   badge?: string | number;
+  /** 悬停提示：标签被 max-w 截断时用来补全整段文字 */
+  title?: string;
 };
 
 export type SegmentedControlProps = {
@@ -93,6 +95,7 @@ export function SegmentedControl({
             aria-selected={active}
             aria-current={active ? "page" : undefined}
             tabIndex={index === tabbableIndex ? 0 : -1}
+            title={option.title}
             onClick={() => onSelect(option.id)}
             className={cn(
               "relative flex shrink-0 items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-medium transition-colors duration-200",
@@ -111,13 +114,13 @@ export function SegmentedControl({
                 transition={PILL_TRANSITION}
               />
             ) : null}
-            <span className="relative z-10 flex items-center gap-2 whitespace-nowrap">
+            <span className="relative z-10 flex min-w-0 items-center gap-2 whitespace-nowrap">
               {option.icon ? (
                 <span aria-hidden="true" className="flex h-4 w-4 items-center justify-center">
                   {option.icon}
                 </span>
               ) : null}
-              {option.label}
+              <span className="truncate">{option.label}</span>
               {option.badge === undefined || option.badge === "" ? null : (
                 <span className="rounded-full bg-ink/10 px-1.5 text-2xs leading-4 tabular-nums text-fg-60">
                   {option.badge}

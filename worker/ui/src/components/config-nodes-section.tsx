@@ -268,22 +268,13 @@ export function ConfigNodesSection({
     setSwapTargetKey(null);
   };
 
-  /** 单选但仍是 roving 语义：方向键在订阅之间移动选择，Tab 只落一次 */
-  const handleRadioKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (subscriptions.length === 0) return;
-    const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
-    const backward = event.key === "ArrowLeft" || event.key === "ArrowUp";
-    if (!forward && !backward) return;
-    event.preventDefault();
-    const currentIndex = subscriptions.findIndex((item) => item.id === selectedId);
-    const from = currentIndex >= 0 ? currentIndex : 0;
-    const nextIndex = (from + (forward ? 1 : -1) + subscriptions.length) % subscriptions.length;
-    setSelectedId(subscriptions[nextIndex].id);
-  };
-
   const effectiveColumns = narrow ? 2 : columns;
   const heavy = loadedRefs.length > CANVAS_HEAVY_THRESHOLD;
   const selectedSubscription = subscriptions.find((item) => item.id === selectedId) ?? null;
+  const subscriptionOptions = React.useMemo(
+    () => subscriptions.map((item) => ({ id: item.id, label: item.name, title: item.name })),
+    [subscriptions]
+  );
 
   return (
     <div className="space-y-4 sm:space-y-6">
@@ -299,37 +290,18 @@ export function ConfigNodesSection({
           </p>
         </CardHeader>
         <CardContent className="space-y-3">
-          {fixed ? null : (
-            <div
-              role="radiogroup"
-              aria-label="选择订阅"
-              tabIndex={-1}
-              onKeyDown={handleRadioKeyDown}
-              className="flex flex-wrap items-center gap-2"
-            >
-              {subscriptions.length === 0 ? (
-                <p className="text-xs text-fg-45">还没有订阅，先去「订阅链接」建一条。</p>
-              ) : (
-                subscriptions.map((subscription) => {
-                  const active = subscription.id === selectedId;
-                  return (
-                    <Button
-                      key={subscription.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      tabIndex={active || !selectedId ? 0 : -1}
-                      size="sm"
-                      variant={active ? "secondary" : "ghost"}
-                      onClick={() => setSelectedId(subscription.id)}
-                      className={cn("max-w-full", active && "border-focus-ring")}
-                    >
-                      <span className="truncate">{subscription.name}</span>
-                    </Button>
-                  );
-                })
-              )}
-            </div>
+          {fixed ? null : subscriptions.length === 0 ? (
+            <p className="text-xs text-fg-45">还没有订阅，先去「订阅链接」建一条。</p>
+          ) : (
+            <SegmentedControl
+              label="选择订阅"
+              layoutGroupId="node-canvas-subscription"
+              options={subscriptionOptions}
+              activeId={selectedId ?? ""}
+              onSelect={setSelectedId}
+              className="flex-wrap"
+              optionClassName="max-w-[min(100%,14rem)]"
+            />
           )}
 
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
