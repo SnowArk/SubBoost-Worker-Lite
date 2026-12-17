@@ -89,6 +89,12 @@
     --success-note-fg: color-mix(in oklab, var(--color-green-200) 90%, transparent);
     --success-note-bg: color-mix(in oklab, var(--color-green-500) 12%, transparent);
     --success-note-border: color-mix(in oklab, var(--color-green-500) 32%, transparent);
+    /* 进度条填充令牌：成功、警告、失败三档 */
+    --bar-ok: var(--color-primary-500);
+    --bar-ok-accent: var(--color-indigo-400);
+    --bar-warn: var(--color-amber-500);
+    --bar-warn-accent: var(--color-amber-400);
+    --bar-error: var(--color-red-400);
     --primary-label-fg: var(--color-primary-300);
     --preview-node-count-fg: var(--color-primary-500);
     --preview-group-count-fg: var(--color-green-500);
@@ -374,6 +380,12 @@
     --success-note-fg: #166534;
     --success-note-bg: color-mix(in oklab, var(--color-green-500) 12%, transparent);
     --success-note-border: color-mix(in oklab, var(--color-green-500) 40%, transparent);
+    /* 进度条填充令牌：成功、警告、失败三档 */
+    --bar-ok: var(--color-primary-600);
+    --bar-ok-accent: var(--color-indigo-500);
+    --bar-warn: var(--color-amber-600);
+    --bar-warn-accent: var(--color-amber-500);
+    --bar-error: var(--color-red-500);
     --primary-label-fg: var(--color-primary-800);
     --preview-node-count-fg: #1d4ed8;
     --preview-group-count-fg: oklch(44.8% 0.119 151.328);
@@ -665,6 +677,11 @@
   --color-success-note-fg: var(--success-note-fg);
   --color-success-note-bg: var(--success-note-bg);
   --color-success-note-border: var(--success-note-border);
+  --color-bar-ok: var(--bar-ok);
+  --color-bar-ok-accent: var(--bar-ok-accent);
+  --color-bar-warn: var(--bar-warn);
+  --color-bar-warn-accent: var(--bar-warn-accent);
+  --color-bar-error: var(--bar-error);
   --color-primary-label-fg: var(--primary-label-fg);
   --color-preview-node-count-fg: var(--preview-node-count-fg);
   --color-preview-group-count-fg: var(--preview-group-count-fg);

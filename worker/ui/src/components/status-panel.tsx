@@ -11,6 +11,7 @@ import { GrowBar } from "@subboost/ui/motion/grow-bar";
 import { cn } from "@subboost/ui/lib/utils";
 import { useToast } from "@subboost/ui/components/ui/toaster";
 import { SortableHandle, SortableItem, SortableList } from "@subboost/ui/components/ui/sortable-list";
+import { isRefreshInProgressError } from "../lib/api-client";
 import { mergeReorder, orderRefreshEntries } from "../lib/order-entries";
 import { formatDateTime, formatDuration, formatRelativeTime } from "../lib/format";
 import { buildRefreshBoard, type RefreshEntry, type RefreshTone } from "../lib/refresh-board";
@@ -127,9 +128,16 @@ function EntryRow({
               aria-hidden="true"
               className={cn(
                 "h-1.5 w-1.5 shrink-0 rounded-full",
-                entry.pending || entry.skipped ? "bg-fg-35" : entry.ok ? "bg-emerald-400" : "bg-red-400"
+                entry.pending || entry.skipped
+                  ? "bg-fg-35"
+                  : entry.ok
+                    ? "bg-success-note-fg"
+                    : "bg-danger-note-fg"
               )}
             />
+            <span className="sr-only">
+              {entry.pending ? "尚未刷新" : entry.skipped ? "跳过" : entry.ok ? "成功" : "失败"}
+            </span>
             <span
               className={cn(
                 "min-w-0 flex-1 truncate text-sm",
@@ -317,9 +325,10 @@ export function StatusPanel({
       await onRefresh();
     } catch (err) {
       const message = err instanceof Error ? err.message : "刷新失败";
+      const refreshLocked = isRefreshInProgressError(err);
       toast({
-        variant: message.includes("刷新进行中") ? "warning" : "destructive",
-        title: message.includes("刷新进行中") ? "刷新进行中" : "刷新失败",
+        variant: refreshLocked ? "warning" : "destructive",
+        title: refreshLocked ? "刷新进行中" : "刷新失败",
         description: message,
       });
     }
@@ -333,9 +342,10 @@ export function StatusPanel({
       await handler(id);
     } catch (err) {
       const message = err instanceof Error ? err.message : "刷新失败";
+      const refreshLocked = isRefreshInProgressError(err);
       toast({
-        variant: message.includes("刷新进行中") ? "warning" : "destructive",
-        title: message.includes("刷新进行中") ? "刷新进行中" : "刷新失败",
+        variant: refreshLocked ? "warning" : "destructive",
+        title: refreshLocked ? "刷新进行中" : "刷新失败",
         description: message,
       });
     } finally {
@@ -417,10 +427,10 @@ export function StatusPanel({
                 count={board.totalNodes}
                 fillClassName={
                   board.tone === "error"
-                    ? "bg-red-400"
+                    ? "bg-bar-error"
                     : board.tone === "warn"
-                      ? "bg-gradient-to-r from-amber-500 to-amber-400"
-                      : "bg-gradient-to-r from-primary-500 to-indigo-400"
+                      ? "bg-gradient-to-r from-bar-warn to-bar-warn-accent"
+                      : "bg-gradient-to-r from-bar-ok to-bar-ok-accent"
                 }
               />
             </div>

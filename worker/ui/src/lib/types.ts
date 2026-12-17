@@ -158,6 +158,8 @@ export type AppState = {
   config: Record<string, unknown>;
   configIsDefault: boolean;
   status: StatusRecord | null;
+  /** 服务端当前是否有刷新任务在运行 */
+  refreshInProgress?: boolean;
   /** 「多久没成功刷新」判陈旧用的阈值；老版本 Worker 不返回 */
   statusStaleAfterMs?: number;
   /** 老版本 Worker 不返回这个字段，管理端按「未启用」处理 */

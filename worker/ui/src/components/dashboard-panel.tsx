@@ -409,9 +409,9 @@ export function DashboardPanel({
                             !item.enabled
                               ? "bg-fg-35"
                               : item.ok === false
-                                ? "animate-badge-pulse bg-red-400"
+                                ? "animate-badge-pulse bg-danger-note-fg"
                                 : item.ok === true
-                                  ? "bg-emerald-400"
+                                  ? "bg-success-note-fg"
                                   : "bg-fg-45"
                           )}
                         />
@@ -480,7 +480,7 @@ export function DashboardPanel({
 
       {warnings.length > 0 ? (
         <SpotlightCard
-          className="animate-rise border-amber-500/30 p-4 hover:border-warning-note-border sm:p-6"
+          className="animate-rise border-warning-note-border/70 p-4 hover:border-warning-note-border sm:p-6"
           glowColor="var(--glow-warning)"
         >
           <CardHeader className="flex flex-row items-center justify-between gap-4">

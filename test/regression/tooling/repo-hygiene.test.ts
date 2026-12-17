@@ -7,6 +7,10 @@ const hygiene = requireCjs("../../../scripts/check-repo-hygiene.cjs") as {
   extractKvNamespaceIds: (configText: string) => string[];
   findConcreteKvNamespaceId: (configText: string) => string | null;
   isSkippedFile: (relativePath: string) => boolean;
+  evaluateUntrackedSizes: (
+    entries: Array<{ path: string; sizeBytes: number }>,
+    limits?: { fileBytes?: number; totalBytes?: number },
+  ) => string[];
 };
 
 // 构造的测试值，故意模仿真实随机串的形态（不含任何真实密钥或资源 id）
@@ -94,5 +98,46 @@ describe("isSkippedFile", () => {
     expect(hygiene.isSkippedFile("worker/src/store.ts")).toBe(false);
     expect(hygiene.isSkippedFile("worker/README.md")).toBe(false);
     expect(hygiene.isSkippedFile(".dev.vars.example")).toBe(false);
+  });
+});
+
+describe("evaluateUntrackedSizes", () => {
+  const MB = 1024 * 1024;
+
+  it("体积都在上限内时返回空数组", () => {
+    expect(
+      hygiene.evaluateUntrackedSizes([
+        { path: "a.bin", sizeBytes: 1 * MB },
+        { path: "b.bin", sizeBytes: 2 * MB },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("单文件超过 5 MB 时报错，并指出路径、体积与处置方式", () => {
+    const findings = hygiene.evaluateUntrackedSizes([{ path: "v2rayN-windows-64/app.exe", sizeBytes: 6 * MB }]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toContain("v2rayN-windows-64/app.exe");
+    expect(findings[0]).toContain("6.0 MB");
+    expect(findings[0]).toContain(".gitignore");
+  });
+
+  it("单个文件都不超、但合计超过 50 MB 时也要拦", () => {
+    const entries = Array.from({ length: 12 }, (_, index) => ({
+      path: `chunk-${index}.bin`,
+      sizeBytes: 5 * MB,
+    }));
+    const findings = hygiene.evaluateUntrackedSizes(entries);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toContain("60.0 MB");
+    expect(findings[0]).toContain("12 个");
+  });
+
+  it("上限可注入，便于在其它仓库复用", () => {
+    expect(
+      hygiene.evaluateUntrackedSizes([{ path: "big.bin", sizeBytes: 100 }], {
+        fileBytes: 10,
+        totalBytes: 1000,
+      }),
+    ).toHaveLength(1);
   });
 });

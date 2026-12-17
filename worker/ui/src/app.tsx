@@ -1,8 +1,10 @@
 import * as React from "react";
 import { Activity, LayoutDashboard, Layers, Link2, LoaderCircle, Settings } from "lucide-react";
 import { Icon } from "@subboost/ui/components/ui/icon";
+import { Button } from "@subboost/ui/components/ui/button";
 import { ConfirmDialogHost, confirmDialog } from "@subboost/ui/components/ui/confirm-dialog";
 import { useToast } from "@subboost/ui/components/ui/toaster";
+import { latestUpdatedAt } from "@subboost/server-core/records/latest-updated-at";
 import { AppShell, type AppNavItem } from "./components/app-shell";
 import { ConfigPanel } from "./components/config-panel";
 import { DashboardPanel } from "./components/dashboard-panel";
@@ -12,8 +14,14 @@ import { SubscriptionsPanel, type SubscriptionUpdatePatch } from "./components/s
 import { DemoBanner } from "./components/demo-banner";
 import { TokenGate } from "./components/token-gate";
 import { clearAdminToken, readAdminToken, writeAdminToken } from "./lib/admin-token";
-import { createApiClient } from "./lib/api-client";
+import {
+  createApiClient,
+  getApiErrorStatus,
+  isRefreshInProgressError,
+  isTimeoutError,
+} from "./lib/api-client";
 import { isAbortError, useLatestRequest } from "./lib/use-latest-request";
+import { watchRefreshCompletion } from "./lib/refresh-watch";
 import {
   DEFAULT_CONFIG_SECTION,
   formatAppHash,
@@ -49,6 +57,7 @@ import { runPageTransition } from "./lib/view-transition";
 // 构建期常量（由 vite.config.ts 的 define 注入）。写成模块内的本地常量而
 // 不是跨文件导入，正式构建才能把它折叠成 false，进而摇掉演示分支与它的 chunk。
 const DEMO_MODE: boolean = __SUBBOOST_DEMO__;
+const REFRESH_REQUEST_TIMEOUT_MS = 120_000;
 
 type SubscriptionResponse = { subscription: AppState["subscriptions"][number] };
 /** `PUT /api/sources` 的响应：带回剔除失效绑定后的订阅，管理端据此立即更新卡片 */
@@ -361,6 +370,44 @@ export function App() {
     setStats(null);
   };
 
+  const watchRefresh = React.useCallback(
+    async (options?: { automatic?: boolean }): Promise<void> => {
+      const result = await watchRefreshCompletion({
+        poll: () => client.get<AppState>("/api/state"),
+        isRunning: (next) => next.refreshInProgress === true,
+        onState: (next) => setState(next),
+      });
+
+      if (!result.state) {
+        toast({
+          variant: "warning",
+          title: "暂时读不到刷新结果",
+          description: "状态接口连续失败，稍后回到本页会看到最终结果。",
+        });
+        return;
+      }
+      if (result.timedOut) {
+        toast({
+          variant: "warning",
+          title: "刷新仍在后台进行",
+          description: "等待超过 10 分钟仍未结束，稍后回到本页可看到最终结果。",
+        });
+        return;
+      }
+      if (result.state.status?.ok === false) {
+        toast({
+          variant: "destructive",
+          title: options?.automatic ? "自动刷新失败" : "刷新失败",
+          description: result.state.status.error ?? "刷新未成功，请到「刷新状态」页查看明细。",
+        });
+        return;
+      }
+      setDataVersion((current) => current + 1);
+      toast({ variant: "success", title: options?.automatic ? "已自动刷新" : "刷新完成" });
+    },
+    [client, toast]
+  );
+
   /**
    * 跑一轮刷新：抓取/解析全部启用的源，并重新生成订阅缓存。
    * `automatic` 只影响提示文案——自动刷新是保存后的收尾动作，不该读起来像用户手动点了一次。
@@ -370,7 +417,9 @@ export function App() {
     async (options?: { automatic?: boolean }): Promise<void> => {
       setRefreshing(true);
       try {
-        const result = await client.send<StatusResponse>("POST", "/api/refresh");
+        const result = await client.send<StatusResponse>("POST", "/api/refresh", undefined, {
+          timeoutMs: REFRESH_REQUEST_TIMEOUT_MS,
+        });
         setState((current) => (current ? { ...current, status: result.status } : current));
         // 刷新会改变仪表板的节点与告警聚合：数据版本 +1，仪表板页跟着重拉一次
         setDataVersion((current) => current + 1);
@@ -378,17 +427,25 @@ export function App() {
       } catch (err) {
         if (isAbortError(err)) return;
         const message = err instanceof Error ? err.message : "刷新失败";
-        const inProgress = message.includes("刷新进行中");
+        if (isTimeoutError(err) || isRefreshInProgressError(err)) {
+          toast({
+            variant: "warning",
+            title: "刷新仍在后台进行",
+            description: "完成后会自动更新，可继续其它操作。",
+          });
+          await watchRefresh(options);
+          return;
+        }
         toast({
-          variant: inProgress ? "warning" : "destructive",
-          title: inProgress ? "刷新进行中" : options?.automatic ? "自动刷新失败" : "刷新失败",
-          description: inProgress ? "上一轮刷新还没结束，稍后再保存一次即可补上。" : message,
+          variant: "destructive",
+          title: options?.automatic ? "自动刷新失败" : "刷新失败",
+          description: message,
         });
       } finally {
         setRefreshing(false);
       }
     },
-    [client, toast]
+    [client, toast, watchRefresh]
   );
 
   /**
@@ -402,7 +459,9 @@ export function App() {
           kind === "source"
             ? `/api/sources/${encodeURIComponent(id)}/refresh`
             : `/api/subscriptions/${encodeURIComponent(id)}/refresh`;
-        const result = await client.send<StatusResponse>("POST", path);
+        const result = await client.send<StatusResponse>("POST", path, undefined, {
+          timeoutMs: REFRESH_REQUEST_TIMEOUT_MS,
+        });
         setState((current) => (current ? { ...current, status: result.status } : current));
         setDataVersion((current) => current + 1);
         const entryStatus =
@@ -421,17 +480,25 @@ export function App() {
       } catch (err) {
         if (isAbortError(err)) return;
         const message = err instanceof Error ? err.message : "刷新失败";
-        const inProgress = message.includes("刷新进行中");
+        if (isTimeoutError(err) || isRefreshInProgressError(err)) {
+          toast({
+            variant: "warning",
+            title: "刷新仍在后台进行",
+            description: "完成后会自动更新，可继续其它操作。",
+          });
+          await watchRefresh();
+          return;
+        }
         toast({
-          variant: inProgress ? "warning" : "destructive",
-          title: inProgress ? "刷新进行中" : "刷新失败",
-          description: inProgress ? "上一轮刷新还没结束，请稍后再试。" : message,
+          variant: "destructive",
+          title: "刷新失败",
+          description: message,
         });
       } finally {
         setRefreshingTarget(null);
       }
     },
-    [client, toast]
+    [client, toast, watchRefresh]
   );
 
   const handleRefreshSource = React.useCallback(
@@ -472,8 +539,40 @@ export function App() {
     }
   }, [handleRefresh]);
 
-  const handleSaveSources = async (sources: SourceInput[]) => {
-    const result = await client.send<SaveSourcesResponse>("PUT", "/api/sources", { sources });
+  const handleWriteConflict = (err: unknown): void => {
+    if (getApiErrorStatus(err) !== 409) return;
+    toast({
+      variant: "warning",
+      title: "数据已变化",
+      description: "其他标签页刚刚修改过，已为你重新加载最新数据。",
+    });
+    void loadState().catch(() => {});
+  };
+
+  const subsBaseUpdatedAt = (): string => (state ? latestUpdatedAt(state.subscriptions) : "");
+
+  const sendSubscriptionWrite = async <T,>(
+    method: "POST" | "PATCH" | "DELETE",
+    path: string,
+    body?: unknown
+  ): Promise<T> => {
+    const baseUpdatedAt = subsBaseUpdatedAt();
+    const target = baseUpdatedAt
+      ? `${path}?baseUpdatedAt=${encodeURIComponent(baseUpdatedAt)}`
+      : path;
+    try {
+      return await client.send<T>(method, target, body);
+    } catch (err) {
+      handleWriteConflict(err);
+      throw err;
+    }
+  };
+
+  const commitSources = async (sources: SourceInput[], baseUpdatedAt: string): Promise<void> => {
+    const result = await client.send<SaveSourcesResponse>("PUT", "/api/sources", {
+      sources,
+      ...(baseUpdatedAt ? { baseUpdatedAt } : {}),
+    });
     // 响应带回最新 sources，以及剔除失效绑定后的 subscriptions：删掉源之后订阅卡片与
     // 「修改订阅」弹窗立即按现存源显示，不必再等一次整页刷新。仍然不回拉 /api/state
     // 与 /api/dashboard，一次保存还是 2 个请求。
@@ -488,6 +587,16 @@ export function App() {
     );
     // 保存后只补一轮刷新（节点快照与订阅缓存），一次保存共 2 个请求
     void autoRefreshAfterSave().catch(() => {});
+  };
+
+  const handleSaveSources = async (sources: SourceInput[]) => {
+    const baseUpdatedAt = state ? latestUpdatedAt(state.sources) : "";
+    try {
+      await commitSources(sources, baseUpdatedAt);
+    } catch (err) {
+      handleWriteConflict(err);
+      throw err;
+    }
   };
 
   const handleReorderSources = async (ids: string[]) => {
@@ -547,31 +656,46 @@ export function App() {
     sourceMode: SubscriptionSourceMode;
     chainIds: string[];
   }) => {
-    const result = await client.send<SubscriptionResponse>("POST", "/api/subscriptions", input);
-    setState((current) =>
-      current ? { ...current, subscriptions: [...current.subscriptions, result.subscription] } : current
-    );
+    const baseUpdatedAt = subsBaseUpdatedAt();
+    try {
+      const result = await client.send<SubscriptionResponse>("POST", "/api/subscriptions", {
+        ...input,
+        ...(baseUpdatedAt ? { baseUpdatedAt } : {}),
+      });
+      setState((current) =>
+        current ? { ...current, subscriptions: [...current.subscriptions, result.subscription] } : current
+      );
+    } catch (err) {
+      handleWriteConflict(err);
+      throw err;
+    }
   };
   const handleUpdateSubscription = async (id: string, patch: SubscriptionUpdatePatch) => {
-    const result = await client.send<SubscriptionResponse>(
-      "PATCH",
-      `/api/subscriptions/${encodeURIComponent(id)}`,
-      patch
-    );
-    setState((current) =>
-      current
-        ? {
-            ...current,
-            subscriptions: current.subscriptions.map((item) =>
-              item.id === id ? result.subscription : item
-            ),
-          }
-        : current
-    );
+    const baseUpdatedAt = subsBaseUpdatedAt();
+    try {
+      const result = await client.send<SubscriptionResponse>(
+        "PATCH",
+        `/api/subscriptions/${encodeURIComponent(id)}`,
+        { ...patch, ...(baseUpdatedAt ? { baseUpdatedAt } : {}) }
+      );
+      setState((current) =>
+        current
+          ? {
+              ...current,
+              subscriptions: current.subscriptions.map((item) =>
+                item.id === id ? result.subscription : item
+              ),
+            }
+          : current
+      );
+    } catch (err) {
+      handleWriteConflict(err);
+      throw err;
+    }
   };
 
   const handleRotateSubscription = async (id: string) => {
-    const result = await client.send<SubscriptionResponse>(
+    const result = await sendSubscriptionWrite<SubscriptionResponse>(
       "POST",
       `/api/subscriptions/${encodeURIComponent(id)}/rotate`
     );
@@ -589,7 +713,7 @@ export function App() {
 
   /** 短链与 token 链接指向同一条订阅；生成后按 id 替换该项，弹窗与列表立即刷新 */
   const handleCreateShortLink = async (id: string) => {
-    const result = await client.send<SubscriptionResponse>(
+    const result = await sendSubscriptionWrite<SubscriptionResponse>(
       "POST",
       `/api/subscriptions/${encodeURIComponent(id)}/short-link`
     );
@@ -606,7 +730,7 @@ export function App() {
   };
 
   const handleRevokeShortLink = async (id: string) => {
-    const result = await client.send<SubscriptionResponse>(
+    const result = await sendSubscriptionWrite<SubscriptionResponse>(
       "DELETE",
       `/api/subscriptions/${encodeURIComponent(id)}/short-link`
     );
@@ -624,7 +748,7 @@ export function App() {
 
   /** 轮换短链：旧短码立即失效，token 链接不变；弹窗与列表按 id 替换该项 */
   const handleRotateShortLink = async (id: string) => {
-    const result = await client.send<SubscriptionResponse>(
+    const result = await sendSubscriptionWrite<SubscriptionResponse>(
       "POST",
       `/api/subscriptions/${encodeURIComponent(id)}/short-link/rotate`
     );
@@ -641,7 +765,7 @@ export function App() {
   };
 
   const handleDeleteSubscription = async (id: string) => {
-    await client.send<void>("DELETE", `/api/subscriptions/${encodeURIComponent(id)}`);
+    await sendSubscriptionWrite<void>("DELETE", `/api/subscriptions/${encodeURIComponent(id)}`);
     setState((current) =>
       current
         ? { ...current, subscriptions: current.subscriptions.filter((item) => item.id !== id) }
@@ -783,7 +907,10 @@ export function App() {
           </>
         ) : (
           <div className="py-24 text-center text-fg-45">
-            {DEMO_MODE ? "演示数据加载失败，请刷新重试。" : "加载失败，请重新输入 token。"}
+            <p>{DEMO_MODE ? "演示数据加载失败，请刷新重试。" : "加载失败，请重新输入 token。"}</p>
+            <Button variant="secondary" className="mt-4" onClick={() => void loadState().catch(() => {})}>
+              重试
+            </Button>
           </div>
         )}
       </AppShell>

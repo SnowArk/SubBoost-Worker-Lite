@@ -90,11 +90,13 @@ const themeColorRules = [
   },
   {
     pattern: new RegExp(
-      BOUNDARY + VARIANT_PREFIX + String.raw`(?:text|placeholder)-(?:amber|red|emerald|green|yellow)-\d{2,3}\b`,
+      BOUNDARY +
+        VARIANT_PREFIX +
+        String.raw`(?:text|placeholder|bg|border(?:-[trblxy])?|from|via|to|ring|fill|stroke)-(?:amber|red|emerald|green|yellow)-\d{2,3}\b`,
       "g"
     ),
     prefix: "状态色直接写调色板：",
-    hint: "text-warning-note-fg / text-danger-note-fg / text-success-note-fg，或直接用 InlineNote / Badge 的 tone",
+    hint: "文字用 text-warning-note-fg / text-danger-note-fg / text-success-note-fg，填充与渐变用 bg-* / from-*（如 bg-success-note-fg、from-bar-ok），或直接用 InlineNote / Badge 的 tone",
     skipFileSuffixes: ["/components/ui/protocol-badge.tsx"],
   },
 ];

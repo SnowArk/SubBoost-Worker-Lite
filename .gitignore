@@ -29,3 +29,5 @@ worker/dist/
 .playwright-mcp/
 # Claude Code 会话导出（MB 级，含本机地址与 token）
 claudecode-session-*.json
+# 本机下载的第三方客户端目录，避免误提交进历史
+v2rayN-*/

@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { createApiClient } from "./api-client";
+import {
+  createApiClient,
+  getApiErrorCode,
+  getApiErrorStatus,
+  isRefreshInProgressError,
+  isTimeoutError,
+} from "./api-client";
 
 describe("createApiClient", () => {
   it("attaches the Bearer token and parses JSON", async () => {
@@ -179,5 +185,40 @@ describe("createApiClient", () => {
     });
 
     await expect(client.get("/api/state")).rejects.toThrow("请求超时");
+  });
+
+  it("supports per-request timeoutMs override and exposes TimeoutError helper", async () => {
+    const fetchImpl = vi.fn(() => new Promise<Response>(() => {}));
+    const client = createApiClient({
+      getToken: () => "t",
+      onUnauthorized: () => {},
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      timeoutMs: 5_000,
+    });
+
+    await expect(client.send("POST", "/api/refresh", undefined, { timeoutMs: 15 })).rejects.toSatisfy(
+      (err) => isTimeoutError(err) && err instanceof Error && err.message.includes("1 秒")
+    );
+  });
+
+  it("attaches HTTP status and error code on non-2xx responses", async () => {
+    const fetchImpl = vi.fn(async () =>
+      new Response(JSON.stringify({ error: "刷新进行中", code: "REFRESH_IN_PROGRESS" }), {
+        status: 409,
+        headers: { "content-type": "application/json" },
+      })
+    );
+    const client = createApiClient({
+      getToken: () => "t",
+      onUnauthorized: () => {},
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    await expect(client.send("POST", "/api/refresh")).rejects.toSatisfy(
+      (err) =>
+        getApiErrorStatus(err) === 409 &&
+        getApiErrorCode(err) === "REFRESH_IN_PROGRESS" &&
+        isRefreshInProgressError(err)
+    );
   });
 });

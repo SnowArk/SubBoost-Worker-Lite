@@ -61,7 +61,7 @@ packages/ui/src/        可复用能力：业务无关
 
 - 请求统一走 `lib/api-client.ts`：`Authorization`、`cache: "no-store"`、401 统一登出、
   错误信息统一用 `readApiErrorMessage` 解析。不要在组件里手搓 `fetch`。
-- 失败反馈用 `useToast()`，`role="alert"` 只用于表单内联校验错误。
+- 失败反馈用 `useToast()`，`role="alert"` 只用于表单内联校验错误。唯一例外是整页级的致命兜底（`components/app-error-boundary.tsx`），渲染崩溃时用户需要被立刻朗读提示。
 - 折叠/开关类局部状态留在面板内部；跨页面共享的状态（当前页、token、`AppState`）上提到 `App`。
 - 页面切换走 `App` 的 `navigate`，同时把滚动位置归零（`scrollTo({ top: 0, behavior: "auto" })`），
   否则「滚到半页点导航」看起来像没反应。

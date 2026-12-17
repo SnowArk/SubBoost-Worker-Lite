@@ -134,6 +134,49 @@ describe("public UI consistency checker", () => {
     expect(errors.at(-1)).toContain("UI consistency check failed with 11 finding(s).");
   });
 
+  it("状态色在填充、描边与渐变两端都拦得住", () => {
+    const badFile = writeSource(
+      "packages/components/palette-fill.tsx",
+      [
+        `export const A = () => <span className="bg-emerald-400 bg-red-400" />;`,
+        `export const B = () => <span className="from-amber-500 to-amber-400 border-amber-500/30" />;`,
+        `export const C = () => <span className="fill-red-400 stroke-emerald-400" />;`,
+      ].join("\n"),
+    );
+    const errors: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((message) => errors.push(String(message)));
+    process.exit = vi.fn((code?: string | number | null) => {
+      throw new Error("exit:" + code);
+    }) as never;
+
+    expect(() => runCheck([badFile])).toThrow("exit:1");
+    const output = errors.join("\n");
+    expect(output).toContain("bg-emerald-400");
+    expect(output).toContain("bg-red-400");
+    expect(output).toContain("from-amber-500");
+    expect(output).toContain("to-amber-400");
+    expect(output).toContain("border-amber-500");
+    expect(output).toContain("fill-red-400");
+    expect(output).toContain("stroke-emerald-400");
+    expect(output).toContain("状态色直接写调色板");
+  });
+
+  it("主题令牌与协议徽标白名单不被误拦", () => {
+    writeSource(
+      "packages/components/good-tokens.tsx",
+      `export const A = () => <span className="bg-success-note-fg border-warning-note-border bg-bar-error bg-gradient-to-r from-bar-ok to-bar-ok-accent" />;`,
+    );
+    writeSource(
+      "packages/components/ui/protocol-badge.tsx",
+      `export const A = () => <span className="bg-emerald-500/20 text-emerald-200" />;`,
+    );
+
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    runCheck();
+
+    expect(log).toHaveBeenCalledWith("UI consistency check passed (2 source files scanned).");
+  });
+
   it("accepts theme tokens, solid white on colored fills, and excluded roots", () => {
     writeSource(
       "packages/components/themed.tsx",

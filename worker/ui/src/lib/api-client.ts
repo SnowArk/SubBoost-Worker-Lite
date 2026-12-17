@@ -2,9 +2,10 @@ import { readApiErrorMessage } from "@subboost/ui/lib/utils";
 
 export type ApiMethod = "GET" | "PUT" | "POST" | "PATCH" | "DELETE";
 
-/** 单次请求的可选项：`signal` 用于组件卸载/切换请求时取消 */
+/** 单次请求的可选项：`signal` 用于取消请求，`timeoutMs` 覆盖本次请求超时 */
 export type ApiRequestOptions = {
   signal?: AbortSignal;
+  timeoutMs?: number;
 };
 
 export type ApiClient = {
@@ -39,6 +40,37 @@ export function isAbortError(error: unknown): boolean {
   );
 }
 
+/** 判断是否为超时错误 */
+export function isTimeoutError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    (error as { name?: unknown }).name === "TimeoutError"
+  );
+}
+
+export type ApiHttpError = Error & { status: number; code?: string };
+
+/** 读取错误对象上的 HTTP 状态码 */
+export function getApiErrorStatus(error: unknown): number | null {
+  if (typeof error !== "object" || error === null) return null;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === "number" ? status : null;
+}
+
+/** 读取错误对象上的业务错误码 */
+export function getApiErrorCode(error: unknown): string | null {
+  if (typeof error !== "object" || error === null) return null;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && code.length > 0 ? code : null;
+}
+
+/** 按状态码与错误码判断是否为刷新撞锁（409 REFRESH_IN_PROGRESS） */
+export function isRefreshInProgressError(error: unknown): boolean {
+  return getApiErrorStatus(error) === 409 && getApiErrorCode(error) === "REFRESH_IN_PROGRESS";
+}
+
 function createAbortError(): Error {
   const error = new Error("请求已取消");
   error.name = "AbortError";
@@ -48,12 +80,29 @@ function createAbortError(): Error {
 /** 超时文案按秒向上取整，20s 显示「20 秒」，短测试值也不会出现 0 秒 */
 function createTimeoutError(timeoutMs: number): Error {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
-  return new Error(`请求超时（${seconds} 秒），请检查网络后重试`);
+  const error = new Error(`请求超时（${seconds} 秒），请检查网络后重试`);
+  error.name = "TimeoutError";
+  return error;
+}
+
+function readApiErrorCode(bodyText: string): string | undefined {
+  if (!bodyText) return undefined;
+  try {
+    const data = JSON.parse(bodyText) as unknown;
+    if (typeof data !== "object" || data === null) return undefined;
+    const record = data as { code?: unknown; __code?: unknown };
+    for (const candidate of [record.code, record.__code]) {
+      if (typeof candidate === "string" && candidate) return candidate;
+    }
+  } catch {
+    // 非 JSON 响应没有可用错误码
+  }
+  return undefined;
 }
 
 export function createApiClient(options: ApiClientOptions): ApiClient {
   const fetchImpl = options.fetchImpl ?? fetch;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_API_TIMEOUT_MS;
+  const defaultTimeoutMs = options.timeoutMs ?? DEFAULT_API_TIMEOUT_MS;
 
   async function request<T>(
     method: string,
@@ -86,6 +135,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       throw createAbortError();
     }
 
+    const requestTimeoutMs = requestOptions?.timeoutMs ?? defaultTimeoutMs;
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // 超时用 Promise.race 兜底：即使某个 fetch 实现不响应 abort，也能按时给出可读错误
@@ -93,8 +143,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       timer = setTimeout(() => {
         timedOut = true;
         controller.abort();
-        reject(createTimeoutError(timeoutMs));
-      }, timeoutMs);
+        reject(createTimeoutError(requestTimeoutMs));
+      }, requestTimeoutMs);
     });
 
     try {
@@ -112,7 +162,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
 
       if (!response.ok) {
         if (response.status === 401) options.onUnauthorized();
-        throw new Error(await readApiErrorMessage(response, "请求失败"));
+        const bodyText = await response.clone().text().catch(() => "");
+        const error: ApiHttpError = Object.assign(
+          new Error(await readApiErrorMessage(response, "请求失败")),
+          { status: response.status }
+        );
+        const code = readApiErrorCode(bodyText);
+        if (code) error.code = code;
+        throw error;
       }
 
       if (response.status === 204) return undefined as T;
@@ -125,7 +182,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         throw new Error("服务器返回了无法解析的数据，请稍后重试");
       }
     } catch (error) {
-      if (timedOut) throw createTimeoutError(timeoutMs);
+      // 超时也会触发 controller.abort，必须先判定 timedOut 再判定 AbortError
+      if (timedOut) throw createTimeoutError(requestTimeoutMs);
       if (controller.signal.aborted) throw createAbortError();
       throw error;
     } finally {
