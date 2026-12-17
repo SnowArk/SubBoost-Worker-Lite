@@ -1,6 +1,6 @@
 {
   "name": "@subboost/worker",
-  "version": "1.26.0",
+  "version": "1.27.0",
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-only",
@@ -24,7 +24,7 @@
     "@cloudflare/workers-types": "^5.20261011.1",
     "@tailwindcss/vite": "^4.3.0",
     "@vitejs/plugin-react": "^6.1.2",
-    "vite": "^8.3.0",
+    "vite": "^8.3.7",
     "wrangler": "^4.165.0"
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "subboost-worker-lite",
-  "version": "1.26.0",
+  "version": "1.27.0",
   "license": "AGPL-3.0-only",
   "private": true,
   "engines": {
@@ -54,7 +54,7 @@
     "jsdom": "^30.1.3",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.73.0",
-    "vite": "^8.3.0",
+    "vite": "^8.3.7",
     "vitest": "^4.1.11"
   },
   "overrides": {
