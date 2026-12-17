@@ -40,6 +40,20 @@ export default defineConfig({
   build: {
     outDir: path.resolve(configDir, "../dist"),
     emptyOutDir: true,
+    // 按依赖拆分 chunk：React、Radix 与图标长缓存，qrcode 仅在打开分享弹窗时按需加载
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "react", test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/, priority: 30 },
+            { name: "radix", test: /node_modules[\\/]@radix-ui[\\/]/, priority: 20 },
+            { name: "dnd-kit", test: /node_modules[\\/]@dnd-kit[\\/]/, priority: 20 },
+            { name: "icons", test: /node_modules[\\/]lucide-react[\\/]/, priority: 25 },
+            { name: "qrcode", test: /node_modules[\\/]qrcode\.react[\\/]/, priority: 20 },
+          ],
+        },
+      },
+    },
   },
   server: {
     proxy: {

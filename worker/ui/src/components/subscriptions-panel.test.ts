@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import * as React from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -98,6 +100,22 @@ describe("SubscriptionsPanel 修改订阅的绑定源", () => {
       chainIds: [],
     monitorNodeIds: [],
     });
+  });
+
+  it("源被全部删除后，已存在的订阅仍然可见可操作（不再显示「请先添加源」空态）", () => {
+    render(
+      React.createElement(SubscriptionsPanel, {
+        state: { ...STATE, sources: [] },
+        onCreate: noopAsync,
+        onRotate: noopAsync,
+        onDelete: noopAsync,
+        onUpdate: noopAsync,
+      })
+    );
+
+    expect(screen.getByText("默认订阅")).toBeTruthy();
+    expect(screen.queryByText(/请先添加源/)).toBeNull();
+    expect(screen.getByRole("button", { name: "修改 默认订阅 的源" })).toBeTruthy();
   });
 
   it("没有残留源时不存在误导性提示", async () => {
@@ -273,5 +291,54 @@ describe("SubscriptionsPanel 订阅自己的生成配置", () => {
       monitorNodeIds: [],
       customConfigEnabled: false,
     });
+  });
+});
+
+describe("SubscriptionsPanel 首屏不加载分享弹窗", () => {
+  it("分享与 age 弹窗只在点开时才挂载", async () => {
+    render(
+      React.createElement(SubscriptionsPanel, {
+        state: STATE,
+        onCreate: noopAsync,
+        onRotate: noopAsync,
+        onDelete: noopAsync,
+      })
+    );
+
+    expect(screen.queryAllByRole("dialog")).toHaveLength(0);
+    expect(document.querySelector("canvas")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "分享 默认订阅 二维码" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(await screen.findByText(/链接等同于访问凭据/)).toBeTruthy();
+  });
+
+  it("age 弹窗同样按需加载", async () => {
+    render(
+      React.createElement(SubscriptionsPanel, {
+        state: STATE,
+        onCreate: noopAsync,
+        onRotate: noopAsync,
+        onDelete: noopAsync,
+      })
+    );
+
+    expect(screen.queryByText("age 加密订阅")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "默认订阅 的 age 加密订阅" }));
+    expect(await screen.findByText("age 加密订阅")).toBeTruthy();
+  });
+
+  it("分享 / age 弹窗保持动态 import，分包规则保留二维码独立 chunk", () => {
+    const panelSource = readFileSync(join(__dirname, "subscriptions-panel.tsx"), "utf8");
+    for (const mod of ["subscription-share-dialog", "subscription-age-dialog"]) {
+      expect(panelSource).not.toContain(`from "./${mod}"`);
+      expect(panelSource).toContain(`import("./${mod}")`);
+    }
+
+    const viteConfig = readFileSync(join(__dirname, "..", "..", "vite.config.ts"), "utf8");
+    expect(viteConfig).toContain("codeSplitting");
+    for (const group of ["react", "radix", "qrcode"]) {
+      expect(viteConfig).toContain(`name: "${group}"`);
+    }
   });
 });
