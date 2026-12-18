@@ -4,6 +4,7 @@ import {
   getEffectiveTestOptions,
   normalizeProxyChains,
 } from "./config-utils";
+import { nodeOrderEntry } from "./node-order";
 import { generateClashConfig } from "@subboost/core/generator";
 import type { ChainNodeRef, ClashConfig } from "@subboost/core/types/config";
 import { MAX_CHAIN_NODES } from "@subboost/core/types/config";
@@ -244,6 +245,24 @@ describe("subscription config utils", () => {
     expect(restored["proxy-groups"]?.find((group) => group.name === "Chain")).toMatchObject({
       proxies: ["Relay"],
     });
+  });
+
+  it("excludes manually disabledNodes alongside nodeNameFilter in generated output", () => {
+    const keepNode = node({ name: "HK 实验性 1", server: "198.51.100.1", port: 8388 });
+    const disableNode = node({ name: "JP 实验性 2", server: "198.51.100.2", port: 8389 });
+    const regexExcludedNode = node({ name: "US 普通 3", server: "198.51.100.3", port: 8390 });
+    const options = buildGenerateOptionsFromConfig(
+      {
+        nodeNameFilter: {
+          enabled: true,
+          includeRegexes: ["实验性"],
+          excludeRegexes: [],
+        },
+        disabledNodes: [nodeOrderEntry(disableNode)],
+      },
+      { nodes: [keepNode, disableNode, regexExcludedNode] }
+    );
+    expect(options.nodes.map((item) => item.name)).toEqual(["HK 实验性 1"]);
   });
 
   it("rejects invalid persisted node-name filters", () => {

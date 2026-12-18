@@ -73,9 +73,10 @@ export const CONFIG_FIELD_SPECS = {
   testInterval: { kind: "number", integer: true, min: 1, max: 86400 },
   autoSelectStrategy: { kind: "enum", values: AUTO_SELECT_STRATEGIES },
   template: { kind: "enum", values: TEMPLATES },
-  // 聚合与排序
+  // 聚合与节点管理
   proxyChains: { kind: "array" },
   nodeOrder: { kind: "string[]" },
+  disabledNodes: { kind: "string[]" },
   nodeNameFilter: { kind: "object" },
 } as const satisfies Record<string, ConfigFieldSpec>;
 

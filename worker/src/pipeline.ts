@@ -527,16 +527,19 @@ export async function generateSubscription(
     nodes,
     proxyChains: chains,
   });
+  const outputNodes = options.nodes;
+  if (outputNodes.length === 0) return { kind: "no-nodes" };
+
   const yaml = generateClashYaml(options);
   const info = aggregateUserInfo(targets, snapshots);
 
   const cache: CacheRecord = {
     subscriptionId: sub.id,
     yaml,
-    shareLinks: buildBase64Subscription(nodes).body,
-    v2raynLinks: buildV2rayNInnerSubscription(nodes).body,
+    shareLinks: buildBase64Subscription(outputNodes).body,
+    v2raynLinks: buildV2rayNInnerSubscription(outputNodes).body,
     contentHash: await sha256Hex(yaml),
-    nodeCount: nodes.length,
+    nodeCount: outputNodes.length,
     generatedAt: deps.now().toISOString(),
     // 与命中路径用同一个 digest 口径，否则刚生成的缓存下一次访问就判为不命中，
     // 每次请求都会重算一遍配置
@@ -548,7 +551,7 @@ export async function generateSubscription(
   };
   await store.putCache(cache);
   const inputCount = snapshots.reduce((sum, snapshot) => sum + (snapshot?.nodeCount ?? 0), 0);
-  return { kind: "ok", cache, info, filteredCount: Math.max(0, inputCount - nodes.length) };
+  return { kind: "ok", cache, info, filteredCount: Math.max(0, inputCount - outputNodes.length) };
 }
 
 
@@ -668,10 +671,25 @@ export async function previewConfig(
     })
   );
 
-  const generateOptions = buildGenerateOptionsFromConfig(normalizeConfigForGeneration(config), {
-    nodes,
-    proxyChains: chains,
-  });
+  let generateOptions: ReturnType<typeof buildGenerateOptionsFromConfig>;
+  try {
+    generateOptions = buildGenerateOptionsFromConfig(normalizeConfigForGeneration(config), {
+      nodes,
+      proxyChains: chains,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      error: sanitizeErrorMessage(err instanceof Error ? err.message : String(err), "节点筛选配置无效"),
+    };
+  }
+
+  if (nodes.length > 0 && generateOptions.nodes.length === 0) {
+    return {
+      ok: false,
+      error: "当前订阅经节点筛选或手动停用后没有剩余可用节点，请至少保留 1 个节点。",
+    };
+  }
 
   try {
     // 链解析放在生成流程里：必须与生成看同一批节点（已过滤、协议白名单、名字唯一化），
@@ -686,7 +704,7 @@ export async function previewConfig(
       preview: {
         sourceCount: targets.length,
         snapshotCount: snapshots.filter(Boolean).length,
-        nodeCount: nodes.length,
+        nodeCount: generateOptions.nodes.length,
         proxyGroupCount: clash["proxy-groups"]?.length ?? 0,
         ruleProviderCount: Object.keys(clash["rule-providers"] ?? {}).length,
         rules: clash.rules ?? [],

@@ -722,7 +722,7 @@ export function SubscriptionsPanel({
         {state.subscriptions.length > 0 && state.subscriptions.length <= 2 && !isFiltered ? (
           <div className="flex flex-col gap-2 rounded-xl border border-dashed border-ink/15 bg-ink/[0.02] px-4 py-3 text-xs text-fg-45 sm:flex-row sm:items-center sm:justify-between">
             <p className="leading-relaxed">
-              每条订阅都维护独立策略组、分流规则、节点排序与链式代理；可按设备或场景再建一条订阅，链接默认脱敏以防截图泄露。
+              每条订阅都维护独立策略组、分流规则、节点管理与链式代理；可按设备或场景再建一条订阅，链接默认脱敏以防截图泄露。
             </p>
             <Button
               type="button"

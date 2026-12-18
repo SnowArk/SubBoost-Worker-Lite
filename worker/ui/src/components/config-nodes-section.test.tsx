@@ -107,7 +107,7 @@ describe("节点排序画布", () => {
     expect(load).toHaveBeenCalledTimes(1);
     expect(load.mock.calls[0][0]).toBe("sub-1");
     expect(screen.queryByRole("tablist", { name: "选择订阅" })).toBeNull();
-    expect(screen.getByText("画布 · 订阅一")).toBeTruthy();
+    expect(screen.getByText("节点列表 · 订阅一")).toBeTruthy();
     expect(screen.getByText("日本 01")).toBeTruthy();
     expect(screen.getByText("已加载 2 个节点")).toBeTruthy();
 
@@ -249,8 +249,29 @@ describe("节点排序画布", () => {
     });
   });
 
+  it("支持逐节点启用停用、全部关闭/全部启用与搜索「仅启用匹配」写回 disabledNodes", async () => {
+    const onChange = vi.fn();
+    renderSection({ onChange });
+    await screen.findByText("香港 01");
+
+    // 停用单个节点写入 disabledNodes
+    fireEvent.click(screen.getByRole("switch", { name: "停用节点 香港 01" }));
+    expect(onChange).toHaveBeenCalledWith({ disabledNodes: [KEY_A] });
+
+    // 全部关闭写入所有节点
+    onChange.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "全部关闭" }));
+    expect(onChange).toHaveBeenCalledWith({ disabledNodes: [KEY_A, KEY_B] });
+
+    // 搜索「日本」后点击「仅启用匹配」，仅保留日本 01 并停用其余节点
+    onChange.mockClear();
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索节点" }), { target: { value: "日本" } });
+    fireEvent.click(screen.getByRole("button", { name: "仅启用匹配 (1)" }));
+    expect(onChange).toHaveBeenCalledWith({ disabledNodes: [KEY_A] });
+  });
+
   it("节点为空时给出空状态提示", async () => {
     renderSection({ load: async (id: string) => response(id, []) });
-    expect(await screen.findByText(/这条订阅还没有可排序的节点快照/u)).toBeTruthy();
+    expect(await screen.findByText(/这条订阅还没有可管理的节点快照/u)).toBeTruthy();
   });
 });

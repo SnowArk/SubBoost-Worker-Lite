@@ -131,3 +131,20 @@ export function applyNodeOrder<T extends ParsedNode>(nodes: T[], order: string[]
   });
   return out;
 }
+
+/**
+ * 过滤掉订阅级手动停用的节点（`config.disabledNodes`）。
+ *
+ * 条目格式与 `nodeOrder` 完全一致：普通节点按内容指纹命中，信息/监控节点按精确条目命中。
+ */
+export function filterDisabledNodes<T extends ParsedNode>(nodes: T[], disabled: readonly string[]): T[] {
+  if (disabled.length === 0 || nodes.length === 0) return nodes;
+  const disabledSet = new Set(disabled);
+  return nodes.filter((node) => {
+    const entry = nodeOrderEntry(node);
+    if (disabledSet.has(entry)) return false;
+    const key = nodeRenameKey(node);
+    if (disabledSet.has(key)) return false;
+    return true;
+  });
+}

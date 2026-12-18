@@ -65,7 +65,7 @@ export function ImportLinksSection({
       */}
       <p className="text-2xs leading-relaxed text-fg-45">
         客户端里的节点顺序由客户端自己决定：v2rayN 先导入标准分享链接、再导入内部格式节点，
-        更新订阅也不会重排已有条目，因此可能与「节点排序」画布不一致；YAML 订阅仍按画布顺序输出。
+        更新订阅也不会重排已有条目，因此可能与「节点管理」里的顺序不一致；YAML 订阅仍按节点列表顺序输出。
       </p>
     </div>
   );

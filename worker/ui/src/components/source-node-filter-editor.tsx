@@ -31,6 +31,9 @@ export type SourceNodeFilterEditorProps = {
   nodes?: NodeSummary[];
   loadingNodes?: boolean;
   nodesError?: string;
+  title?: string;
+  switchLabel?: string;
+  switchDescription?: string;
 };
 
 function parseRegexLines(text: string): string[] {
@@ -70,6 +73,9 @@ export function SourceNodeFilterEditor({
   nodes = [],
   loadingNodes = false,
   nodesError,
+  title = "节点筛选",
+  switchLabel = "启用源级节点筛选",
+  switchDescription = "按节点原始名称的正则保留或排除无用节点（例如流量/到期提示），不影响快照保存。",
 }: SourceNodeFilterEditorProps) {
   const [excludeText, setExcludeText] = React.useState(() => value.excludeRegexes.join("\n"));
   const [includeText, setIncludeText] = React.useState(() => (value.includeRegexes ?? []).join("\n"));
@@ -140,7 +146,7 @@ export function SourceNodeFilterEditor({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Icon icon={Filter} size="sm" className="text-fg-60" />
-          <span className="text-sm font-medium text-fg-80">节点筛选</span>
+          <span className="text-sm font-medium text-fg-80">{title}</span>
           {value.enabled && activeRuleCount > 0 ? (
             <Badge variant="secondary">{activeRuleCount} 条规则</Badge>
           ) : null}
@@ -149,8 +155,8 @@ export function SourceNodeFilterEditor({
 
       <SwitchField
         density="compact"
-        label="启用源级节点筛选"
-        description="按节点原始名称的正则保留或排除无用节点（例如流量/到期提示），不影响快照保存。"
+        label={switchLabel}
+        description={switchDescription}
         checked={value.enabled}
         onCheckedChange={(checked) => emit({ enabled: checked })}
       />

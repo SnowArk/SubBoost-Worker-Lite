@@ -21,6 +21,7 @@ import {
 import { stripImportedNodeControlFieldsFromList } from "@subboost/core/subscription/imported-node-controls";
 import { buildProxyProvidersFromConfig } from "@subboost/core/subscription/proxy-providers";
 import { resolveNodeNameFilter } from "@subboost/core/subscription/node-name-filter";
+import { filterDisabledNodes, normalizeNodeOrder } from "@subboost/core/subscription/node-order";
 import { ensureCustomRuleId, isCustomRuleType } from "@subboost/core/rules/custom-rule-utils";
 import { DEFAULT_SUBBOOST_CONFIG, buildDefaultUserConfig } from "@subboost/core/config/defaults";
 import { normalizeRuleModelFromConfig } from "@subboost/core/rules/rule-model";
@@ -423,7 +424,8 @@ export function buildGenerateOptionsFromConfig(
   const dialerProxyGroups = normalizeDialerProxyGroups(config.dialerProxyGroups);
   const proxyChains = opts.proxyChains ?? normalizeProxyChains(config.proxyChains);
   const proxyGroupOrder = normalizeProxyGroupOrder(config.proxyGroupOrder);
-  const effectiveNodes = resolveNodeNameFilter(opts.nodes, config.nodeNameFilter).effectiveNodes;
+  const regexFiltered = resolveNodeNameFilter(opts.nodes, config.nodeNameFilter).effectiveNodes;
+  const effectiveNodes = filterDisabledNodes(regexFiltered, normalizeNodeOrder(config.disabledNodes));
   const groupListeners = normalizeGroupListeners(config.groupListeners);
   const sanitizedNodes = stripImportedNodeControlFieldsFromList(effectiveNodes);
   const proxyGroupAdvanced = isRecord(config.proxyGroupAdvanced)

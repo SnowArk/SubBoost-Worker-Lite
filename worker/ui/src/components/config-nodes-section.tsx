@@ -1,6 +1,16 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { ArrowDownWideNarrow, ArrowLeftRight, Lock, RotateCcw, Search, Sparkles } from "lucide-react";
+import {
+  ArrowDownWideNarrow,
+  ArrowLeftRight,
+  Filter,
+  Lock,
+  RotateCcw,
+  Search,
+  Sparkles,
+} from "lucide-react";
+import { resolveNodeNameFilter } from "@subboost/core/subscription/node-name-filter";
+import type { ParsedNode } from "@subboost/core/types/node";
 import { Badge } from "@subboost/ui/components/ui/badge";
 import { Button } from "@subboost/ui/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@subboost/ui/components/ui/card";
@@ -12,7 +22,10 @@ import { Input } from "@subboost/ui/components/ui/input";
 import { ProtocolBadge } from "@subboost/ui/components/ui/protocol-badge";
 import { SortableGrid } from "@subboost/ui/components/ui/sortable-grid";
 import { SortableItem } from "@subboost/ui/components/ui/sortable-list";
+import { Switch } from "@subboost/ui/components/ui/switch";
 import { cn } from "@subboost/ui/lib/utils";
+import { DisclosureChevron } from "@subboost/ui/motion/disclosure-chevron";
+import { MotionReveal } from "@subboost/ui/motion/motion-list";
 import { SegmentedControl } from "@subboost/ui/motion/segmented-control";
 import {
   CANVAS_HEAVY_THRESHOLD,
@@ -23,18 +36,23 @@ import {
   canvasOrderToEntries,
   filterCanvasNodes,
   mergeOrderWithCanvas,
+  readDisabledNodes,
   readGridColumns,
   readAutoFill,
   readNodeOrder,
+  readSubscriptionNodeFilter,
   rebuildCanvasOrder,
   saveGridColumns,
   saveAutoFill,
   summarizeCanvasCoverage,
+  writeDisabledNodes,
   writeNodeOrder,
+  writeSubscriptionNodeFilter,
   type GridColumns,
 } from "../lib/node-order-editor";
 import type { ConfigRecord } from "../lib/rule-editor";
 import type { CanvasNodeSummary, SubscriptionDto, SubscriptionNodesResponse } from "../lib/types";
+import { SourceNodeFilterEditor } from "./source-node-filter-editor";
 
 export type ConfigNodesSectionProps = {
   config: ConfigRecord;
@@ -85,6 +103,9 @@ export function ConfigNodesSection({
   const selectedId = subscription.id;
   const savedOrder = React.useMemo(() => readNodeOrder(config), [config]);
   const savedSignature = savedOrder.join(",");
+  const disabledEntries = React.useMemo(() => readDisabledNodes(config), [config]);
+  const disabledSet = React.useMemo(() => new Set(disabledEntries), [disabledEntries]);
+  const nodeFilter = React.useMemo(() => readSubscriptionNodeFilter(config), [config]);
 
   const [columns, setColumns] = React.useState<GridColumns>(() => readGridColumns());
   // 「自动补位」是交互偏好，跟浏览器走、不进配置；没存过按开启处理
@@ -102,6 +123,8 @@ export function ConfigNodesSection({
     });
   };
   const [query, setQuery] = React.useState("");
+  const [statusFilter, setStatusFilter] = React.useState<"all" | "enabled" | "disabled">("all");
+  const [filterPanelOpen, setFilterPanelOpen] = React.useState(() => nodeFilter.enabled);
   const [highlightSourceId, setHighlightSourceId] = React.useState<string | null>(null);
   const [renderLimit, setRenderLimit] = React.useState(48);
   const [hoveredTooltip, setHoveredTooltip] = React.useState<{
@@ -171,9 +194,52 @@ export function ConfigNodesSection({
   }, [canvasOrder]);
   React.useEffect(() => {
     setRenderLimit(48);
-  }, [selectedId, query]);
+  }, [selectedId, query, statusFilter]);
 
-  const visibleNodes = React.useMemo(() => filterCanvasNodes(displayNodes, query), [displayNodes, query]);
+  const regexExcludedIds = React.useMemo(() => {
+    if (!nodeFilter.enabled || displayNodes.length === 0) return new Set<string>();
+    try {
+      const synthetic = displayNodes.map(
+        (node) =>
+          ({
+            name: node.originName || node.name,
+            type: node.type,
+            _originName: node.originName || node.name,
+            __canvasId: canvasNodeId(node),
+          }) as unknown as ParsedNode
+      );
+      const result = resolveNodeNameFilter(synthetic, nodeFilter);
+      const excluded = new Set<string>();
+      for (const item of result.excludedNodes) {
+        const id = (item as unknown as { __canvasId?: string }).__canvasId;
+        if (id) excluded.add(id);
+      }
+      return excluded;
+    } catch {
+      return new Set<string>();
+    }
+  }, [displayNodes, nodeFilter]);
+
+  const isManuallyDisabled = React.useCallback(
+    (node: CanvasNodeSummary) => disabledSet.has(canvasNodeId(node)) || disabledSet.has(node.key),
+    [disabledSet]
+  );
+
+  const isNodeEffectiveEnabled = React.useCallback(
+    (node: CanvasNodeSummary) => !regexExcludedIds.has(canvasNodeId(node)) && !isManuallyDisabled(node),
+    [regexExcludedIds, isManuallyDisabled]
+  );
+
+  const queryMatchedNodes = React.useMemo(
+    () => filterCanvasNodes(displayNodes, query),
+    [displayNodes, query]
+  );
+  const visibleNodes = React.useMemo(() => {
+    if (statusFilter === "all") return queryMatchedNodes;
+    return queryMatchedNodes.filter((node) =>
+      statusFilter === "enabled" ? isNodeEffectiveEnabled(node) : !isNodeEffectiveEnabled(node)
+    );
+  }, [queryMatchedNodes, statusFilter, isNodeEffectiveEnabled]);
   const renderedNodes = React.useMemo(
     () => visibleNodes.slice(0, renderLimit),
     [visibleNodes, renderLimit]
@@ -188,7 +254,86 @@ export function ConfigNodesSection({
     [displayNodes]
   );
   const proxyNodeCount = Math.max(0, actualLoadedCount - infoNodeCount);
+  const enabledCount = React.useMemo(
+    () => displayNodes.filter((node) => isNodeEffectiveEnabled(node)).length,
+    [displayNodes, isNodeEffectiveEnabled]
+  );
+  const disabledTotalCount = Math.max(0, actualLoadedCount - enabledCount);
+  const manualDisabledCount = React.useMemo(
+    () => displayNodes.filter((node) => !regexExcludedIds.has(canvasNodeId(node)) && isManuallyDisabled(node)).length,
+    [displayNodes, regexExcludedIds, isManuallyDisabled]
+  );
   const missingSnapshots = response?.sources.filter((source) => source.missingSnapshot).map((source) => source.name) ?? [];
+
+  const updateDisabledSet = React.useCallback(
+    (mutate: (next: Set<string>) => void) => {
+      const next = new Set(disabledEntries);
+      mutate(next);
+      onChange(writeDisabledNodes(config, Array.from(next)));
+    },
+    [disabledEntries, config, onChange]
+  );
+
+  const handleToggleNodeEnabled = React.useCallback(
+    (node: CanvasNodeSummary, checked: boolean) => {
+      const id = canvasNodeId(node);
+      updateDisabledSet((next) => {
+        if (checked) {
+          next.delete(id);
+          next.delete(node.key);
+        } else {
+          next.add(id);
+        }
+      });
+    },
+    [updateDisabledSet]
+  );
+
+  const handleEnableOnlyMatched = () => {
+    const matchedIds = new Set(queryMatchedNodes.map((node) => canvasNodeId(node)));
+    updateDisabledSet((next) => {
+      for (const node of displayNodes) {
+        const id = canvasNodeId(node);
+        if (matchedIds.has(id)) {
+          next.delete(id);
+          next.delete(node.key);
+        } else {
+          next.add(id);
+        }
+      }
+    });
+  };
+
+  const handleSetMatchedEnabled = (enabled: boolean) => {
+    updateDisabledSet((next) => {
+      for (const node of queryMatchedNodes) {
+        const id = canvasNodeId(node);
+        if (enabled) {
+          next.delete(id);
+          next.delete(node.key);
+        } else {
+          next.add(id);
+        }
+      }
+    });
+  };
+
+  const handleEnableAll = () => {
+    updateDisabledSet((next) => {
+      for (const node of displayNodes) {
+        next.delete(canvasNodeId(node));
+        next.delete(node.key);
+      }
+    });
+  };
+
+  const handleDisableAll = () => {
+    updateDisabledSet((next) => {
+      for (const node of displayNodes) {
+        next.add(canvasNodeId(node));
+      }
+    });
+  };
 
   const commitOrder = React.useCallback(
     (nextDisplayOrder: string[]) => {
@@ -228,7 +373,7 @@ export function ConfigNodesSection({
       title: "清除全部自定义顺序？",
       description:
         hiddenSaved > 0
-          ? `画布当前加载 ${loadedRefs.length} 个节点，另有 ${hiddenSaved} 个已保存的排序条目不在画布中。重置会把它们一起清掉，全部回到按源顺序，需要点保存才生效。`
+          ? `列表当前加载 ${loadedRefs.length} 个节点，另有 ${hiddenSaved} 个已保存的排序条目不在当前列表中。重置会把它们一起清掉，全部回到按源顺序，需要点保存才生效。`
           : "所有节点会回到按源顺序排列，需要点保存才生效。",
       confirmText: "重置",
       variant: "warning",
@@ -262,16 +407,76 @@ export function ConfigNodesSection({
     <div className="space-y-4 sm:space-y-6">
       <Card>
         <CardHeader className="space-y-1">
-          <CardTitle>节点排序</CardTitle>
+          <CardTitle>节点管理</CardTitle>
           <p className="text-xs leading-relaxed text-fg-45">
-            拖拽卡片决定节点的先后，保存后写进 <span className="font-mono text-2xs">proxies</span> 段与各组内的节点顺序，
-            客户端「排序=默认」看到的就是这份顺序。这里只排当前订阅的节点，顺序也只作用于它。
+            按当前订阅单独开关节点、配置正则批量筛选，并通过拖拽决定 <span className="font-mono text-2xs">proxies</span> 与各策略组的输出顺序；停用或排除的节点不会出现在订阅链接中。
           </p>
         </CardHeader>
         <CardContent className="space-y-3">
+          {/* 订阅级正则批量筛选（可折叠，不喧宾夺主） */}
+          <div className="rounded-xl border border-ink/10 bg-ink/[0.03]">
+            <button
+              type="button"
+              onClick={() => setFilterPanelOpen((open) => !open)}
+              aria-expanded={filterPanelOpen}
+              className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left"
+            >
+              <span className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+                <Icon icon={Filter} size="sm" className="text-fg-60" />
+                <span className="font-medium text-fg-80">订阅级正则筛选</span>
+                {nodeFilter.enabled ? (
+                  <Badge variant="secondary" className="tabular-nums">
+                    {`已启用 · 排除 ${regexExcludedIds.size} 个`}
+                  </Badge>
+                ) : (
+                  <span className="text-2xs text-fg-45">按名称自动只保留或排除（例如只保留「实验性」）</span>
+                )}
+              </span>
+              <DisclosureChevron open={filterPanelOpen} size="sm" className="shrink-0 text-fg-45" />
+            </button>
+            <MotionReveal open={filterPanelOpen}>
+              <div className="border-t border-ink/10 p-3">
+                <SourceNodeFilterEditor
+                  title="订阅级正则筛选"
+                  switchLabel="启用订阅级正则筛选"
+                  switchDescription="按节点原始名称的正则为当前订阅批量保留或排除节点（例如只保留「实验性」），不影响数据源快照和其他订阅。"
+                  value={nodeFilter}
+                  onChange={(next) => onChange(writeSubscriptionNodeFilter(config, next))}
+                  nodes={displayNodes}
+                  loadingNodes={state?.status === "loading"}
+                  nodesError={state?.status === "error" ? state.message : undefined}
+                />
+              </div>
+            </MotionReveal>
+          </div>
 
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1" role="group" aria-label="按启用状态筛选节点">
+                {(
+                  [
+                    { id: "all", label: "全部", count: actualLoadedCount },
+                    { id: "enabled", label: "已启用", count: enabledCount },
+                    { id: "disabled", label: "已停用", count: disabledTotalCount },
+                  ] as const
+                ).map((item) => {
+                  const active = statusFilter === item.id;
+                  return (
+                    <Button
+                      key={item.id}
+                      type="button"
+                      size="sm"
+                      variant={active ? "secondary" : "ghost"}
+                      aria-pressed={active}
+                      onClick={() => setStatusFilter(item.id)}
+                      className="h-8 gap-1.5 px-2.5 text-xs"
+                    >
+                      <span>{item.label}</span>
+                      <span className="text-2xs tabular-nums text-fg-45">{item.count}</span>
+                    </Button>
+                  );
+                })}
+              </div>
               <SegmentedControl
                 label="每行显示几个节点"
                 layoutGroupId="node-canvas-columns"
@@ -279,9 +484,6 @@ export function ConfigNodesSection({
                 activeId={String(columns)}
                 onSelect={changeColumns}
               />
-              <span className="text-2xs text-fg-35">
-                {narrow ? "窄屏固定 2 列" : "只影响显示，不影响保存的顺序"}
-              </span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative min-w-0">
@@ -296,6 +498,56 @@ export function ConfigNodesSection({
                   className="h-9 pl-8 text-xs sm:h-9"
                 />
               </div>
+              {query.trim() && queryMatchedNodes.length > 0 ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleEnableOnlyMatched}
+                    title="只保留当前搜索命中的节点，其余节点设为停用"
+                  >
+                    仅启用匹配 ({queryMatchedNodes.length})
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => handleSetMatchedEnabled(true)}
+                  >
+                    启用匹配
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => handleSetMatchedEnabled(false)}
+                  >
+                    关闭匹配
+                  </Button>
+                </>
+              ) : displayNodes.length > 0 ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={manualDisabledCount === 0}
+                    onClick={handleEnableAll}
+                  >
+                    全部启用
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={enabledCount === 0}
+                    onClick={handleDisableAll}
+                  >
+                    全部关闭
+                  </Button>
+                </>
+              ) : null}
               <Button
                 type="button"
                 variant="ghost"
@@ -348,26 +600,34 @@ export function ConfigNodesSection({
             <span className="tabular-nums">已加载 {actualLoadedCount} 个节点</span>
             {actualLoadedCount > 0 ? (
               <span className="tabular-nums text-2xs text-fg-45">
-                {infoNodeCount > 0
-                  ? `· ${proxyNodeCount} 个代理 · ${infoNodeCount} 个信息/公告`
-                  : "· 当前快照实际输出"}
+                {disabledTotalCount > 0
+                  ? `· 实际输出 ${enabledCount} 个 · 已停用/排除 ${disabledTotalCount} 个`
+                  : infoNodeCount > 0
+                    ? `· ${proxyNodeCount} 个代理 · ${infoNodeCount} 个信息/公告`
+                    : "· 全部启用"}
               </span>
             ) : null}
             {coverage.truncated > 0 ? (
               <span className="tabular-nums text-warning-note-fg">
-                · 另有 {coverage.truncated} 个超出画布上限，按源顺序排在末尾
+                · 另有 {coverage.truncated} 个超出列表上限，按源顺序排在末尾
               </span>
             ) : null}
           </p>
 
+          {actualLoadedCount > 0 && enabledCount === 0 ? (
+            <InlineNote tone="danger">
+              当前订阅的所有节点均已停用或被正则筛选排除，订阅将无法生成，请至少保留 1 个节点。
+            </InlineNote>
+          ) : null}
+
           {heavy ? (
             <InlineNote tone="warning">
-              画布上有 {loadedRefs.length} 个节点，拖拽可能掉帧；建议拆成多条订阅分别排。
+              当前列表有 {loadedRefs.length} 个节点，拖拽可能掉帧；建议拆成多条订阅分别管理。
             </InlineNote>
           ) : null}
           {missingSnapshots.length > 0 ? (
             <InlineNote tone="warning">
-              {missingSnapshots.join("、")} 暂无可用节点快照，画布与订阅输出都会缺这些节点；如源处于失败状态，请先到「数据源」检查链接配置后再重试刷新。
+              {missingSnapshots.join("、")} 暂无可用节点快照，节点列表与订阅输出都会缺这些节点；如源处于失败状态，请先到「数据源」检查链接配置后再重试刷新。
             </InlineNote>
           ) : null}
           {state?.status === "error" ? (
@@ -393,7 +653,7 @@ export function ConfigNodesSection({
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0">
-          <CardTitle className="text-sm">{`画布 · ${subscription.name}`}</CardTitle>
+          <CardTitle className="text-sm">{`节点列表 · ${subscription.name}`}</CardTitle>
           <div className="flex shrink-0 items-center gap-2">
             <p className="hidden text-2xs text-fg-35 sm:block">
               {autoFill
@@ -426,16 +686,24 @@ export function ConfigNodesSection({
           ) : state.status === "error" ? (
             <EmptyState>读取节点失败，按上面的提示重试。</EmptyState>
           ) : loadedNodes.length === 0 ? (
-            <EmptyState>这条订阅还没有可排序的节点快照。先去「源管理」刷新源，再回到这里。</EmptyState>
+            <EmptyState>这条订阅还没有可管理的节点快照。先去「数据源」刷新源，再回到这里。</EmptyState>
           ) : visibleNodes.length === 0 ? (
             <EmptyState
               action={
-                <Button type="button" variant="secondary" size="sm" onClick={() => setQuery("")}>
-                  清除搜索
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setQuery("");
+                    setStatusFilter("all");
+                  }}
+                >
+                  清除筛选
                 </Button>
               }
             >
-              没有匹配「{query}」的节点。
+              {query.trim() ? `没有匹配「${query.trim()}」的节点。` : "当前状态下没有节点。"}
             </EmptyState>
           ) : (
             <div className="stable-scrollbar max-h-[65dvh] overflow-y-auto pr-1">
@@ -457,10 +725,19 @@ export function ConfigNodesSection({
                   const index = orderIndexById.get(id) ?? -1;
                   const highlighted = highlightSourceId !== null && highlightSourceId === node.sourceId;
                   const locked = lockedKeys.has(id);
+                  const excludedByRule = regexExcludedIds.has(id);
+                  const manualDisabled = isManuallyDisabled(node);
+                  const effectiveEnabled = !excludedByRule && !manualDisabled;
                   // 锁定的卡片不参与交换，别用落点描边暗示它能换
                   const swapTarget = !autoFill && !locked && swapTargetKey === id;
                   const cardTitle = `${node.name}${node.renamed ? `（原名：${node.originName}）` : ""} · ${
-                    locked ? "已锁定位置，点击解锁" : "点击锁定位置，按住拖动排序"
+                    excludedByRule
+                      ? "已被正则筛选排除"
+                      : manualDisabled
+                        ? "已停用（不输出到订阅）"
+                        : locked
+                          ? "已锁定位置，点击解锁"
+                          : "点击锁定位置，按住拖动排序"
                   }`;
                   return (
                     <SortableItem
@@ -473,6 +750,7 @@ export function ConfigNodesSection({
                     >
                       <div
                         data-locked={locked ? "true" : undefined}
+                        data-node-disabled={!effectiveEnabled ? "true" : undefined}
                         title={cardTitle}
                         onMouseEnter={(event) => {
                           const rect = event.currentTarget.getBoundingClientRect();
@@ -492,22 +770,27 @@ export function ConfigNodesSection({
                         onMouseLeave={() => setHoveredTooltip(null)}
                         onPointerDown={() => setHoveredTooltip(null)}
                         className={cn(
-                          "group relative flex h-full flex-col gap-1.5 rounded-xl border bg-surface px-3 py-2.5",
+                          "group relative flex h-full flex-col gap-2 rounded-xl border bg-surface px-3 py-2.5",
                           "transition-colors duration-200 hover:border-card-border-hover",
-                          swapTarget
-                            ? "border-focus-ring bg-ink/5"
-                            : locked
-                              ? "border-dashed border-card-border-hover bg-ink/5"
-                              : node.infoNode
-                                ? "border-dashed border-ink/15 bg-ink/[0.03]"
-                                : highlighted
-                                  ? "border-card-border-hover bg-ink/5"
-                                  : "border-card-border"
+                          !effectiveEnabled
+                            ? "border-dashed border-ink/15 bg-ink/[0.02] opacity-75"
+                            : swapTarget
+                              ? "border-focus-ring bg-ink/5"
+                              : locked
+                                ? "border-dashed border-card-border-hover bg-ink/5"
+                                : node.infoNode
+                                  ? "border-dashed border-ink/15 bg-ink/[0.03]"
+                                  : highlighted
+                                    ? "border-card-border-hover bg-ink/5"
+                                    : "border-card-border"
                         )}
                       >
                         <div className="flex items-start gap-1.5">
                           <span
-                            className="min-w-0 flex-1 truncate text-xs font-medium text-fg"
+                            className={cn(
+                              "min-w-0 flex-1 truncate text-xs font-medium",
+                              effectiveEnabled ? "text-fg" : "text-fg-45 line-through"
+                            )}
                             title={node.renamed ? `${node.name}（原名：${node.originName}）` : node.name}
                           >
                             {node.name}
@@ -519,15 +802,42 @@ export function ConfigNodesSection({
                           ) : null}
                           <span className="shrink-0 text-2xs tabular-nums text-fg-45">{index + 1}</span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-1">
-                          <ProtocolBadge type={node.type} />
-                          {showSourceName && node.sourceName ? (
-                            <span className="truncate text-2xs text-fg-45" title={node.sourceName}>
-                              {node.sourceName}
-                            </span>
-                          ) : null}
-                          {node.infoNode ? <Badge variant="outline">信息</Badge> : null}
-                          {node.chainLanding ? <Badge variant="outline">链落地</Badge> : null}
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex min-w-0 flex-wrap items-center gap-1">
+                            <ProtocolBadge type={node.type} />
+                            {showSourceName && node.sourceName ? (
+                              <span className="truncate text-2xs text-fg-45" title={node.sourceName}>
+                                {node.sourceName}
+                              </span>
+                            ) : null}
+                            {excludedByRule ? (
+                              <Badge variant="outline" title="已被订阅级正则筛选排除">
+                                规则排除
+                              </Badge>
+                            ) : null}
+                            {node.infoNode ? <Badge variant="outline">信息</Badge> : null}
+                            {node.chainLanding ? <Badge variant="outline">链落地</Badge> : null}
+                          </div>
+                          {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- 隔离内部开关事件，避免冒泡触发卡片拖拽或锁定 */}
+                          <div
+                            className="shrink-0"
+                            onClick={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                          >
+                            <Switch
+                              aria-label={effectiveEnabled ? `停用节点 ${node.name}` : `启用节点 ${node.name}`}
+                              title={
+                                excludedByRule
+                                  ? "已被订阅级正则筛选规则排除，请在上方正则筛选中调整"
+                                  : effectiveEnabled
+                                    ? "当前已启用，点击停用（不输出到此订阅）"
+                                    : "当前已停用，点击重新启用"
+                              }
+                              checked={effectiveEnabled}
+                              disabled={excludedByRule}
+                              onCheckedChange={(checked) => handleToggleNodeEnabled(node, checked)}
+                            />
+                          </div>
                         </div>
                       </div>
                     </SortableItem>

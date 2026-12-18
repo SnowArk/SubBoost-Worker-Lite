@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.29.1" },
+  app: { name: "SubBoost Lite", version: "1.30.0" },
   sources: [
     {
       id: "s1",
@@ -92,7 +92,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.29.1");
+    expect(html).toContain("v1.30.0");
     expect(html).toContain("content");
   });
 
@@ -338,7 +338,7 @@ describe("admin UI rendering", () => {
     );
     // 顺序问题定位在客户端（v2rayN 两趟导入 + 不重排已有条目），这里守住那条说明
     expect(html).toContain("客户端里的节点顺序由客户端自己决定");
-    expect(html).toContain("YAML 订阅仍按画布顺序输出");
+    expect(html).toContain("YAML 订阅仍按节点列表顺序输出");
   });
 
   it("only shows the age block when the worker reports the capability", () => {

@@ -120,7 +120,7 @@ const SECTION_OPTIONS: Array<{ id: ConfigSection; label: string }> = [
   { id: "sources", label: "绑定源" },
   { id: "groups", label: "策略组" },
   { id: "rules", label: "分流规则" },
-  { id: "nodes", label: "节点排序" },
+  { id: "nodes", label: "节点管理" },
   { id: "chains", label: "链式代理" },
   { id: "advanced", label: "高级配置" },
 ];
@@ -129,7 +129,7 @@ const SECTION_LABELS: Record<ConfigSection, string> = {
   sources: "绑定源",
   groups: "策略组",
   rules: "分流规则",
-  nodes: "节点排序",
+  nodes: "节点管理",
   chains: "链式代理",
   advanced: "高级配置",
 };
@@ -238,7 +238,7 @@ export function ConfigPanel(props: ConfigPanelProps) {
       <Card>
         <CardHeader className="space-y-1">
           <CardTitle>订阅工作台</CardTitle>
-          <p className="text-xs text-fg-45">每条订阅维护各自独立的绑定源、策略组、分流规则、节点排序与基础配置。</p>
+          <p className="text-xs text-fg-45">每条订阅维护各自独立的绑定源、策略组、分流规则、节点管理与基础配置。</p>
         </CardHeader>
         <CardContent>
           <EmptyState icon={<Icon icon={Settings} size="xl" />}>
@@ -590,7 +590,7 @@ function ConfigEditor({
   const handleReset = async () => {
     const confirmed = await confirmDialog({
       title: "恢复内置默认配置？",
-      description: `${dirty ? "当前未保存的配置修改会被丢弃，" : ""}「${subscription.name}」的策略组、自定义规则、规则集、节点排序、链式代理与基础配置都会重置为内置默认值。此操作不可撤销。`,
+      description: `${dirty ? "当前未保存的配置修改会被丢弃，" : ""}「${subscription.name}」的策略组、自定义规则、规则集、节点管理、链式代理与基础配置都会重置为内置默认值。此操作不可撤销。`,
       confirmText: "恢复默认",
       variant: "destructive",
     });

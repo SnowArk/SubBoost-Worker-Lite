@@ -2,6 +2,11 @@ import {
   NODE_ORDER_ENTRY_SEPARATOR,
   isNodeOrderEntry,
 } from "@subboost/core/subscription/node-order";
+import {
+  DEFAULT_NODE_NAME_FILTER_CONFIG,
+  normalizeNodeNameFilterConfig,
+  type NodeNameFilterConfig,
+} from "@subboost/core/subscription/node-name-filter";
 import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
 import { REGION_PRESETS, detectNodeRegion } from "@subboost/core/proxy-group-advanced";
 import type { CanvasNodeSummary } from "./types";
@@ -21,6 +26,8 @@ import type { CanvasNodeSummary } from "./types";
  * 在顺序表里只有一个条目，逐卡排序保存后会整组回到源顺序。
  */
 export const NODE_ORDER_CONFIG_KEY = "nodeOrder";
+export const DISABLED_NODES_CONFIG_KEY = "disabledNodes";
+export const NODE_NAME_FILTER_CONFIG_KEY = "nodeNameFilter";
 
 /** 列数是纯显示偏好，跟浏览器走，不进配置 */
 export const GRID_COLUMNS_STORAGE_KEY = "subboost-node-grid-columns";
@@ -67,6 +74,57 @@ export function writeNodeOrder(
     return rest;
   }
   rest[NODE_ORDER_CONFIG_KEY] = next;
+  return rest;
+}
+
+export function readDisabledNodes(config: Record<string, unknown>): string[] {
+  return readEntryList(config[DISABLED_NODES_CONFIG_KEY]);
+}
+
+/** 写回订阅级手动停用节点表：空表删除字段，保持配置干净 */
+export function writeDisabledNodes(
+  config: Record<string, unknown>,
+  disabled: string[]
+): Record<string, unknown> {
+  const next = readEntryList(disabled);
+  const rest = { ...config };
+  if (next.length === 0) {
+    delete rest[DISABLED_NODES_CONFIG_KEY];
+    return rest;
+  }
+  rest[DISABLED_NODES_CONFIG_KEY] = next;
+  return rest;
+}
+
+export function readSubscriptionNodeFilter(config: Record<string, unknown>): NodeNameFilterConfig {
+  const raw = config[NODE_NAME_FILTER_CONFIG_KEY];
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...DEFAULT_NODE_NAME_FILTER_CONFIG, excludeRegexes: [] };
+  }
+  const normalized = normalizeNodeNameFilterConfig(raw);
+  const rec = raw as Record<string, unknown>;
+  return {
+    enabled: rec.enabled === true,
+    ...(normalized.includeRegexes?.length ? { includeRegexes: normalized.includeRegexes } : {}),
+    excludeRegexes: normalized.excludeRegexes,
+  };
+}
+
+export function writeSubscriptionNodeFilter(
+  config: Record<string, unknown>,
+  next: NodeNameFilterConfig
+): Record<string, unknown> {
+  const rest = { ...config };
+  const hasRules = next.excludeRegexes.length > 0 || (next.includeRegexes?.length ?? 0) > 0;
+  if (!next.enabled && !hasRules) {
+    delete rest[NODE_NAME_FILTER_CONFIG_KEY];
+    return rest;
+  }
+  rest[NODE_NAME_FILTER_CONFIG_KEY] = {
+    enabled: next.enabled,
+    ...(next.includeRegexes?.length ? { includeRegexes: next.includeRegexes } : {}),
+    excludeRegexes: next.excludeRegexes,
+  };
   return rest;
 }
 
