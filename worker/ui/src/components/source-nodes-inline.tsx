@@ -21,20 +21,22 @@ export const INLINE_NODE_PAGE = 30;
 
 export type SourceNodesInlineProps = {
   state: SourceNodesLoadState;
-  /** 重新读取该源的节点（刷新后快照可能已变化） */
+  /** 重新读取该源的节点（读取失败时重试，或就地刷新预览） */
   onRetry?: () => void;
+  /** 顶部是否显示就地重载图标；当外层行头已有单源刷新按钮时可关闭避免重复 */
+  showReload?: boolean;
   /** 跳到源管理页做改名等操作 */
   onOpenSourceManager?: () => void;
   emptyHint?: string;
 };
 
 /**
- * 只读的节点预览列表，供仪表板内联展开使用。
- * 改名仍走源管理页，这里只负责「看得见」。
+ * 只读的节点预览列表，供概览页内联展开使用。
  */
 export function SourceNodesInline({
   state,
   onRetry,
+  showReload = true,
   onOpenSourceManager,
   emptyHint = "还没有节点快照，先刷新一次即可看到节点。",
 }: SourceNodesInlineProps) {
@@ -80,12 +82,12 @@ export function SourceNodesInline({
           {data.nodeCount > nodes.length ? ` · 仅列出前 ${formatCount(nodes.length)} 个` : ""}
         </p>
         <div className="flex items-center gap-1">
-          {onOpenSourceManager ? (
+          {onOpenSourceManager && nodes.length > 0 ? (
             <Button type="button" variant="ghost" size="sm" onClick={onOpenSourceManager}>
               去改名
             </Button>
           ) : null}
-          {onRetry ? (
+          {onRetry && showReload ? (
             <IconButton label="重新读取节点" variant="ghost" onClick={onRetry}>
               <Icon icon={RefreshCw} />
             </IconButton>

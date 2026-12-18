@@ -136,17 +136,34 @@ export function ChangelogContent({ currentVersion }: ChangelogContentProps) {
   );
 }
 
+export type ChangelogDialogProps = {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  currentVersion?: string;
+};
+
+/** 受控更新日志弹窗：供全局系统菜单等入口复用 */
+export function ChangelogDialog({ open, onOpenChange, currentVersion }: ChangelogDialogProps) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-xl">
+        <DialogHeader className="pr-8">
+          <DialogTitle>更新日志</DialogTitle>
+          <DialogDescription>
+            只记录用户可见的改动；更早的版本见 GitHub 发布记录。
+          </DialogDescription>
+        </DialogHeader>
+        <ChangelogContent currentVersion={currentVersion} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export type ChangelogDialogButtonProps = {
   currentVersion?: string;
 };
 
-/**
- * 页头入口：刷新右侧的一个图标按钮。
- *
- * 只保留图标（不带文字）是页头空间的妥协：标题、版本徽章与刷新已经占满一行，
- * 按钮靠 `aria-label` 与 `title` 说明自己是什么，读屏与悬停都不会只剩一个问号。
- * 弹窗由 Radix Portal 挂到 body，不受吸顶工具条那条 fixed 层影响。
- */
+/** 独立的更新日志图标入口 */
 export function ChangelogDialogButton({ currentVersion }: ChangelogDialogButtonProps) {
   const [open, setOpen] = React.useState(false);
 
@@ -160,17 +177,7 @@ export function ChangelogDialogButton({ currentVersion }: ChangelogDialogButtonP
       >
         <Icon icon={History} />
       </IconButton>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-xl">
-          <DialogHeader className="pr-8">
-            <DialogTitle>更新日志</DialogTitle>
-            <DialogDescription>
-              只记录用户可见的改动；更早的版本见 GitHub 发布记录。
-            </DialogDescription>
-          </DialogHeader>
-          <ChangelogContent currentVersion={currentVersion} />
-        </DialogContent>
-      </Dialog>
+      <ChangelogDialog open={open} onOpenChange={setOpen} currentVersion={currentVersion} />
     </>
   );
 }

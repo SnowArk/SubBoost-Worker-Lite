@@ -35,17 +35,62 @@ export type VersionBadgeProps = {
   onDismiss?: (latestVersion: string) => void;
 };
 
+export type UpdateNoticeDialogProps = {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  version: string;
+  update: UpdateNotice | null;
+  onDismiss?: (latestVersion: string) => void;
+};
+
+/** 受控的新版本提示弹窗：供系统菜单与版本徽章共用 */
+export function UpdateNoticeDialog({
+  open,
+  onOpenChange,
+  version,
+  update,
+  onDismiss,
+}: UpdateNoticeDialogProps) {
+  if (!update) return null;
+  const dismiss = () => {
+    onDismiss?.(update.latestVersion);
+    onOpenChange(false);
+  };
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>发现新版本 v{update.latestVersion}</DialogTitle>
+          <DialogDescription>
+            当前运行的是 v{version}，仓库里已经发布了 v{update.latestVersion}。
+          </DialogDescription>
+        </DialogHeader>
+        <p className="text-xs leading-relaxed text-fg-45">
+          更新方式是重新拉取仓库并部署（推送即自动部署的实例从 GitHub 重新构建即可）。
+          忽略后只在出现更新的版本时再次提示。
+        </p>
+        <DialogFooter className="gap-2 sm:gap-2">
+          <Button variant="ghost" onClick={dismiss}>
+            忽略此版本
+          </Button>
+          <Button asChild>
+            <a href={update.releaseUrl} target="_blank" rel="noreferrer noopener">
+              <Icon icon={ExternalLink} />
+              前往 GitHub
+            </a>
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function VersionBadge({ version, update, onDismiss }: VersionBadgeProps) {
   const [open, setOpen] = React.useState(false);
 
   if (!update) {
     return <span className={BADGE_CLASS}>v{version}</span>;
   }
-
-  const dismiss = () => {
-    onDismiss?.(update.latestVersion);
-    setOpen(false);
-  };
 
   return (
     <>
@@ -67,31 +112,13 @@ export function VersionBadge({ version, update, onDismiss }: VersionBadgeProps) 
         />
       </button>
 
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>发现新版本 v{update.latestVersion}</DialogTitle>
-            <DialogDescription>
-              当前运行的是 v{version}，仓库里已经发布了 v{update.latestVersion}。
-            </DialogDescription>
-          </DialogHeader>
-          <p className="text-xs leading-relaxed text-fg-45">
-            更新方式是重新拉取仓库并部署（推送即自动部署的实例从 GitHub 重新构建即可）。
-            忽略后只在出现更新的版本时再次提示。
-          </p>
-          <DialogFooter className="gap-2 sm:gap-2">
-            <Button variant="ghost" onClick={dismiss}>
-              忽略此版本
-            </Button>
-            <Button asChild>
-              <a href={update.releaseUrl} target="_blank" rel="noreferrer noopener">
-                <Icon icon={ExternalLink} />
-                前往 GitHub
-              </a>
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <UpdateNoticeDialog
+        open={open}
+        onOpenChange={setOpen}
+        version={version}
+        update={update}
+        onDismiss={onDismiss}
+      />
     </>
   );
 }

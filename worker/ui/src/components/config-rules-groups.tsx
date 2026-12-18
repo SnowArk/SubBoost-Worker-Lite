@@ -4,7 +4,8 @@
  * 2. CustomProxyGroupsCard：管理用户自定义的代理组（如低倍率节点组、特定地区自动选择组）。
  */
 import * as React from "react";
-import { Plus, SlidersHorizontal, Trash2 } from "lucide-react";
+import { ChevronDown, LayoutTemplate, Plus, Search, SlidersHorizontal, Trash2 } from "lucide-react";
+import { ActionMenu, ActionMenuItem } from "@subboost/ui/components/ui/action-menu";
 import { Badge } from "@subboost/ui/components/ui/badge";
 import { Button } from "@subboost/ui/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@subboost/ui/components/ui/card";
@@ -12,6 +13,7 @@ import { EmptyState } from "@subboost/ui/components/ui/empty-state";
 import { Icon } from "@subboost/ui/components/ui/icon";
 import { IconButton } from "@subboost/ui/components/ui/icon-button";
 import { InlineNote } from "@subboost/ui/components/ui/inline-note";
+import { Input } from "@subboost/ui/components/ui/input";
 import { Switch } from "@subboost/ui/components/ui/switch";
 import { DisclosureChevron } from "@subboost/ui/motion/disclosure-chevron";
 import { MotionReveal } from "@subboost/ui/motion/motion-list";
@@ -54,10 +56,10 @@ import {
 } from "../lib/rule-editor";
 import { GROUP_TYPE_LABELS, GroupEditDialog, type GroupDialogSavePayload } from "./config-rules-group-dialog";
 
-const TEMPLATE_PRESETS: Array<{ id: TemplateType; label: string }> = [
-  { id: "minimal", label: "精简版 (7 组)" },
-  { id: "standard", label: "标准版 (14 组)" },
-  { id: "full", label: "完整版 (33 组)" },
+const TEMPLATE_PRESETS: Array<{ id: TemplateType; label: string; description: string }> = [
+  { id: "minimal", label: "精简版 (7 组)", description: "仅保留基础核心分组，轻量简洁" },
+  { id: "standard", label: "标准版 (14 组)", description: "覆盖主流服务与常用地区分组" },
+  { id: "full", label: "完整版 (33 组)", description: "启用全部内置分流代理组" },
 ];
 
 function summarizeAdvanced(groupType: ProxyGroupGroupType, advanced?: ProxyGroupAdvancedConfig): string[] {
@@ -113,10 +115,24 @@ export function BuiltinProxyGroupsCard({
   const [expandedCategories, setExpandedCategories] = React.useState<Set<string>>(() => new Set(["core", "service"]));
   const [expandedRulesModuleId, setExpandedRulesModuleId] = React.useState<string | null>(null);
   const [editingModule, setEditingModule] = React.useState<ProxyGroupModule | null>(null);
+  const [groupQuery, setGroupQuery] = React.useState("");
+
+  const normalizedGroupQuery = groupQuery.trim().toLowerCase();
 
   const modulesByCategory = React.useMemo(() => {
     const grouped = new Map<string, ProxyGroupModule[]>();
     for (const mod of PROXY_GROUP_MODULES) {
+      if (normalizedGroupQuery) {
+        const displayName = resolveModuleName(mod.id, overrides).toLowerCase();
+        const desc = mod.description.toLowerCase();
+        if (
+          !displayName.includes(normalizedGroupQuery) &&
+          !mod.name.toLowerCase().includes(normalizedGroupQuery) &&
+          !desc.includes(normalizedGroupQuery)
+        ) {
+          continue;
+        }
+      }
       grouped.set(mod.category, [...(grouped.get(mod.category) ?? []), mod]);
     }
     return Object.entries(CATEGORY_INFO)
@@ -127,7 +143,7 @@ export function BuiltinProxyGroupsCard({
         label: info.name,
         modules: grouped.get(category) ?? [],
       }));
-  }, []);
+  }, [normalizedGroupQuery, overrides]);
 
   const toggleCategory = (category: string) => {
     setExpandedCategories((current) => {
@@ -155,29 +171,75 @@ export function BuiltinProxyGroupsCard({
       <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
         <div className="space-y-1">
           <CardTitle>
-            <span className="flex items-center gap-2">
-              分流代理组
+            <span className="flex flex-wrap items-center gap-2">
+              内置分流代理组
               <Badge variant="secondary" className="tabular-nums">
-                {`${enabledSet.size}/${PROXY_GROUP_MODULES.length}`}
+                {`已启用 ${enabledSet.size}/${PROXY_GROUP_MODULES.length}`}
               </Badge>
             </span>
           </CardTitle>
           <p className="text-xs leading-relaxed text-fg-45">
-            {`按需开关内置分流代理组，可一键套用预设模板、重命名或修改每组内置规则的分流去向。`}
+            按需自由开关或重命名内置分流代理组；也可以通过「应用模板」快速套用一套常用初始组合。
           </p>
         </div>
-        <div className="flex flex-wrap gap-1.5">
-          {TEMPLATE_PRESETS.map((preset) => (
-            <Button
-              key={preset.id}
-              type="button"
-              size="sm"
-              variant={activePreset === preset.id ? "default" : "secondary"}
-              onClick={() => onChange(applyTemplatePreset(config, preset.id))}
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="relative min-w-0 sm:w-52">
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-35"
             >
-              {preset.label}
-            </Button>
-          ))}
+              <Icon icon={Search} size="sm" />
+            </span>
+            <Input
+              value={groupQuery}
+              onChange={(event) => setGroupQuery(event.target.value)}
+              placeholder="搜索代理组…"
+              aria-label="搜索内置代理组"
+              className="h-9 pl-8 text-base sm:text-xs"
+            />
+          </div>
+          <ActionMenu
+            label="应用代理组模板"
+            panelClassName="min-w-[16rem]"
+            trigger={({ ref, open, menuId, onClick }) => (
+              <Button
+                ref={ref}
+                type="button"
+                variant="secondary"
+                size="sm"
+                aria-haspopup="menu"
+                aria-expanded={open}
+                aria-controls={open ? menuId : undefined}
+                onClick={onClick}
+                className="w-full shrink-0 sm:w-auto"
+              >
+                <Icon icon={LayoutTemplate} />
+                应用模板
+                <Icon icon={ChevronDown} size="xs" className="text-fg-45" />
+              </Button>
+            )}
+          >
+            <div className="px-2.5 py-1.5 text-2xs text-fg-45">
+              套用模板会覆盖当前分组启停勾选，保存前可放弃。
+            </div>
+            {TEMPLATE_PRESETS.map((preset) => (
+              <ActionMenuItem
+                key={preset.id}
+                onSelect={() => onChange(applyTemplatePreset(config, preset.id))}
+                className="flex-col items-start gap-0.5 py-2"
+              >
+                <span className="flex w-full items-center justify-between gap-2 text-sm font-medium text-fg">
+                  <span>{preset.label}</span>
+                  {activePreset === preset.id ? (
+                    <Badge variant="secondary" className="text-2xs">
+                      当前匹配
+                    </Badge>
+                  ) : null}
+                </span>
+                <span className="text-2xs text-fg-45">{preset.description}</span>
+              </ActionMenuItem>
+            ))}
+          </ActionMenu>
         </div>
       </CardHeader>
 
@@ -188,10 +250,13 @@ export function BuiltinProxyGroupsCard({
           </InlineNote>
         )}
 
-        {modulesByCategory.map(({ category, label, modules }) => {
-          const isOpen = expandedCategories.has(category);
-          const enabledCount = modules.filter((mod) => enabledSet.has(mod.id)).length;
-          return (
+        {modulesByCategory.length === 0 ? (
+          <EmptyState>没有匹配「{groupQuery}」的内置代理组。</EmptyState>
+        ) : (
+          modulesByCategory.map(({ category, label, modules }) => {
+            const isOpen = normalizedGroupQuery.length > 0 || expandedCategories.has(category);
+            const enabledCount = modules.filter((mod) => enabledSet.has(mod.id)).length;
+            return (
             <div key={category} className="rounded-xl border border-ink/10 bg-ink/5">
               <button
                 type="button"
@@ -390,8 +455,9 @@ export function BuiltinProxyGroupsCard({
                 </div>
               </MotionReveal>
             </div>
-          );
-        })}
+            );
+          })
+        )}
       </CardContent>
 
       <GroupEditDialog

@@ -292,46 +292,40 @@ describe("无障碍基线", () => {
     await screen.findByText("示例源 A");
 
     const nav = screen.getByRole("tablist", { name: "主导航" });
-    const active = within(nav).getByRole("tab", { name: /源管理/ });
+    const active = within(nav).getByRole("tab", { name: /数据源/ });
     expect(active.getAttribute("tabindex")).toBe("0");
-    expect(within(nav).getByRole("tab", { name: /仪表板/ }).getAttribute("tabindex")).toBe("-1");
+    expect(within(nav).getByRole("tab", { name: /概览/ }).getAttribute("tabindex")).toBe("-1");
 
     fireEvent.keyDown(active, { key: "ArrowRight" });
     await waitFor(() => expect(window.location.hash).toBe("#/subscriptions"));
   });
 });
 
-/**
- * 回归：删掉源之后管理端只更新了 sources，订阅里的旧 sourceIds 一直留着，
- * 「修改订阅」弹窗就持续提示「该订阅原本还挂着 1 个已被删除的源」，要整页刷新才消失。
- * 现在保存源的响应带回剔除后的订阅，卡片与弹窗立即按现存源显示。
- */
 describe("删除源后订阅绑定立即同步", () => {
-  it("按保存响应里的订阅更新，修改订阅时不再提示已被删除的源", async () => {
+  it("按保存响应里的订阅更新，工作台绑定源里不再提示已被删除的源", async () => {
     stubApi({ state: TWO_SOURCE_STATE });
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "删除 示例源 A" }));
+    fireEvent.click(await screen.findByRole("button", { name: "更多操作（示例源 A）" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除源" }));
     const confirm = await screen.findByRole("dialog");
     fireEvent.click(within(confirm).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(screen.queryByText("示例源 A")).toBeNull());
 
-    // 切到「订阅配置」：不需要刷新页面，绑定已经按保存响应同步更新
-    fireEvent.click(screen.getAllByRole("tab", { name: /订阅配置/u })[0]);
+    fireEvent.click(screen.getAllByRole("tab", { name: /订阅/u })[0]);
     fireEvent.click(await screen.findByRole("button", { name: "更多操作（默认订阅）" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "修改名称与源" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "修改名称与绑定源" }));
 
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).queryByText(/已被删除的源/u)).toBeNull();
-    // 仍然存在的源保持勾选，用户看到的绑定与后端一致
+    expect(await screen.findByText("基础信息与绑定源")).toBeTruthy();
+    expect(screen.queryByText(/已被删除的源/u)).toBeNull();
     expect(
-      within(dialog).getByRole("button", { name: /示例源 B/u }).getAttribute("aria-pressed")
+      screen.getByRole("button", { name: /示例源 B/u }).getAttribute("aria-pressed")
     ).toBe("true");
   });
 });
 
-describe("刷新状态页面单独刷新与全部刷新", () => {
-  it("支持单独刷新源和订阅，并将页卡右上角按钮命名为全部刷新", async () => {
+describe("概览页整合的刷新明细与单项刷新", () => {
+  it("旧 #/status 路由平滑映射到概览页，并支持单独刷新源和订阅", async () => {
     window.location.hash = "#/status";
     const api = stubApi({ state: { ...STATE, status: REFRESHED_STATUS } });
     render(
@@ -341,42 +335,40 @@ describe("刷新状态页面单独刷新与全部刷新", () => {
       </>
     );
 
-    expect(await screen.findByRole("button", { name: "全部刷新" })).toBeTruthy();
+    expect(await screen.findByText("最近刷新明细")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "刷新源 示例源 A" }));
     await waitFor(() =>
       expect(api.calls).toContainEqual({ method: "POST", path: "/api/sources/s1/refresh" })
     );
-    await waitFor(() => expect(screen.getByText("已获取到 5 个节点")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("5 节点")).toBeTruthy());
 
+    fireEvent.click(screen.getByRole("tab", { name: /订阅 \(1\)/ }));
     fireEvent.click(screen.getByRole("button", { name: "刷新订阅 默认订阅" }));
     await waitFor(() =>
       expect(api.calls).toContainEqual({ method: "POST", path: "/api/subscriptions/sub1/refresh" })
     );
-    await waitFor(() => expect(screen.getByText("已写入 6 个节点，1 个已过滤")).toBeTruthy());
-
-    fireEvent.click(screen.getByRole("button", { name: "全部刷新" }));
-    await waitFor(() => expect(api.refreshes()).toHaveLength(1));
+    await waitFor(() => expect(screen.getByText("已写入 6 节点（过滤 1）")).toBeTruthy());
   });
 });
 
-describe("订阅独立的输出配置", () => {
-  it("主导航不再包含独立的「生成配置」Tab，进入订阅输出配置后仍高亮「订阅配置」并支持返回", async () => {
+describe("订阅工作台", () => {
+  it("主导航精简为 3 项，进入订阅工作台后仍高亮「订阅」并支持返回", async () => {
     window.location.hash = "#/subscriptions";
     stubApi();
     render(<App />);
     const nav = await screen.findByRole("tablist", { name: "主导航" });
-    expect(within(nav).queryByRole("tab", { name: /生成配置/u })).toBeNull();
-    expect(within(nav).getByRole("tab", { name: /订阅配置/u })).toBeTruthy();
+    expect(within(nav).queryByRole("tab", { name: /刷新状态/u })).toBeNull();
+    expect(within(nav).getByRole("tab", { name: /订阅/u })).toBeTruthy();
 
     fireEvent.click(await screen.findByRole("button", { name: "编辑 默认订阅 的输出配置" }));
 
-    await waitFor(() => expect(window.location.hash).toBe("#/config/rules/sub1"));
-    expect(await screen.findByText("「默认订阅」的输出配置")).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "规则" })).toBeTruthy();
-    expect(within(nav).getByRole("tab", { name: /订阅配置/u }).getAttribute("aria-selected")).toBe("true");
+    await waitFor(() => expect(window.location.hash).toBe("#/subscriptions/sub1/groups"));
+    expect(await screen.findByRole("tab", { name: "策略组" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "分流规则" })).toBeTruthy();
+    expect(within(nav).getByRole("tab", { name: /订阅/u }).getAttribute("aria-selected")).toBe("true");
 
-    fireEvent.click(screen.getByRole("button", { name: "返回订阅列表" }));
+    fireEvent.click(screen.getByRole("button", { name: "订阅列表" }));
     await waitFor(() => expect(window.location.hash).toBe("#/subscriptions"));
   });
 
@@ -389,12 +381,11 @@ describe("订阅独立的输出配置", () => {
       name: "国内 IP 规则跳过 DNS 解析（no-resolve）",
     });
     fireEvent.click(cnIpSwitch);
-    fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
 
     await waitFor(() =>
       expect(api.calls).toContainEqual({ method: "PUT", path: "/api/subscriptions/sub1/config" })
     );
     expect(api.calls.filter((call) => call.path === "/api/config")).toHaveLength(0);
-    await waitFor(() => expect(screen.getByText("已保存独立配置")).toBeTruthy());
   });
 });

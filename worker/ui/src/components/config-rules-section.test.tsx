@@ -3,6 +3,7 @@ import * as React from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildDefaultUserConfig } from "@subboost/core/config/defaults";
+import { ConfigGroupsSection } from "./config-groups-section";
 import { ConfigRulesSection } from "./config-rules-section";
 import type { SourceDto, SourceNodesResponse } from "../lib/types";
 
@@ -10,28 +11,38 @@ const BASE = buildDefaultUserConfig("standard") as unknown as Record<string, unk
 
 type Config = Record<string, unknown>;
 
-/** 受控包装：把 onChange 的结果写回 props，支持连续交互 */
+/** 受控包装：按分区分别渲染策略组或分流规则，支持连续交互 */
 function Harness({
   initial,
+  section = "rules",
   sources,
   onLoadNodes,
   onChange,
 }: {
   initial: Config;
+  section?: "groups" | "rules";
   sources?: SourceDto[];
   onLoadNodes?: (sourceId: string) => Promise<SourceNodesResponse>;
   onChange: (next: Config) => void;
 }) {
   const [config, setConfig] = React.useState(initial);
-  return (
+  const handleChange = (next: Config) => {
+    setConfig(next);
+    onChange(next);
+  };
+  return section === "groups" ? (
+    <ConfigGroupsSection
+      config={config}
+      sources={sources}
+      onLoadNodes={onLoadNodes}
+      onChange={handleChange}
+    />
+  ) : (
     <ConfigRulesSection
       config={config}
       sources={sources}
       onLoadNodes={onLoadNodes}
-      onChange={(next) => {
-        setConfig(next);
-        onChange(next);
-      }}
+      onChange={handleChange}
     />
   );
 }
@@ -39,6 +50,7 @@ function Harness({
 function renderSection(
   overrides: Config = {},
   extras: {
+    section?: "groups" | "rules";
     sources?: SourceDto[];
     onLoadNodes?: (sourceId: string) => Promise<SourceNodesResponse>;
   } = {}
@@ -47,6 +59,7 @@ function renderSection(
   const view = render(
     <Harness
       initial={{ ...BASE, ...overrides }}
+      section={extras.section ?? "rules"}
       sources={extras.sources}
       onLoadNodes={extras.onLoadNodes}
       onChange={onChange}
@@ -123,7 +136,7 @@ describe("规则模式与规则集基础设置", () => {
   });
 
   it("测速分组按需测速默认关闭，打开后写入 urlTestLazy", () => {
-    const { onChange } = renderSection();
+    const { onChange } = renderSection({}, { section: "groups" });
     const switchControl = screen.getByRole("switch", { name: "测速分组只在被使用时测速（lazy）" });
     expect(switchControl.getAttribute("aria-checked")).toBe("false");
 
@@ -132,7 +145,7 @@ describe("规则模式与规则集基础设置", () => {
   });
 
   it("测速切换容差默认不写入，输入正整数后写入，清空或填 0 时删除该字段", () => {
-    const { onChange } = renderSection();
+    const { onChange } = renderSection({}, { section: "groups" });
     const input = screen.getByLabelText("测速切换容差") as HTMLInputElement;
     expect(input.value).toBe("");
 
@@ -147,7 +160,7 @@ describe("规则模式与规则集基础设置", () => {
   });
 
   it("已保存的测速切换容差会回显在输入框里", () => {
-    renderSection({ urlTestTolerance: 50 });
+    renderSection({ urlTestTolerance: 50 }, { section: "groups" });
     expect((screen.getByLabelText("测速切换容差") as HTMLInputElement).value).toBe("50");
   });
 
@@ -177,17 +190,19 @@ describe("规则模式与规则集基础设置", () => {
 });
 
 describe("36 个分流代理组与模板预设", () => {
-  it("支持套用精简/标准/完整模板、启停分组及查看并修改内置规则", () => {
-    const { onChange } = renderSection();
-    expect(screen.getByText("14/36")).toBeTruthy();
+  it("支持通过「应用模板」套用精简/标准/完整模板、启停分组及查看并修改内置规则", () => {
+    const { onChange } = renderSection({}, { section: "groups" });
+    expect(screen.getByText("已启用 14/36")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "精简版 (7 组)" }));
+    fireEvent.click(screen.getByRole("button", { name: "应用模板" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /精简版 \(7 组\)/ }));
     expect((lastConfig(onChange).enabledGroups as string[])).toHaveLength(7);
-    expect(screen.getByText("7/36")).toBeTruthy();
+    expect(screen.getByText("已启用 7/36")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "完整版 (33 组)" }));
+    fireEvent.click(screen.getByRole("button", { name: "应用模板" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /完整版 \(33 组\)/ }));
     expect((lastConfig(onChange).enabledGroups as string[])).toHaveLength(33);
-    expect(screen.getByText("33/36")).toBeTruthy();
+    expect(screen.getByText("已启用 33/36")).toBeTruthy();
 
     // 锁定节点选择与漏网之鱼
     expect(screen.getByRole("switch", { name: "启用 🚀 节点选择" })).toHaveProperty("disabled", true);
@@ -212,7 +227,7 @@ describe("36 个分流代理组与模板预设", () => {
   });
 
   it("通过编辑弹窗修改内置分流组名称与筛选正则", async () => {
-    const { onChange } = renderSection();
+    const { onChange } = renderSection({}, { section: "groups" });
     fireEvent.click(screen.getByRole("button", { name: "编辑分流组 🛑 广告拦截" }));
     const dialog = await screen.findByRole("dialog");
 
@@ -241,7 +256,7 @@ describe("36 个分流代理组与模板预设", () => {
       ],
     }));
 
-    const { onChange } = renderSection({}, { sources, onLoadNodes });
+    const { onChange } = renderSection({}, { section: "groups", sources, onLoadNodes });
     fireEvent.click(screen.getByRole("button", { name: "编辑分流组 🤖 AI 服务" }));
     const dialog = await screen.findByRole("dialog");
 
@@ -279,7 +294,7 @@ describe("36 个分流代理组与模板预设", () => {
 
 describe("自定义代理组", () => {
   it("支持新建、独立节点组自动排除 DIRECT/REJECT、开关与删除", async () => {
-    const { onChange } = renderSection();
+    const { onChange } = renderSection({}, { section: "groups" });
     fireEvent.click(screen.getByRole("button", { name: "新建代理组" }));
     const dialog = await screen.findByRole("dialog");
 

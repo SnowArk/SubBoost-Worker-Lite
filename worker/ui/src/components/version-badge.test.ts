@@ -6,13 +6,6 @@ import { AppShell } from "./app-shell";
 import { REPOSITORY_URL } from "../lib/docs-links";
 import type { UpdateNotice } from "../lib/update-notice";
 
-/**
- * 页头版本徽章与 Logo 链接的行为测试。
- *
- * 两件事都只在真实 DOM 里成立：红点是绝对定位的小圆点、弹窗要点击才展开；
- * Logo 的跳转目标写在 `<a href>` 上，静态渲染看不出「点了会不会走」。
- */
-
 const UPDATE: UpdateNotice = {
   latestVersion: "0.26.0",
   releaseUrl: "https://github.com/example/repo/releases",
@@ -34,7 +27,6 @@ function renderShell(overrides: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
-  // jsdom 自带真实 document：主题读取与 Dialog portal 都需要它
   document.documentElement.setAttribute("data-theme", "dark");
 });
 
@@ -43,33 +35,33 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("页头 Logo", () => {
-  it("在新标签里打开 GitHub 仓库", () => {
+describe("系统菜单中的仓库与版本入口", () => {
+  it("在系统菜单中提供安全的 GitHub 仓库外链", () => {
     renderShell();
-    const link = screen.getByRole("link", { name: /在 GitHub 上打开/ });
+    fireEvent.click(screen.getByLabelText("系统菜单"));
+    const link = screen.getByRole("menuitem", { name: /GitHub 仓库/ });
     expect(link.getAttribute("href")).toBe(REPOSITORY_URL);
     expect(link.getAttribute("target")).toBe("_blank");
-    // 外链必须带 noreferrer/noopener，否则新标签能通过 window.opener 反向操作本页
     expect(link.getAttribute("rel")).toContain("noreferrer");
     expect(link.getAttribute("rel")).toContain("noopener");
   });
-});
 
-describe("版本徽章", () => {
-  it("没有新版本时只是一行静态文字，不点红点", () => {
+  it("没有新版本时不点亮红点，仅显示当前版本号", () => {
     renderShell();
-    expect(screen.getByText("v0.25.0")).toBeTruthy();
     expect(document.querySelector(".bg-update-dot")).toBeNull();
-    expect(screen.queryByRole("button", { name: /发现新版本/ })).toBeNull();
+    fireEvent.click(screen.getByLabelText("系统菜单"));
+    expect(screen.getByText("v0.25.0")).toBeTruthy();
   });
 
-  it("检测到新版本时点红点，点开是更新说明弹窗", () => {
+  it("检测到新版本时在系统菜单按钮点亮红点，点开菜单项展示更新弹窗", () => {
     renderShell({ updateNotice: UPDATE });
-    const badge = screen.getByRole("button", { name: /发现新版本 v0\.26\.0/ });
-    expect(badge.querySelector(".bg-update-dot")).not.toBeNull();
+    const trigger = screen.getByRole("button", { name: /发现新版本 v0\.26\.0/ });
+    expect(trigger.querySelector(".bg-update-dot")).not.toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    fireEvent.click(badge);
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: /当前版本 v0\.25\.0/ }));
+
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText(/发现新版本 v0\.26\.0/)).toBeTruthy();
     expect(within(dialog).getByText(/当前运行的是 v0\.25\.0/)).toBeTruthy();
@@ -82,6 +74,7 @@ describe("版本徽章", () => {
     renderShell({ updateNotice: UPDATE, onDismissUpdate });
 
     fireEvent.click(screen.getByRole("button", { name: /发现新版本 v0\.26\.0/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /当前版本 v0\.25\.0/ }));
     fireEvent.click(screen.getByRole("button", { name: "忽略此版本" }));
 
     expect(onDismissUpdate).toHaveBeenCalledWith("0.26.0");

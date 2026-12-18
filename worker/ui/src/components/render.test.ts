@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.28.0" },
+  app: { name: "SubBoost Lite", version: "1.29.0" },
   sources: [
     {
       id: "s1",
@@ -92,7 +92,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.28.0");
+    expect(html).toContain("v1.29.0");
     expect(html).toContain("content");
   });
 
@@ -242,7 +242,7 @@ describe("admin UI rendering", () => {
     const html = renderToStaticMarkup(
       React.createElement(SourcesPanel, { state: STATE, onSave: noopAsync })
     );
-    expect(html).toContain("源管理");
+    expect(html).toContain("数据源");
     expect(html).toContain("机场 A");
     expect(html).toContain("手动节点");
     expect(html).toContain("远程");
@@ -287,16 +287,14 @@ describe("admin UI rendering", () => {
         onDelete: noopAsync,
       })
     );
-    expect(html).toContain("订阅配置");
+    expect(html).toContain("订阅");
     expect(html).toContain("默认订阅");
     expect(html).toContain("https://worker.example.com/sub/tokenvalue");
     expect(html).toContain("分享 默认订阅 二维码");
-    // 与「源管理」一致：订阅也走卡片列表，不再用表格
     expect(html).not.toContain("<table");
     expect(html).not.toContain("<thead");
     expect(html).toContain("<ul");
     expect(html).toContain("<li");
-    // 卡片轮廓：表格行做不出圆角边框与行间距
     expect(html).toContain("border-card-border");
   });
 
@@ -456,9 +454,7 @@ describe("admin UI rendering", () => {
     expect(html).toContain("/blob/main/docs/age-encryption.md");
   });
 
-  it("keeps long source names inside shrinkable badges", () => {
-    // 长中文源名曾经把 Badge 撑开并挤走同一行的订阅名：
-    // 现在省略号由 Badge 内部的 span 负责，Badge 自身允许收缩并带完整名称的 title
+  it("keeps long source names truncated cleanly in the metadata row", () => {
     const longName = "示例源 A（手动节点）超长名称用于验证胶囊截断行为";
     const html = renderToStaticMarkup(
       React.createElement(SubscriptionsPanel, {
@@ -473,11 +469,7 @@ describe("admin UI rendering", () => {
       })
     );
     expect(html).toContain(`title="${longName}"`);
-    // 截断落在内部文本容器上，而不是 inline-flex 的 Badge 本身
-    expect(html).toContain('<span class="min-w-0 truncate">');
-    expect(html).toContain("min-w-0 max-w-[min(100%,11rem)]");
-    // 名称与胶囊同处一个可收缩容器，名称不会再被胶囊顶出去
-    expect(html).toContain("flex min-w-0 flex-wrap items-center gap-2");
+    expect(html).toContain("min-w-0 max-w-[min(100%,18rem)] truncate");
   });
 
   it("offers the short link entry and shows both links once generated", () => {
@@ -515,8 +507,7 @@ describe("admin UI rendering", () => {
     expect(withShort).not.toContain("生成短链");
   });
 
-  it("renders a dedicated short link button per subscription", () => {
-    // 未生成：卡片上有独立的「生成短链」按钮，不需要先打开分享弹窗
+  it("shows a compact badge when a subscription has an active short link", () => {
     const withoutShort = renderToStaticMarkup(
       React.createElement(SubscriptionsPanel, {
         state: STATE,
@@ -524,15 +515,10 @@ describe("admin UI rendering", () => {
         onRotate: noopAsync,
         onDelete: noopAsync,
         onCreateShortLink: noopAsync,
-        onRevokeShortLink: noopAsync,
-        onRotateShortLink: noopAsync,
       })
     );
-    expect(withoutShort).toContain("生成短链");
-    expect(withoutShort).not.toContain("取消短链");
-    expect(withoutShort).not.toContain("轮换短链");
+    expect(withoutShort).not.toContain("已启短链");
 
-    // 已生成：卡片上只留短码与「复制短链」，取消 / 轮换只出现在分享弹窗里
     const withShort = renderToStaticMarkup(
       React.createElement(SubscriptionsPanel, {
         state: {
@@ -545,47 +531,10 @@ describe("admin UI rendering", () => {
         onRotate: noopAsync,
         onDelete: noopAsync,
         onCreateShortLink: noopAsync,
-        onRevokeShortLink: noopAsync,
-        onRotateShortLink: noopAsync,
       })
     );
-    expect(withShort).toContain("短链 https://worker.example.com/s/abc123XY");
-    // 短链行保留完整短链的悬停提示：图标只是行首标记，文本不能被压成省略号
-    expect(withShort).toContain('title="https://worker.example.com/s/abc123XY"');
-    expect(withShort).toContain("复制短链");
-    expect(withShort).not.toContain("取消短链");
-    expect(withShort).not.toContain("轮换短链");
-    expect(withShort).not.toContain("生成短链");
-
-    // 父级只给了生成入口：取消/轮换没有处理器就不渲染，避免点了没反应
-    const noHandlers = renderToStaticMarkup(
-      React.createElement(SubscriptionsPanel, {
-        state: {
-          ...STATE,
-          subscriptions: [
-            { ...STATE.subscriptions[0], shortLink: "https://worker.example.com/s/abc123XY" },
-          ],
-        },
-        onCreate: noopAsync,
-        onRotate: noopAsync,
-        onDelete: noopAsync,
-        onCreateShortLink: noopAsync,
-      })
-    );
-    expect(noHandlers).toContain("复制短链");
-    expect(noHandlers).not.toContain("取消短链");
-    expect(noHandlers).not.toContain("轮换短链");
-
-    // 连生成入口都没有时，整块短链 UI 都不出现
-    const noHandler = renderToStaticMarkup(
-      React.createElement(SubscriptionsPanel, {
-        state: STATE,
-        onCreate: noopAsync,
-        onRotate: noopAsync,
-        onDelete: noopAsync,
-      })
-    );
-    expect(noHandler).not.toContain("生成短链");
+    expect(withShort).toContain("已启短链");
+    expect(withShort).toContain("https://worker.example.com/s/abc123XY");
   });
 
   it("keeps the share dialog closed until a subscription is selected", () => {
@@ -597,8 +546,8 @@ describe("admin UI rendering", () => {
     expect(html).not.toContain("https://worker.example.com/sub/tokenvalue");
   });
 
-  it("renders the config rules section as script-style sections", () => {
-    const html = renderToStaticMarkup(
+  it("renders the workbench rules and groups sections cleanly separated", () => {
+    const rulesHtml = renderToStaticMarkup(
       React.createElement(ConfigPanel, {
         state: STATE,
         section: "rules",
@@ -608,23 +557,32 @@ describe("admin UI rendering", () => {
         onResetSubscription: noopAsync,
       })
     );
-    expect(html).toContain("「默认订阅」的输出配置");
-    expect(html).toContain('aria-label="输出配置分区"');
-    expect(html).toContain("高级 JSON");
-    expect(html).toContain("规则与规则集设置");
-    expect(html).toContain('aria-label="规则集 URL"');
-    expect(html).toContain("分流代理组");
-    expect(html).toContain("精简版 (7 组)");
-    expect(html).toContain("标准版 (14 组)");
-    expect(html).toContain("完整版 (33 组)");
-    expect(html).toContain("自定义代理组");
-    expect(html).toContain("自定义规则集");
-    expect(html).toContain('aria-label="自定义完整规则"');
-    expect(html).toContain("最终规则预览");
-    expect(html).not.toContain("MATCH,🐟 漏网之鱼");
-    expect(html).not.toContain("data-config-save-bar");
-    expect(html).not.toContain('aria-label="当前订阅"');
-    expect(html).toContain("恢复内置默认</button>");
+    expect(rulesHtml).toContain("默认订阅");
+    expect(rulesHtml).toContain('aria-label="订阅工作台分区"');
+    expect(rulesHtml).toContain("高级配置");
+    expect(rulesHtml).toContain("规则模式与规则集设置");
+    expect(rulesHtml).toContain('aria-label="规则集 URL"');
+    expect(rulesHtml).toContain("自定义规则集");
+    expect(rulesHtml).toContain('aria-label="自定义完整规则"');
+    expect(rulesHtml).toContain("最终规则预览");
+    expect(rulesHtml).not.toContain("MATCH,🐟 漏网之鱼");
+    expect(rulesHtml).not.toContain("data-config-save-bar");
+    expect(rulesHtml).toContain("恢复内置默认</button>");
+
+    const groupsHtml = renderToStaticMarkup(
+      React.createElement(ConfigPanel, {
+        state: STATE,
+        section: "groups",
+        subscriptionId: "sub1",
+        onSectionChange: () => {},
+        onSaveSubscription: noopAsync,
+        onResetSubscription: noopAsync,
+      })
+    );
+    expect(groupsHtml).toContain("测速通用参数");
+    expect(groupsHtml).toContain("内置分流代理组");
+    expect(groupsHtml).toContain("应用模板");
+    expect(groupsHtml).toContain("自定义代理组");
   });
 
   it("renders empty state when there are no subscriptions", () => {
@@ -638,7 +596,7 @@ describe("admin UI rendering", () => {
       })
     );
     expect(html).toContain("还没有订阅");
-    expect(html).not.toContain('aria-label="输出配置分区"');
+    expect(html).not.toContain('aria-label="订阅工作台分区"');
   });
 
   it("renders a subscription using its own independent config", () => {
@@ -649,24 +607,25 @@ describe("admin UI rendering", () => {
           ...STATE,
           subscriptions: [{ ...STATE.subscriptions[0], config: customConfig }],
         },
-        section: "base",
+        section: "advanced",
+        initialAdvancedSubTab: "base",
         subscriptionId: "sub1",
         onSectionChange: () => {},
         onSaveSubscription: noopAsync,
         onResetSubscription: noopAsync,
       })
     );
-    expect(html).toContain("已保存独立配置");
     expect(html).toContain('value="7001"');
     expect(html).not.toContain('value="7897"');
     expect(html).toContain("恢复内置默认</button>");
   });
 
-  it("renders the config base & DNS section", () => {
+  it("renders the config base & DNS section inside advanced", () => {
     const html = renderToStaticMarkup(
       React.createElement(ConfigPanel, {
         state: STATE,
-        section: "base",
+        section: "advanced",
+        initialAdvancedSubTab: "base",
         subscriptionId: "sub1",
         onSectionChange: () => {},
         onSaveSubscription: noopAsync,
@@ -677,14 +636,15 @@ describe("admin UI rendering", () => {
     expect(html).toContain("基础和DNS配置");
     expect(html).toContain('aria-label="混合端口"');
     expect(html).toContain('aria-label="基础和 DNS 配置 YAML"');
-    expect(html).not.toContain("分流代理组");
+    expect(html).not.toContain("内置分流代理组");
   });
 
-  it("renders the config JSON section with the raw text", () => {
+  it("renders the config JSON section with the raw text inside advanced", () => {
     const html = renderToStaticMarkup(
       React.createElement(ConfigPanel, {
         state: STATE,
-        section: "json",
+        section: "advanced",
+        initialAdvancedSubTab: "json",
         subscriptionId: "sub1",
         onSectionChange: () => {},
         onSaveSubscription: noopAsync,
@@ -693,7 +653,7 @@ describe("admin UI rendering", () => {
     );
     expect(html).toContain('aria-label="输出配置 JSON"');
     expect(html).toContain("mixedPort");
-    expect(html).not.toContain("分流代理组");
+    expect(html).not.toContain("内置分流代理组");
   });
 });
 
@@ -746,7 +706,7 @@ const STATS: DashboardStats = {
 };
 
 describe("dashboard and node rename rendering", () => {
-  it("renders the dashboard with stats, protocols and source health", () => {
+  it("renders the dashboard with stats, protocols and integrated refresh details", () => {
     const html = renderToStaticMarkup(
       React.createElement(DashboardPanel, {
         state: STATE,
@@ -757,13 +717,13 @@ describe("dashboard and node rename rendering", () => {
     );
     expect(html).toContain("最近刷新");
     expect(html).toContain("协议分布");
-    expect(html).toContain("源健康");
+    expect(html).toContain("最近刷新明细");
     expect(html).toContain("12");
     expect(html).toContain("机场 A");
     expect(html).toContain("运行正常");
   });
 
-  it("puts every dashboard card on the spotlight surface", () => {
+  it("puts every dashboard card on the spotlight surface without redundant quick-actions card", () => {
     const html = renderToStaticMarkup(
       React.createElement(DashboardPanel, {
         state: STATE,
@@ -772,11 +732,11 @@ describe("dashboard and node rename rendering", () => {
         onNavigate: () => {},
       })
     );
-    // 概览卡 + 4 张指标卡 + 协议分布 + 源健康 + 快捷操作，每张卡一个光斑层
-    expect(html.match(/data-testid="spotlight-layer"/g) ?? []).toHaveLength(8);
-    for (const title of ["协议分布", "源健康", "快捷操作"]) {
-      expect(html).toContain(title);
-    }
+    // 概览卡 + 4 张指标卡 + 最近刷新明细 + 协议分布 = 7 张 SpotlightCard
+    expect(html.match(/data-testid="spotlight-layer"/g) ?? []).toHaveLength(7);
+    expect(html).toContain("协议分布");
+    expect(html).toContain("最近刷新明细");
+    expect(html).not.toContain("快捷操作");
   });
 
   it("lights the warning card with the amber glow instead of the brand glow", () => {
@@ -791,8 +751,7 @@ describe("dashboard and node rename rendering", () => {
         onNavigate: () => {},
       })
     );
-    // 提醒卡是琥珀语义卡，套品牌蓝紫光斑会和描边、徽标、提示条打架
-    expect(html.match(/data-testid="spotlight-layer"/g) ?? []).toHaveLength(9);
+    expect(html.match(/data-testid="spotlight-layer"/g) ?? []).toHaveLength(8);
     expect(html).toContain("var(--glow-warning)");
     expect(html).toContain("hover:border-warning-note-border");
   });
@@ -806,7 +765,7 @@ describe("dashboard and node rename rendering", () => {
         onNavigate: () => {},
       })
     );
-    expect(html).toContain("源健康");
+    expect(html).toContain("最近刷新明细");
     expect(html).toContain("机场 A");
   });
 
@@ -1049,7 +1008,7 @@ const SOURCE_NODES: SourceNodesResponse = {
 };
 
 describe("dashboard source nodes expansion", () => {
-  it("renders source health rows as expandable buttons", () => {
+  it("renders source rows as expandable buttons", () => {
     const html = renderToStaticMarkup(
       React.createElement(DashboardPanel, {
         state: STATE,
@@ -1060,7 +1019,7 @@ describe("dashboard source nodes expansion", () => {
       })
     );
     expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain('aria-controls="source-nodes-s1"');
+    expect(html).toContain("机场 A");
   });
 
   it("renders the loading placeholder while nodes are being fetched", () => {

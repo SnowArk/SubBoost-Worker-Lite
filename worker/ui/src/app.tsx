@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Activity, LayoutDashboard, Layers, Link2, LoaderCircle } from "lucide-react";
+import { LayoutDashboard, Layers, Link2, LoaderCircle } from "lucide-react";
 import { Icon } from "@subboost/ui/components/ui/icon";
 import { Button } from "@subboost/ui/components/ui/button";
 import { ConfirmDialogHost, confirmDialog } from "@subboost/ui/components/ui/confirm-dialog";
@@ -7,9 +7,9 @@ import { useToast } from "@subboost/ui/components/ui/toaster";
 import { latestUpdatedAt } from "@subboost/server-core/records/latest-updated-at";
 import { AppShell, type AppNavItem } from "./components/app-shell";
 import { ConfigPanel } from "./components/config-panel";
-import { DashboardPanel } from "./components/dashboard-panel";
-import { SourcesPanel } from "./components/sources-panel";
-import { StatusPanel, type RefreshTarget } from "./components/status-panel";
+import { DashboardPanel, type DashboardNavigateOptions } from "./components/dashboard-panel";
+import { SourcesPanel, type SourceFilterKey } from "./components/sources-panel";
+import { type RefreshTarget } from "./components/status-panel";
 import { SubscriptionsPanel, type SubscriptionUpdatePatch } from "./components/subscriptions-panel";
 import { DemoBanner } from "./components/demo-banner";
 import { TokenGate } from "./components/token-gate";
@@ -85,10 +85,9 @@ function confirmDiscardConfigChanges(): Promise<boolean> {
 }
 
 const NAV_ITEMS: AppNavItem[] = [
-  { id: "dashboard", label: "仪表板", icon: <Icon icon={LayoutDashboard} size="md" /> },
-  { id: "sources", label: "源管理", icon: <Icon icon={Layers} size="md" /> },
-  { id: "subscriptions", label: "订阅配置", icon: <Icon icon={Link2} size="md" /> },
-  { id: "status", label: "刷新状态", icon: <Icon icon={Activity} size="md" /> },
+  { id: "dashboard", label: "概览", icon: <Icon icon={LayoutDashboard} size="md" /> },
+  { id: "sources", label: "数据源", icon: <Icon icon={Layers} size="md" /> },
+  { id: "subscriptions", label: "订阅", icon: <Icon icon={Link2} size="md" /> },
 ];
 
 export function App() {
@@ -110,7 +109,11 @@ export function App() {
   /** 刷新期间又保存了一次：等当前这轮结束后补跑，别把后一次改动落下 */
   const autoRefreshPendingRef = React.useRef(false);
   const [route, setRoute] = React.useState<AppRoute>(() => readRouteFromHash());
-  const page = route.page;
+  const [sourceIntent, setSourceIntent] = React.useState<{
+    filter?: SourceFilterKey;
+    editSourceId?: string | null;
+  } | null>(null);
+  const page = route.page === "status" ? "dashboard" : route.page;
   const routeRef = React.useRef(route);
   /** 由生成配置页上报；只在事件回调里读取，不触发重渲染 */
   const configDirtyRef = React.useRef(false);
@@ -286,16 +289,39 @@ export function App() {
 
   /** 返回 false 表示没有换页（例如在确认框里选择了留下），外壳据此决定是否回到顶部 */
   const navigate = React.useCallback(
-    (next: string, options?: { configSubscriptionId?: string }): boolean | Promise<boolean> => {
+    (next: string, options?: DashboardNavigateOptions): boolean | Promise<boolean> => {
       if (!isPageId(next)) return false;
+      const targetPage = next === "status" ? "dashboard" : next;
       const current = routeRef.current;
-      // 编辑对象只对生成配置页有意义，进其他页面时一律清掉
-      const configSubscriptionId = next === "config" ? options?.configSubscriptionId ?? "" : "";
-      if (next === current.page && configSubscriptionId === current.configSubscriptionId) return true;
+      const configSubscriptionId =
+        targetPage === "config" ? options?.configSubscriptionId ?? "" : "";
+      const configSection =
+        targetPage === "config" ? options?.configSection ?? DEFAULT_CONFIG_SECTION : DEFAULT_CONFIG_SECTION;
+      const hasSourceIntent =
+        targetPage === "sources" && Boolean(options?.sourceFilter || options?.editSourceId);
+      if (
+        targetPage === current.page &&
+        configSubscriptionId === current.configSubscriptionId &&
+        configSection === current.configSection &&
+        !hasSourceIntent &&
+        next !== "status"
+      ) {
+        return true;
+      }
 
       const go = () => {
-        const nextRoute: AppRoute = { page: next, configSection: DEFAULT_CONFIG_SECTION, configSubscriptionId };
-        // 用 View Transition 包住页面状态更新，实现新旧页面的交叉过渡而不是硬切
+        if (hasSourceIntent) {
+          setSourceIntent({
+            ...(options?.sourceFilter ? { filter: options.sourceFilter } : {}),
+            ...(options?.editSourceId ? { editSourceId: options.editSourceId } : {}),
+          });
+        }
+        const nextRoute: AppRoute = {
+          page: targetPage,
+          configSection,
+          configSubscriptionId,
+          ...(next === "status" ? { focusRefresh: true } : {}),
+        };
         runPageTransition(() => {
           routeRef.current = nextRoute;
           setRoute(nextRoute);
@@ -507,13 +533,20 @@ export function App() {
     [handleRefreshEntry]
   );
 
-  /** 订阅卡片上的配置按钮：到生成配置页编辑这条订阅自己的配置 */
+  /** 订阅卡片上的配置按钮：进入该订阅工作台 */
   const handleOpenSubscriptionConfig = React.useCallback(
-    (subscriptionId: string) => {
-      void navigate("config", { configSubscriptionId: subscriptionId });
+    (subscriptionId: string, section?: ConfigSection) => {
+      void navigate("config", {
+        configSubscriptionId: subscriptionId,
+        ...(section ? { configSection: section } : {}),
+      });
     },
     [navigate]
   );
+
+  const handleConsumeSourceIntent = React.useCallback(() => {
+    setSourceIntent(null);
+  }, []);
 
   /**
    * 保存源之后自动跑一轮刷新，用户不用再回页头手动点一次。
@@ -860,8 +893,12 @@ export function App() {
                 state={state}
                 stats={stats}
                 statsLoading={statsLoading}
-                refreshing={refreshing || refreshingTarget !== null}
+                refreshing={refreshing}
+                refreshingTarget={refreshingTarget}
+                focusRefresh={route.focusRefresh}
                 onRefresh={handleRefresh}
+                onRefreshSource={handleRefreshSource}
+                onRefreshSubscription={handleRefreshSubscription}
                 onNavigate={navigate}
                 onLoadNodes={handleLoadNodes}
               />
@@ -871,6 +908,14 @@ export function App() {
                 state={state}
                 onSave={handleSaveSources}
                 onReorder={handleReorderSources}
+                onRefreshSource={handleRefreshSource}
+                refreshingSourceId={
+                  refreshingTarget?.kind === "source" ? refreshingTarget.id : null
+                }
+                refreshDisabled={refreshing || refreshingTarget !== null}
+                initialFilter={sourceIntent?.filter}
+                initialEditSourceId={sourceIntent?.editSourceId}
+                onConsumeInitialIntent={handleConsumeSourceIntent}
                 onParseNodes={handleParseNodes}
                 onPreviewMonitorServers={handlePreviewMonitorServers}
                 onLoadNodes={handleLoadNodes}
@@ -882,6 +927,11 @@ export function App() {
                 onCreate={handleCreateSubscription}
                 onReorder={handleReorderSubscriptions}
                 onUpdate={handleUpdateSubscription}
+                onRefreshSubscription={handleRefreshSubscription}
+                refreshingSubscriptionId={
+                  refreshingTarget?.kind === "subscription" ? refreshingTarget.id : null
+                }
+                refreshDisabled={refreshing || refreshingTarget !== null}
                 onRotate={handleRotateSubscription}
                 onCreateShortLink={handleCreateShortLink}
                 onRevokeShortLink={handleRevokeShortLink}
@@ -891,28 +941,22 @@ export function App() {
                 onEditConfig={handleOpenSubscriptionConfig}
               />
             ) : null}
-            {page === "status" ? (
-              <StatusPanel
-                state={state}
-                onRefresh={handleRefresh}
-                refreshing={refreshing}
-                onRefreshSource={handleRefreshSource}
-                onRefreshSubscription={handleRefreshSubscription}
-                refreshingTarget={refreshingTarget}
-                onReorderSources={handleReorderSources}
-                onReorderSubscriptions={handleReorderSubscriptions}
-              />
-            ) : null}
             {page === "config" ? (
               <ConfigPanel
                 state={state}
                 section={route.configSection}
+                initialAdvancedSubTab={route.advancedSubTab}
                 subscriptionId={route.configSubscriptionId}
                 onSectionChange={handleConfigSectionChange}
                 onTargetChange={handleConfigTargetChange}
                 onNavigateSubscriptions={() => {
                   void navigate("subscriptions");
                 }}
+                onUpdateSubscription={handleUpdateSubscription}
+                onLoadMonitorNodes={handleLoadSubscriptionMonitorNodes}
+                onCreateShortLink={handleCreateShortLink}
+                onRevokeShortLink={handleRevokeShortLink}
+                onRotateShortLink={handleRotateShortLink}
                 onSaveSubscription={handleSaveSubscriptionConfig}
                 onResetSubscription={handleResetSubscriptionConfig}
                 onPreview={handlePreviewConfig}

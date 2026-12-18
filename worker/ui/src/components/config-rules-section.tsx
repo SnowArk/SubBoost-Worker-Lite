@@ -1,8 +1,8 @@
 /**
- * 生成配置 → 规则与分流代理组。
+ * 订阅工作台 → 分流规则。
  *
- * 采用原版 subboost 的模块化分流代理组体系（36 个内置分流组 + .mrs 规则集 + 自定义代理组），
- * 同时保留「通用规则 / Clash 专用」模式开关以兼容非 mihomo 内核。
+ * 专注规则模式、规则集设置、自定义规则集库、自定义完整规则与最终生效规则预览；
+ * 内置与自定义代理组及测速参数已独立拆分至「策略组」分区。
  */
 import * as React from "react";
 import { ArrowDown, ArrowUp, ListOrdered } from "lucide-react";
@@ -30,7 +30,6 @@ import { DEFAULT_SUBBOOST_CONFIG } from "@subboost/core/config/defaults";
 import { resolveRuleMode, type RuleMode } from "@subboost/core/generator/dns";
 import { normalizeProxyGroupTargetRef } from "@subboost/core/proxy-group-targets";
 import { readRuleProviderBaseUrl, setRuleProviderBaseUrl } from "../lib/proxy-group-editor";
-import { mergeSourceNodesForGroupPreview } from "../lib/proxy-group-members";
 import {
   buildRuleEditorView,
   deleteCustomRuleSet,
@@ -42,7 +41,6 @@ import {
 } from "../lib/rule-editor";
 import type { SourceDto, SourceNodesResponse } from "../lib/types";
 import { CustomRulesCard, RuleSetsCard } from "./config-rules-custom";
-import { BuiltinProxyGroupsCard, CustomProxyGroupsCard } from "./config-rules-groups";
 
 export type ConfigRulesSectionProps = {
   config: ConfigRecord;
@@ -56,22 +54,7 @@ function readFlag(config: ConfigRecord, field: string, fallback: boolean): boole
   return typeof value === "boolean" ? value : fallback;
 }
 
-/** 下拉框里「直连下载」的取值；空字符串会被下拉组件当成未选择，所以单独占一个值 */
 const DIRECT_DOWNLOAD_VALUE = "none";
-
-function readUrlTestTolerance(config: ConfigRecord): string {
-  return typeof config.urlTestTolerance === "number" ? String(config.urlTestTolerance) : "";
-}
-
-/** 输入过程中允许为空和超出上限的数字，落库前由接口校验拦截 */
-function setUrlTestTolerance(config: ConfigRecord, text: string): ConfigRecord {
-  const digits = text.replace(/\D/g, "").slice(0, 4);
-  if (!digits || Number(digits) === 0) {
-    const { urlTestTolerance: _dropped, ...rest } = config;
-    return rest;
-  }
-  return { ...config, urlTestTolerance: Number(digits) };
-}
 
 function readRuleProviderProxyValue(config: ConfigRecord): string {
   const target = normalizeProxyGroupTargetRef(config.ruleProviderProxy);
@@ -94,62 +77,9 @@ function writeRuleMode(config: ConfigRecord, mode: RuleMode): ConfigRecord {
   return { ...rest, ruleMode: mode };
 }
 
-export function ConfigRulesSection({
-  config,
-  sources = [],
-  onLoadNodes,
-  onChange,
-}: ConfigRulesSectionProps) {
+export function ConfigRulesSection({ config, onChange }: ConfigRulesSectionProps) {
   const view = React.useMemo(() => buildRuleEditorView(config), [config]);
   const [previewOpen, setPreviewOpen] = React.useState(false);
-  const [loadedBySourceId, setLoadedBySourceId] = React.useState<Record<string, SourceNodesResponse>>({});
-  const [loadingNodes, setLoadingNodes] = React.useState(false);
-  const [nodesError, setNodesError] = React.useState<string | null>(null);
-  const loadedIdsRef = React.useRef<Set<string>>(new Set());
-  const inflightRef = React.useRef(false);
-
-  const loadAllSourceNodes = React.useCallback(
-    async (force: boolean) => {
-      if (!onLoadNodes) return;
-      const enabled = sources.filter((source) => source.enabled);
-      const targets = force ? enabled : enabled.filter((source) => !loadedIdsRef.current.has(source.id));
-      if (targets.length === 0 || inflightRef.current) return;
-
-      inflightRef.current = true;
-      setLoadingNodes(true);
-      setNodesError(null);
-      try {
-        const entries = await Promise.all(
-          targets.map(async (source) => [source.id, await onLoadNodes(source.id)] as const)
-        );
-        for (const [id] of entries) loadedIdsRef.current.add(id);
-        setLoadedBySourceId((current) => {
-          const next = { ...current };
-          for (const [id, data] of entries) next[id] = data;
-          return next;
-        });
-      } catch (err) {
-        setNodesError(err instanceof Error ? err.message : "读取节点失败，请稍后重试。");
-      } finally {
-        inflightRef.current = false;
-        setLoadingNodes(false);
-      }
-    },
-    [onLoadNodes, sources]
-  );
-
-  const ensureNodesLoaded = React.useCallback(() => {
-    void loadAllSourceNodes(false);
-  }, [loadAllSourceNodes]);
-
-  const reloadNodes = React.useCallback(() => {
-    void loadAllSourceNodes(true);
-  }, [loadAllSourceNodes]);
-
-  const mergedNodes = React.useMemo(
-    () => mergeSourceNodesForGroupPreview(sources, loadedBySourceId),
-    [sources, loadedBySourceId]
-  );
 
   const ruleMode = resolveRuleMode(config);
   const clashMode = ruleMode === "clash-meta";
@@ -167,9 +97,14 @@ export function ConfigRulesSection({
       { value: DIRECT_DOWNLOAD_VALUE, label: "直连下载（不指定）" },
       ...listRuleTargetOptions(config).filter((option) => option.value !== "policy:REJECT"),
     ];
-    // 指向的分组已停用或已删除时保留当前取值，让用户看得到它不会再生效
-    if (downloadProxyValue !== DIRECT_DOWNLOAD_VALUE && !options.some((option) => option.value === downloadProxyValue)) {
-      options.push({ value: downloadProxyValue, label: `${downloadProxyValue}（当前未生成，下载时直连）` });
+    if (
+      downloadProxyValue !== DIRECT_DOWNLOAD_VALUE &&
+      !options.some((option) => option.value === downloadProxyValue)
+    ) {
+      options.push({
+        value: downloadProxyValue,
+        label: `${downloadProxyValue}（当前未生成，下载时直连）`,
+      });
     }
     return options;
   }, [config, downloadProxyValue]);
@@ -192,21 +127,25 @@ export function ConfigRulesSection({
   ].join("");
 
   return (
-    <>
+    <div className="space-y-4 sm:space-y-6">
       <Card>
         <CardHeader>
           <CardTitle>
             <span className="flex items-center gap-2">
-              规则与规则集设置
+              规则模式与规则集设置
               {clashMode ? (
-                <Badge variant="secondary" className="shrink-0">Clash 专用</Badge>
+                <Badge variant="secondary" className="shrink-0">
+                  Clash 专用
+                </Badge>
               ) : (
-                <Badge variant="outline" className="shrink-0">通用规则</Badge>
+                <Badge variant="outline" className="shrink-0">
+                  通用规则
+                </Badge>
               )}
             </span>
           </CardTitle>
           <p className="text-xs leading-relaxed text-fg-45">
-            {`默认使用「Clash 专用」模式输出完整的 .mrs 规则集、RULE-SET 分流与防 DNS 泄露配置；需要兼容其他内核时可切到「通用规则」。`}
+            默认使用「Clash 专用」模式输出完整的 .mrs 规则集、RULE-SET 分流与防 DNS 泄露配置；需要兼容其他内核时可切到「通用规则」。
           </p>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -219,7 +158,9 @@ export function ConfigRulesSection({
                 { id: "generic", label: "通用规则" },
               ]}
               activeId={ruleMode}
-              onSelect={(id) => onChange(writeRuleMode(config, id === "generic" ? "generic" : "clash-meta"))}
+              onSelect={(id) =>
+                onChange(writeRuleMode(config, id === "generic" ? "generic" : "clash-meta"))
+              }
               className="self-start"
             />
             <InlineNote tone={clashMode ? "success" : "warning"} variant="plain">
@@ -245,7 +186,9 @@ export function ConfigRulesSection({
                 type="button"
                 variant="ghost"
                 disabled={isDefaultProviderUrl}
-                onClick={() => onChange(setRuleProviderBaseUrl(config, DEFAULT_SUBBOOST_CONFIG.ruleProviderBaseUrl))}
+                onClick={() =>
+                  onChange(setRuleProviderBaseUrl(config, DEFAULT_SUBBOOST_CONFIG.ruleProviderBaseUrl))
+                }
               >
                 恢复默认
               </Button>
@@ -286,55 +229,13 @@ export function ConfigRulesSection({
               description="在「🌍 非中国」之后追加 geosite/cn.mrs 补充直连，提高国内域名命中率（默认开启）。"
               checked={experimentalCnUseCnRuleSet}
               disabled={!clashMode}
-              onCheckedChange={(checked) => onChange({ ...config, experimentalCnUseCnRuleSet: checked })}
+              onCheckedChange={(checked) =>
+                onChange({ ...config, experimentalCnUseCnRuleSet: checked })
+              }
             />
           </div>
-
-          <SwitchField
-            label="测速分组只在被使用时测速（lazy）"
-            description="打开后 url-test、fallback、load-balance 分组不再按固定间隔探测组内全部节点，后台连接明显减少；代价是分组闲置后再次使用需要重新测速（默认关闭）。"
-            checked={readFlag(config, "urlTestLazy", false)}
-            onCheckedChange={(checked) => onChange({ ...config, urlTestLazy: checked })}
-          />
-
-          <FormField
-            label="测速切换容差（urlTestTolerance）"
-            description="单位毫秒，0–5000。新节点的延迟要比当前节点低出这个数值才切换，避免延迟小幅波动时频繁换节点；留空或 0 表示按最低延迟直接切换。"
-          >
-            <Input
-              value={readUrlTestTolerance(config)}
-              inputMode="numeric"
-              onChange={(event) => onChange(setUrlTestTolerance(config, event.target.value))}
-              placeholder="0"
-              aria-label="测速切换容差"
-              className="w-full font-mono text-xs sm:max-w-xs"
-            />
-          </FormField>
         </CardContent>
       </Card>
-
-      <BuiltinProxyGroupsCard
-        config={config}
-        clashMode={clashMode}
-        sources={sources}
-        nodes={mergedNodes}
-        loadingNodes={loadingNodes}
-        nodesError={nodesError}
-        onEnsureNodesLoaded={ensureNodesLoaded}
-        onReloadNodes={onLoadNodes ? reloadNodes : undefined}
-        onChange={onChange}
-      />
-
-      <CustomProxyGroupsCard
-        config={config}
-        sources={sources}
-        nodes={mergedNodes}
-        loadingNodes={loadingNodes}
-        nodesError={nodesError}
-        onEnsureNodesLoaded={ensureNodesLoaded}
-        onReloadNodes={onLoadNodes ? reloadNodes : undefined}
-        onChange={onChange}
-      />
 
       <RuleSetsCard
         config={config}
@@ -343,11 +244,7 @@ export function ConfigRulesSection({
         onDelete={(id) => onChange(deleteCustomRuleSet(config, id))}
       />
 
-      <CustomRulesCard
-        config={config}
-        clashMode={clashMode}
-        onChange={onChange}
-      />
+      <CustomRulesCard config={config} clashMode={clashMode} onChange={onChange} />
 
       <Card>
         <CardHeader className="flex flex-col gap-3 pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
@@ -421,10 +318,15 @@ export function ConfigRulesSection({
                 </li>
               ))}
               <li className="grid grid-cols-[2.25rem_minmax(0,1fr)_auto] gap-2 rounded-md px-1 py-0.5">
-                <span className="text-right font-mono text-2xs tabular-nums text-fg-35" title={`第 ${view.matchLine} 行`}>
+                <span
+                  className="text-right font-mono text-2xs tabular-nums text-fg-35"
+                  title={`第 ${view.matchLine} 行`}
+                >
                   {view.matchLine}
                 </span>
-                <span className="break-all font-mono text-xs leading-relaxed text-fg-80">{view.matchText}</span>
+                <span className="break-all font-mono text-xs leading-relaxed text-fg-80">
+                  {view.matchText}
+                </span>
               </li>
             </ol>
             <p className="mt-2 flex items-center gap-1.5 text-2xs text-fg-45">
@@ -439,6 +341,6 @@ export function ConfigRulesSection({
           </CardContent>
         </MotionReveal>
       </Card>
-    </>
+    </div>
   );
 }

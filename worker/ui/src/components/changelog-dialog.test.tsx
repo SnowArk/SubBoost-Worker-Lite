@@ -77,7 +77,7 @@ describe("changelog dialog content", () => {
   });
 });
 
-describe("changelog entry in the page header", () => {
+describe("changelog entry in the system menu", () => {
   function renderShell(options: { onRefresh?: boolean } = {}) {
     return render(
       React.createElement(
@@ -85,7 +85,7 @@ describe("changelog entry in the page header", () => {
         {
           title: "SubBoost Lite",
           version: LATEST.version,
-          navItems: [{ id: "dashboard", label: "仪表板" }],
+          navItems: [{ id: "dashboard", label: "概览" }],
           activeNav: "dashboard",
           onNavigate: () => {},
           ...(options.onRefresh ? { onRefresh: () => {} } : {}),
@@ -95,30 +95,17 @@ describe("changelog entry in the page header", () => {
     );
   }
 
-  it("sits right after the refresh button and carries only an icon", () => {
-    renderShell({ onRefresh: true });
-
-    const refresh = screen.getByLabelText("立即刷新");
-    const entry = screen.getByLabelText("更新日志");
-    // 顺序：刷新之后才是更新日志
-    expect(refresh.compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // 只留图标：没有可见文字，说明全在 aria-label / title 上
-    expect(entry.textContent?.trim()).toBe("");
-    expect(entry.getAttribute("title")).toBe("更新日志");
-    expect(entry.querySelector("svg")).not.toBeNull();
-  });
-
-  it("opens the changelog in a dialog and closes it again", () => {
+  it("opens the changelog dialog from the unified system menu and closes it", () => {
     renderShell({ onRefresh: true });
 
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    fireEvent.click(screen.getByLabelText("更新日志"));
+    fireEvent.click(screen.getByLabelText("系统菜单"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "更新日志" }));
 
     const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).toContain("更新日志");
     expect(dialog.textContent).toContain(LATEST.title);
-    // 「当前版本」跟着页头传进来的版本号走
     expect(dialog.textContent).toContain("当前版本");
 
     fireEvent.click(screen.getByText("关闭"));
@@ -126,8 +113,7 @@ describe("changelog entry in the page header", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("ships the trigger and the dialog shell together", () => {
-    // 别处只要放一个 <ChangelogDialogButton /> 就同时拿到入口与弹窗，不用再拼一次壳
+  it("ships the standalone trigger and dialog shell together", () => {
     const { container } = render(
       React.createElement(ChangelogDialogButton, { currentVersion: LATEST.version })
     );

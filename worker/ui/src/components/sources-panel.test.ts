@@ -68,7 +68,7 @@ const noopLoad = async (sourceId: string): Promise<SourceNodesResponse> => ({
 });
 
 describe("SourcesPanel 刷新与订阅双开关", () => {
-  it("displays separate refresh and subscription badges on source cards", () => {
+  it("only displays non-default off-state badges on source cards", () => {
     render(
       React.createElement(
         React.Fragment,
@@ -85,9 +85,9 @@ describe("SourcesPanel 刷新与订阅双开关", () => {
     );
 
     expect(screen.getAllByText("跳过刷新").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("参与订阅").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("参与刷新").length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("不进订阅").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("参与订阅")).toBeNull();
+    expect(screen.queryByText("参与刷新")).toBeNull();
   });
 
   it("allows toggling refreshEnabled and enabled independently in edit dialog", async () => {

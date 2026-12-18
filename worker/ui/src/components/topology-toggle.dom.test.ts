@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AppShell } from "./app-shell";
 
 const NAV_ITEMS = [
-  { id: "dashboard", label: "仪表板" },
-  { id: "sources", label: "源管理" },
+  { id: "dashboard", label: "概览" },
+  { id: "sources", label: "数据源" },
 ];
 
 afterEach(() => {
@@ -30,21 +30,20 @@ function renderShell() {
 }
 
 describe("topology background toggle", () => {
-  it("mounts the background by default and removes it from the header toggle", () => {
+  it("mounts the background by default and toggles it from the system menu", () => {
     renderShell();
 
     expect(screen.getByTestId("topology-background")).toBeTruthy();
-    const toggle = screen.getByLabelText("关闭拓扑背景");
-    expect(toggle.getAttribute("aria-pressed")).toBe("true");
 
-    fireEvent.click(toggle);
+    fireEvent.click(screen.getByLabelText("系统菜单"));
+    const item = screen.getByRole("menuitem", { name: /拓扑背景/ });
+    expect(item.textContent).toContain("开启");
 
+    fireEvent.click(item);
     expect(screen.queryByTestId("topology-background")).toBeNull();
-    const reopen = screen.getByLabelText("开启拓扑背景");
-    expect(reopen.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("menuitem", { name: /拓扑背景/ }).textContent).toContain("关闭");
 
-    fireEvent.click(reopen);
-
+    fireEvent.click(screen.getByRole("menuitem", { name: /拓扑背景/ }));
     expect(screen.getByTestId("topology-background")).toBeTruthy();
   });
 });

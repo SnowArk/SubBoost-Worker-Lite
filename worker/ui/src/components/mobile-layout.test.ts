@@ -67,6 +67,14 @@ describe("mobile viewport", () => {
     expect(source).toContain("sm:right-4");
   });
 
+  it("shrinks the drawer into a bottom sheet on narrow screens and docks right on desktop", () => {
+    const source = readSharedUi("components/ui/drawer.tsx");
+    expect(source).toContain("max-h-[92dvh]");
+    expect(source).toContain("safe-area-inset-bottom");
+    expect(source).toContain("sm:h-dvh");
+    expect(source).toContain("sm:border-l");
+  });
+
   it("stacks the toast viewport under the notch instead of a fixed top-16", () => {
     const source = readSharedUi("components/ui/toaster.tsx");
     expect(source).toContain("safe-area-inset-top");
@@ -116,7 +124,7 @@ describe("app shell on narrow screens", () => {
     for (const item of navItems) expect(html).toContain(item.label);
   });
 
-  it("keeps the header actions from overflowing at 375px", () => {
+  it("keeps the header actions compact at 375px and shows the title alongside brand", () => {
     const html = renderToStaticMarkup(
       React.createElement(
         AppShell,
@@ -133,38 +141,12 @@ describe("app shell on narrow screens", () => {
       )
     );
 
-    // 刷新与退出在移动端换成图标按钮，桌面才显示带文字的版本
+    // 刷新在移动端降级为图标按钮，桌面展示文字按钮；低频项收进统一系统菜单
     expect(html).toContain('aria-label="立即刷新"');
-    expect(html).toContain('aria-label="退出登录"');
+    expect(html).toContain('aria-label="系统菜单"');
     expect(html).toContain("hidden sm:inline-flex");
-    // 版本徽章在窄屏隐藏；标题同样只在 ≥sm 显示，窄屏把整行让给操作图标
-    expect(html).toContain("hidden shrink-0 rounded-full");
-  });
-
-  it("keeps only the clickable logo on phones and reveals the title from sm up", () => {
-    const html = renderToStaticMarkup(
-      React.createElement(
-        AppShell,
-        {
-          title: "SubBoost Lite",
-          version: APP_VERSION,
-          onLogout: () => {},
-          navItems,
-          activeNav: "dashboard",
-          onNavigate: () => {},
-          onRefresh: () => {},
-        },
-        React.createElement("p", null, "content")
-      )
-    );
-
-    // 375px 下一行要放五个操作图标，标题留着只会被挤成「SubBoo…」
-    const heading = /<h1[^>]*>/u.exec(html)?.[0] ?? "";
-    expect(heading).not.toBe("");
-    expect(heading, "标题在窄屏应隐藏").toContain("hidden");
-    expect(heading, "标题从 sm 起恢复").toContain("sm:block");
-    // 品牌信息由可点的 logo 承担：它仍然是通往仓库的链接，读屏能念出目标
-    expect(html).toContain('aria-label="在 GitHub 上打开 SubBoost Worker Lite 仓库"');
+    // 右侧仅 2 个按钮，375px 下完整保留品牌标题
+    expect(html).toContain("SubBoost Lite");
   });
 
   it("reserves space so the fixed tab bar does not cover the last card", () => {
@@ -198,7 +180,7 @@ describe("panel layout on mobile", () => {
   it("stacks list-row actions below the text on mobile", () => {
     for (const file of ["components/sources-panel.tsx", "components/subscriptions-panel.tsx"]) {
       const source = readWorkerUi(file);
-      expect(source, `${file} 行内操作应换行到第二行`).toContain("flex flex-col gap-2 rounded-xl border");
+      expect(source, `${file} 行内操作应换行到第二行`).toContain("flex flex-col gap-2.5 rounded-xl border");
       expect(source, `${file} 操作区在窄屏贴右`).toContain("self-end sm:self-auto");
     }
   });
@@ -228,75 +210,24 @@ describe("panel layout on mobile", () => {
 });
 
 describe("page header", () => {
-  const navItems = [
-    { id: "dashboard", label: "仪表板" },
-    { id: "sources", label: "源管理", badge: 2 },
-    { id: "subscriptions", label: "订阅配置" },
-    { id: "status", label: "刷新状态" },
-  ];
-
-  it("keeps the header itself as ordinary page content", () => {
+  it("uses a single-row solid fixed top bar without transform, transition or backdrop-blur", () => {
     const source = readWorkerUi("components/app-shell.tsx");
     const headerTag = /<header[\s\S]*?>/u.exec(source)?.[0] ?? "";
     expect(headerTag).not.toBe("");
-    // 常驻页头一定会压住内容：页头本身只能是页面顶部的普通内容，随页面一起滚走
-    expect(headerTag, "页头不得 sticky").not.toContain("sticky");
-    expect(headerTag, "页头不得 fixed").not.toContain("fixed");
-    // 也不要有底板与分隔线（背景不做硬性存在）
-    expect(headerTag).not.toContain("bg-header");
-    expect(headerTag).not.toContain("border-b");
-  });
-
-  it("reveals a separate pinned bar once the page is scrolled", () => {
-    const source = readWorkerUi("components/app-shell.tsx");
-    // 滚过阈值后常驻的那一层是独立元素：fixed 脱离文档流，页头照旧滚走，
-    // 所以收起第二行、缩小内边距都不会让正文跟着跳
-    expect(source).toContain("useScrollHeaderPinned");
-    expect(source).toContain("data-pinned-header");
-    // 未吸顶时整条不挂载：DOM 里没有常驻固定层，与页头里的同名按钮也不会重复可读
-    expect(source).toContain("pinnedHeader ? (");
-    // 出场只跑只驱动 opacity 的关键帧；位移与过渡会把整条变成合成层，
-    // 滚动时压在下方的内容会被插值采样糊掉（本轮修的就是这个回归）
-    expect(source).toContain("animate-fade-in");
-    const barTag = /data-pinned-header="true"[\s\S]*?>/u.exec(source)?.[0] ?? "";
-    expect(barTag).not.toBe("");
-    expect(barTag, "吸顶条不得使用位移类").not.toMatch(/\b-?translate-[xy]-/u);
-    expect(barTag, "吸顶条不得过渡").not.toMatch(/\btransition-/u);
-    expect(barTag, "吸顶条不得缩放").not.toMatch(/\bscale-\d/u);
-    // 压着下文滚动的表面必须是实心色，不能叠背景模糊
+    expect(headerTag).toContain("fixed");
+    expect(headerTag).toContain("h-14");
+    expect(headerTag).toContain("bg-header");
+    expect(headerTag).not.toContain("backdrop-blur");
+    expect(headerTag, "固定顶栏不得使用位移类").not.toMatch(/\b-?translate-[xy]-/u);
+    expect(headerTag, "固定顶栏不得过渡").not.toMatch(/\btransition-/u);
+    expect(headerTag, "固定顶栏不得缩放").not.toMatch(/\bscale-\d/u);
     expect(source).not.toContain("backdrop-blur");
-    // 左上角的品牌徽章兼"回到顶部"
-    expect(source).toContain('aria-label="回到顶部"');
   });
 
-  it("renders no permanent fixed layer on the first paint", () => {
-    const html = renderToStaticMarkup(
-      React.createElement(
-        AppShell,
-        {
-          title: "SubBoost Lite",
-          version: APP_VERSION,
-          onLogout: () => {},
-          navItems,
-          activeNav: "sources",
-          onNavigate: () => {},
-          onRefresh: () => {},
-        },
-        React.createElement("p", null, "content")
-      )
-    );
-    // 首帧一定未吸顶：整条不挂载。隐藏但存在的固定层同样会被合成，
-    // 所以这里要求它是"不存在"，而不是"透明"
-    expect(html).not.toContain("data-pinned-header");
-    expect(html).not.toContain('aria-label="回到顶部"');
-  });
-
-  it("keeps the page-switch pill on its own full-width row", () => {
+  it("keeps desktop nav hidden on phones and mutually exclusive with bottom tab bar", () => {
     const source = readWorkerUi("components/app-shell.tsx");
-    // 胶囊独占第二行：不与品牌行挤一起，也不收成图标，命中面积才够
-    expect(source).toContain("mx-auto hidden max-w-6xl px-4 pb-2 sm:block sm:px-6");
-    expect(source).toContain('optionClassName="px-3 py-2"');
-    expect(source).not.toContain("optionLabelClassName");
+    expect(source).toContain("hidden min-w-0 flex-1 justify-center sm:flex");
+    expect(source).toContain("sm:hidden");
   });
 });
 
