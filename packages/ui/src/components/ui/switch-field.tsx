@@ -31,9 +31,9 @@ function SwitchField({
     <Label
       htmlFor={controlId}
       className={cn(
-        "flex w-full items-center justify-between rounded-xl border border-ink/10 bg-ink/5 transition-colors hover:bg-ink/[0.07]",
+        "flex w-full items-center justify-between rounded-xl border border-ink/10 bg-ink/5 transition-colors",
         density === "compact" ? "gap-2 rounded-md px-2 py-1" : "gap-4 px-4 py-3",
-        disabled && "cursor-not-allowed opacity-60"
+        disabled ? "cursor-not-allowed opacity-70" : "cursor-pointer hover:bg-ink/[0.07]"
       )}
     >
       <span className="min-w-0 space-y-1">

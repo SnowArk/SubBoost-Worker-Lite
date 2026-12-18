@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.29.0" },
+  app: { name: "SubBoost Lite", version: "1.29.1" },
   sources: [
     {
       id: "s1",
@@ -92,7 +92,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.29.0");
+    expect(html).toContain("v1.29.1");
     expect(html).toContain("content");
   });
 
@@ -289,7 +289,8 @@ describe("admin UI rendering", () => {
     );
     expect(html).toContain("订阅");
     expect(html).toContain("默认订阅");
-    expect(html).toContain("https://worker.example.com/sub/tokenvalue");
+    expect(html).toContain("https://worker.example.com/…/***");
+    expect(html).not.toContain("tokenvalue");
     expect(html).toContain("分享 默认订阅 二维码");
     expect(html).not.toContain("<table");
     expect(html).not.toContain("<thead");
@@ -534,7 +535,8 @@ describe("admin UI rendering", () => {
       })
     );
     expect(withShort).toContain("已启短链");
-    expect(withShort).toContain("https://worker.example.com/s/abc123XY");
+    expect(withShort).toContain("https://worker.example.com/…/***");
+    expect(withShort).not.toContain("abc123XY");
   });
 
   it("keeps the share dialog closed until a subscription is selected", () => {
@@ -567,7 +569,8 @@ describe("admin UI rendering", () => {
     expect(rulesHtml).toContain("最终规则预览");
     expect(rulesHtml).not.toContain("MATCH,🐟 漏网之鱼");
     expect(rulesHtml).not.toContain("data-config-save-bar");
-    expect(rulesHtml).toContain("恢复内置默认</button>");
+    expect(rulesHtml).toContain("已同步");
+    expect(rulesHtml).toContain('aria-label="更多操作"');
 
     const groupsHtml = renderToStaticMarkup(
       React.createElement(ConfigPanel, {
@@ -617,7 +620,7 @@ describe("admin UI rendering", () => {
     );
     expect(html).toContain('value="7001"');
     expect(html).not.toContain('value="7897"');
-    expect(html).toContain("恢复内置默认</button>");
+    expect(html).toContain('aria-label="更多操作"');
   });
 
   it("renders the config base & DNS section inside advanced", () => {
@@ -1048,7 +1051,7 @@ describe("dashboard source nodes expansion", () => {
         onOpenSourceManager: () => {},
       })
     );
-    expect(html).toContain("共 2 个节点");
+    expect(html).toContain("共 2 个可用节点");
     expect(html).toContain("已改名 1 个");
     expect(html).toContain("抓取于");
     expect(html).toContain("HK-01");

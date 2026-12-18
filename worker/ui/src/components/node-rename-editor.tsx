@@ -1,7 +1,9 @@
 import * as React from "react";
 import { RotateCcw, Search } from "lucide-react";
+import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
 import { Icon } from "@subboost/ui/components/ui/icon";
 import { Badge } from "@subboost/ui/components/ui/badge";
+import { Button } from "@subboost/ui/components/ui/button";
 import { EmptyState } from "@subboost/ui/components/ui/empty-state";
 import { IconButton } from "@subboost/ui/components/ui/icon-button";
 import { Input } from "@subboost/ui/components/ui/input";
@@ -51,6 +53,10 @@ export function NodeRenameEditor({
   className,
 }: NodeRenameEditorProps) {
   const [query, setQuery] = React.useState("");
+  const [limit, setLimit] = React.useState(40);
+  React.useEffect(() => {
+    setLimit(40);
+  }, [query]);
   /**
    * 输入框的临时值。
    *
@@ -66,6 +72,8 @@ export function NodeRenameEditor({
     () => nodes.filter((node) => matchesQuery(node, normalizedQuery)),
     [nodes, normalizedQuery]
   );
+  const pagedVisible = React.useMemo(() => visible.slice(0, limit), [visible, limit]);
+  const hiddenByPage = Math.max(0, visible.length - pagedVisible.length);
   const renamedCount = React.useMemo(
     () => nodes.filter((node) => Boolean(renames[renameKeyOf(node)])).length,
     [nodes, renames]
@@ -94,11 +102,18 @@ export function NodeRenameEditor({
     });
   };
 
+  const infoCount = React.useMemo(
+    () =>
+      nodes.filter((node) => node.type === "direct" || isSubscriptionInfoNodeName(node.name)).length,
+    [nodes]
+  );
+
   return (
     <div className={cn("space-y-3", className)}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-fg-45">
           共 {nodes.length} 个节点
+          {infoCount > 0 ? `（含 ${infoCount} 个信息节点）` : ""}
           {renamedCount > 0 ? ` · 已改名 ${renamedCount} 个` : ""}
         </p>
         {nodes.length > 6 ? (
@@ -127,8 +142,17 @@ export function NodeRenameEditor({
           ))}
         </div>
       ) : visible.length === 0 ? (
-        <EmptyState className="px-3 py-6 text-xs">
-          {nodes.length === 0 ? emptyHint : "没有匹配的节点。"}
+        <EmptyState
+          className="px-3 py-6 text-xs"
+          action={
+            nodes.length > 0 && query.trim() ? (
+              <Button type="button" variant="secondary" size="sm" onClick={() => setQuery("")}>
+                清除搜索
+              </Button>
+            ) : undefined
+          }
+        >
+          {nodes.length === 0 ? emptyHint : `没有匹配「${query.trim()}」的节点。`}
         </EmptyState>
       ) : (
         <MotionList
@@ -138,7 +162,7 @@ export function NodeRenameEditor({
           /* 搜索过滤会一次移除多条，popLayout 让剩余项立即补位，不会留下空档 */
           mode="popLayout"
         >
-          {visible.map((node) => {
+          {pagedVisible.map((node) => {
             const renameKey = renameKeyOf(node);
             const renamed = Boolean(renames[renameKey]);
             // 服务端的 renamed 也包含规则改名：规则命中的节点同样要显示「原名」，
@@ -148,6 +172,7 @@ export function NodeRenameEditor({
             const originLabel = `${showsOrigin ? "原名 " : ""}${node.originName || "—"}${
               node.server ? ` · ${node.server}${node.port ? `:${node.port}` : ""}` : ""
             }`;
+            const isInfo = node.type === "direct" || isSubscriptionInfoNodeName(node.name);
             return (
               <MotionItem
                 key={renameKey}
@@ -155,7 +180,11 @@ export function NodeRenameEditor({
                 /* 入场只淡入（不位移），滚动容器内也不会撑出滚动条 */
                 className={cn(
                   "flex items-center gap-2 rounded-xl border px-2.5 py-2 transition-colors",
-                  renamed ? "border-primary-500/40 bg-primary-500/10" : "border-ink/10 bg-ink/5"
+                  isInfo
+                    ? "border-dashed border-ink/15 bg-ink/[0.03]"
+                    : renamed
+                      ? "border-primary-500/40 bg-primary-500/10"
+                      : "border-ink/10 bg-ink/5"
                 )}
               >
                 <ProtocolBadge type={node.type} className="shrink-0" />
@@ -166,6 +195,11 @@ export function NodeRenameEditor({
                     <p className="min-w-0 truncate text-2xs text-fg-45" title={originLabel}>
                       {originLabel}
                     </p>
+                    {isInfo ? (
+                      <Badge variant="outline" className="shrink-0">
+                        信息
+                      </Badge>
+                    ) : null}
                     {node.renameSource === "template" ? (
                       <Badge variant="outline" className="shrink-0">
                         模板
@@ -198,6 +232,22 @@ export function NodeRenameEditor({
           })}
         </MotionList>
       )}
+
+      {hiddenByPage > 0 ? (
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => setLimit((current) => current + 40)}
+          >
+            再显示 {Math.min(40, hiddenByPage)} 个（剩余 {hiddenByPage} 个）
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={() => setLimit(visible.length)}>
+            展开全部 {visible.length} 个
+          </Button>
+        </div>
+      ) : null}
 
       {nodes.length > visible.length ? (
         <p className="text-2xs text-fg-35">

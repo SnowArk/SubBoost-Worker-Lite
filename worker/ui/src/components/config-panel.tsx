@@ -4,8 +4,10 @@ import {
   Check,
   CircleCheck,
   Copy,
+  Ellipsis,
   LoaderCircle,
   QrCode,
+  RefreshCw,
   RotateCcw,
   Save,
   Settings,
@@ -13,11 +15,13 @@ import {
   Undo2,
 } from "lucide-react";
 import { buildDefaultUserConfig } from "@subboost/core/config/defaults";
+import { ActionMenu, ActionMenuItem } from "@subboost/ui/components/ui/action-menu";
 import { Button } from "@subboost/ui/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@subboost/ui/components/ui/card";
 import { confirmDialog } from "@subboost/ui/components/ui/confirm-dialog";
 import { EmptyState } from "@subboost/ui/components/ui/empty-state";
 import { Icon } from "@subboost/ui/components/ui/icon";
+import { IconButton } from "@subboost/ui/components/ui/icon-button";
 import {
   Select,
   SelectContent,
@@ -131,6 +135,13 @@ const SECTION_LABELS: Record<ConfigSection, string> = {
 };
 
 const PREVIEW_DEBOUNCE_MS = 600;
+const PREVIEW_TIMEOUT_MS = 10_000;
+
+function formatClockTime(date: Date): string {
+  const h = String(date.getHours()).padStart(2, "0");
+  const m = String(date.getMinutes()).padStart(2, "0");
+  return `${h}:${m}`;
+}
 
 type PreviewState =
   | { status: "idle" }
@@ -298,7 +309,9 @@ function ConfigEditor({
 
   const [saving, setSaving] = React.useState(false);
   const [resetting, setResetting] = React.useState(false);
+  const [lastSavedAt, setLastSavedAt] = React.useState<Date | null>(null);
   const [preview, setPreview] = React.useState<PreviewState>({ status: "idle" });
+  const [previewRetryNonce, setPreviewRetryNonce] = React.useState(0);
   const [copied, setCopied] = React.useState(false);
   const [shareOpen, setShareOpen] = React.useState(false);
   const [shareMounted, setShareMounted] = React.useState(false);
@@ -306,9 +319,14 @@ function ConfigEditor({
   const baselineRef = React.useRef(baseline);
   const draftRef = React.useRef(draft);
   const jsonErrorRef = React.useRef(jsonError);
+  const onPreviewRef = React.useRef(onPreview);
   const discardOnNextBaselineRef = React.useRef(false);
   const metaBaselineRef = React.useRef(metaBaseline);
   const metaDraftRef = React.useRef(metaDraft);
+
+  React.useEffect(() => {
+    onPreviewRef.current = onPreview;
+  }, [onPreview]);
 
   React.useEffect(() => {
     draftRef.current = draft;
@@ -407,23 +425,34 @@ function ConfigEditor({
   React.useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   const subscriptionId = subscription.id;
+  const hasPreview = Boolean(onPreview);
   React.useEffect(() => {
-    if (!onPreview || jsonError) {
+    if (!hasPreview || jsonError) {
       setPreview({ status: "idle" });
       return;
     }
     let cancelled = false;
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
     setPreview((current) =>
       current.status === "ready" || (current.status === "loading" && current.data)
         ? { status: "loading", data: current.data }
         : { status: "loading" }
     );
     const timer = setTimeout(() => {
-      onPreview(draft, subscriptionId).then(
+      const fn = onPreviewRef.current;
+      if (!fn || cancelled) return;
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timeoutTimer = setTimeout(() => {
+          reject(new Error("校验请求超时，请点击重试"));
+        }, PREVIEW_TIMEOUT_MS);
+      });
+      Promise.race([fn(draft, subscriptionId), timeoutPromise]).then(
         (data) => {
+          if (timeoutTimer) clearTimeout(timeoutTimer);
           if (!cancelled) setPreview({ status: "ready", data });
         },
         (err: unknown) => {
+          if (timeoutTimer) clearTimeout(timeoutTimer);
           if (!cancelled) {
             setPreview({ status: "error", message: err instanceof Error ? err.message : "校验失败" });
           }
@@ -433,8 +462,9 @@ function ConfigEditor({
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      if (timeoutTimer) clearTimeout(timeoutTimer);
     };
-  }, [draft, jsonError, onPreview, subscriptionId]);
+  }, [draft, jsonError, hasPreview, subscriptionId, previewRetryNonce]);
 
   const applyVisual = React.useCallback((next: ConfigRecord) => {
     setDraft(reconcileWithBaseline(next, baselineRef.current));
@@ -527,6 +557,7 @@ function ConfigEditor({
       if (configChanged) {
         await onSaveSubscription(subscription.id, draft);
       }
+      setLastSavedAt(new Date());
       toast({
         variant: "success",
         title: "已保存配置",
@@ -568,6 +599,7 @@ function ConfigEditor({
     discardOnNextBaselineRef.current = true;
     try {
       await onResetSubscription(subscription.id);
+      setLastSavedAt(new Date());
       toast({ variant: "success", title: "已恢复内置默认配置" });
     } catch (err) {
       discardOnNextBaselineRef.current = false;
@@ -636,9 +668,19 @@ function ConfigEditor({
   );
 
   const subStatus = state.status?.subscriptions.find((item) => item.subscriptionId === subscription.id);
+  const previewNodeCount =
+    preview.status === "ready" || (preview.status === "loading" && preview.data)
+      ? preview.data?.nodeCount
+      : undefined;
   const subSummary = [
     metaDraft.sourceMode === "all" ? "聚合全部启用源" : `绑定 ${metaDraft.sourceIds.length} 个源`,
-    subStatus?.ok && typeof subStatus.nodeCount === "number" ? `${subStatus.nodeCount} 节点` : "",
+    subStatus?.ok && typeof subStatus.nodeCount === "number"
+      ? typeof previewNodeCount === "number" && previewNodeCount === subStatus.nodeCount
+        ? ""
+        : `历史写入 ${subStatus.nodeCount} 节点`
+      : !subStatus && state.status !== null
+        ? "尚未生成缓存"
+        : "",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -690,8 +732,49 @@ function ConfigEditor({
               ) : null}
             </div>
 
-            {/* 顶部保留快捷取用与低频恢复默认；保存统一收归底部悬浮保存条 */}
-            <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">
+            {/* 顶部展示明确的保存状态与常用分享操作；危险操作收进更多菜单 */}
+            <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs",
+                  saving
+                    ? "border-ink/10 bg-ink/5 text-fg-60"
+                    : jsonError
+                      ? "border-danger-note-border bg-danger-note-bg text-danger-note-fg"
+                      : dirty
+                        ? "border-warning-note-border bg-warning-note-bg text-warning-note-fg"
+                        : "border-ink/10 bg-ink/5 text-fg-60"
+                )}
+                aria-live="polite"
+              >
+                {saving ? (
+                  <>
+                    <Icon icon={LoaderCircle} size="xs" className="animate-spin" />
+                    保存中…
+                  </>
+                ) : jsonError ? (
+                  <>
+                    <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-danger-note-fg" />
+                    JSON 有误
+                  </>
+                ) : dirty ? (
+                  <>
+                    <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-warning-note-fg" />
+                    有未保存修改
+                  </>
+                ) : lastSavedAt ? (
+                  <>
+                    <Icon icon={CircleCheck} size="xs" className="text-success-note-fg" />
+                    <span className="tabular-nums">已保存 {formatClockTime(lastSavedAt)}</span>
+                  </>
+                ) : (
+                  <>
+                    <Icon icon={CircleCheck} size="xs" className="text-success-note-fg" />
+                    已同步
+                  </>
+                )}
+              </span>
+
               <Button
                 type="button"
                 variant="secondary"
@@ -706,7 +789,7 @@ function ConfigEditor({
               </Button>
               <Button
                 type="button"
-                variant="secondary"
+                variant="ghost"
                 size="sm"
                 onClick={() => {
                   setShareMounted(true);
@@ -716,16 +799,32 @@ function ConfigEditor({
                 <Icon icon={QrCode} />
                 分享与导入
               </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => void handleReset()}
-                disabled={saving || resetting || (isBuiltinDefault && !configChanged)}
+              <ActionMenu
+                label="工作台更多操作"
+                trigger={({ ref, open: menuOpen, menuId, onClick }) => (
+                  <IconButton
+                    ref={ref}
+                    label="更多操作"
+                    variant="ghost"
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    aria-controls={menuOpen ? menuId : undefined}
+                    onClick={onClick}
+                    className="h-8 w-8 rounded-lg"
+                  >
+                    <Icon icon={Ellipsis} />
+                  </IconButton>
+                )}
               >
-                <Icon icon={RotateCcw} />
-                恢复内置默认
-              </Button>
+                <ActionMenuItem
+                  tone="danger"
+                  disabled={saving || resetting || (isBuiltinDefault && !configChanged)}
+                  onSelect={() => void handleReset()}
+                >
+                  <Icon icon={RotateCcw} size="sm" />
+                  恢复内置默认
+                </ActionMenuItem>
+              </ActionMenu>
             </div>
           </div>
 
@@ -747,7 +846,10 @@ function ConfigEditor({
                 {sectionNotice}
               </p>
             ) : onPreview ? (
-              <PreviewStatusLine preview={preview} />
+              <PreviewStatusLine
+                preview={preview}
+                onRetry={() => setPreviewRetryNonce((n) => n + 1)}
+              />
             ) : null}
           </div>
         </CardHeader>
@@ -889,14 +991,32 @@ function ConfigEditor({
   );
 }
 
-function PreviewStatusLine({ preview }: { preview: PreviewState }) {
+function PreviewStatusLine({
+  preview,
+  onRetry,
+}: {
+  preview: PreviewState;
+  onRetry?: () => void;
+}) {
   if (preview.status === "idle") return null;
   if (preview.status === "error") {
     return (
-      <p className="flex items-start gap-1.5 text-xs text-danger-note-fg" role="alert">
-        <Icon icon={TriangleAlert} size="sm" className="mt-px shrink-0" />
-        <span>输出校验未通过：{preview.message}</span>
-      </p>
+      <div className="flex flex-wrap items-center gap-2 text-xs text-danger-note-fg" role="alert">
+        <span className="inline-flex items-start gap-1.5">
+          <Icon icon={TriangleAlert} size="sm" className="mt-px shrink-0" />
+          <span>输出校验未通过：{preview.message}</span>
+        </span>
+        {onRetry ? (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium text-fg-80 transition-colors hover:bg-ink/10 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+          >
+            <Icon icon={RefreshCw} size="xs" />
+            重试
+          </button>
+        ) : null}
+      </div>
     );
   }
 
@@ -916,14 +1036,12 @@ function PreviewStatusLine({ preview }: { preview: PreviewState }) {
         {loading ? (data ? "正在重新校验…" : "正在按草稿校验…") : "输出校验通过"}
       </span>
       {data ? (
-        <>
-          <span className="tabular-nums">
-            {`· ${data.rules.length} 条规则 · ${data.proxyGroupCount} 个代理组 · ${data.ruleProviderCount} 个规则集`}
-          </span>
-          <span className="tabular-nums" title="试生成只读现有快照，不抓取上游，也不写缓存">
-            {`· ${data.nodeCount} 个节点`}
-          </span>
-        </>
+        <span
+          className="tabular-nums"
+          title={`基于当前快照试生成（含 ${data.ruleProviderCount} 个规则集），不抓取上游，也不写缓存`}
+        >
+          {`· ${data.nodeCount} 个节点 · ${data.proxyGroupCount} 策略组 · ${data.rules.length} 规则`}
+        </span>
       ) : null}
     </p>
   );

@@ -249,6 +249,7 @@ export type SourceNodesResponse = {
   nodeCount: number;
   rawNodeCount?: number;
   excludedCount?: number;
+  infoNodeCount?: number;
   renamedCount: number;
   nodes: NodeSummary[];
   parseErrors: string[];
@@ -288,6 +289,9 @@ export type DashboardSourceStat = {
   enabled: boolean;
   refreshEnabled?: boolean;
   nodeCount: number;
+  rawNodeCount?: number;
+  excludedCount?: number;
+  infoNodeCount?: number;
   renamedCount: number;
   fetchedAt: string | null;
   ok: boolean | null;
@@ -314,7 +318,7 @@ export type DashboardStats = {
   generatedAt: string;
   sources: { total: number; enabled: number; remote: number; manual: number };
   subscriptions: { total: number; allSources: number; scoped: number };
-  nodes: { total: number; renamed: number; protocols: ProtocolCount[] };
+  nodes: { total: number; rawTotal?: number; excluded?: number; info?: number; renamed: number; protocols: ProtocolCount[] };
   sourceStats: DashboardSourceStat[];
   lastRun: DashboardLastRun | null;
   warnings: DashboardWarning[];

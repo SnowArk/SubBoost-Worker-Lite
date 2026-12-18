@@ -182,11 +182,14 @@ function stubApi(
   };
 }
 
-/** 打开「示例源 A」的编辑弹窗并提交保存 */
+/** 打开「示例源 A」的编辑抽屉，改动一项后提交保存 */
 async function saveSourceA() {
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: "编辑 示例源 A" }));
   const dialog = await screen.findByRole("dialog");
+  fireEvent.change(within(dialog).getByPlaceholderText("mihomo/1.19.24"), {
+    target: { value: "mihomo/1.20.0" },
+  });
   fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
   return dialog;
 }

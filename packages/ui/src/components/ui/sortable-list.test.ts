@@ -41,10 +41,10 @@ describe("sortable card list", () => {
     const html = render();
     // 可见本体是 28px 小方块，常态低对比、无底色
     expect(html).toContain("h-7 w-7");
-    expect(html).toContain("text-fg-35");
+    expect(html).toContain("text-fg-45");
     // 悬停 / 键盘聚焦才浮出底色与更亮前景
     expect(html).toContain("group-hover/handle:bg-ink/5");
-    expect(html).toContain("group-hover/handle:text-fg-70");
+    expect(html).toContain("group-hover/handle:text-fg");
     expect(html).toContain("group-focus-visible/handle:outline-focus-ring");
     // 命中区占满卡片高度
     expect(html).toContain("inset-y-0");

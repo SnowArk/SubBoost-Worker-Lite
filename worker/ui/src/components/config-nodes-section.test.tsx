@@ -207,13 +207,12 @@ describe("节点排序画布", () => {
     fireEvent.click(within(item).getByRole("button", { name: /香港 01/ }));
 
     // 锁定标记 + 拖拽把手被禁用（dnd-kit 的 aria-disabled）
-    expect(within(item).getByText("锁定")).toBeTruthy();
     expect(item.querySelector('[data-locked="true"]')).toBeTruthy();
     expect(within(item).getByRole("button", { name: /香港 01/ }).getAttribute("aria-disabled")).toBe("true");
 
     // 键盘路径：L 键解锁
     fireEvent.keyDown(within(item).getByRole("button", { name: /香港 01/ }), { key: "l" });
-    expect(within(item).queryByText("锁定")).toBeNull();
+    expect(item.querySelector('[data-locked="true"]')).toBeNull();
     expect(within(item).getByRole("button", { name: /香港 01/ }).getAttribute("aria-disabled")).toBe("false");
   });
 

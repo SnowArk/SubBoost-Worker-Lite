@@ -1,4 +1,5 @@
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { ArrowDownWideNarrow, ArrowLeftRight, Lock, RotateCcw, Search, Sparkles } from "lucide-react";
 import { Badge } from "@subboost/ui/components/ui/badge";
 import { Button } from "@subboost/ui/components/ui/button";
@@ -102,6 +103,14 @@ export function ConfigNodesSection({
   };
   const [query, setQuery] = React.useState("");
   const [highlightSourceId, setHighlightSourceId] = React.useState<string | null>(null);
+  const [renderLimit, setRenderLimit] = React.useState(48);
+  const [hoveredTooltip, setHoveredTooltip] = React.useState<{
+    name: string;
+    originName?: string;
+    above: boolean;
+    y: number;
+    left: number;
+  } | null>(null);
   const [loads, setLoads] = React.useState<Record<string, LoadState>>({});
   const [canvasOrder, setCanvasOrder] = React.useState<string[]>([]);
   const requested = React.useRef(new Set<string>());
@@ -160,10 +169,25 @@ export function ConfigNodesSection({
     canvasOrder.forEach((id, index) => indexById.set(id, index));
     return indexById;
   }, [canvasOrder]);
+  React.useEffect(() => {
+    setRenderLimit(48);
+  }, [selectedId, query]);
+
   const visibleNodes = React.useMemo(() => filterCanvasNodes(displayNodes, query), [displayNodes, query]);
-  const visibleIds = React.useMemo(() => visibleNodes.map((node) => canvasNodeId(node)), [visibleNodes]);
+  const renderedNodes = React.useMemo(
+    () => visibleNodes.slice(0, renderLimit),
+    [visibleNodes, renderLimit]
+  );
+  const hiddenCanvasCount = Math.max(0, visibleNodes.length - renderedNodes.length);
+  const visibleIds = React.useMemo(() => renderedNodes.map((node) => canvasNodeId(node)), [renderedNodes]);
 
   const coverage = summarizeCanvasCoverage(response);
+  const actualLoadedCount = displayNodes.length || coverage.loaded;
+  const infoNodeCount = React.useMemo(
+    () => displayNodes.filter((item) => item.infoNode).length,
+    [displayNodes]
+  );
+  const proxyNodeCount = Math.max(0, actualLoadedCount - infoNodeCount);
   const missingSnapshots = response?.sources.filter((source) => source.missingSnapshot).map((source) => source.name) ?? [];
 
   const commitOrder = React.useCallback(
@@ -312,7 +336,7 @@ export function ConfigNodesSection({
                     onClick={() => setHighlightSourceId(active ? null : source.id)}
                   >
                     {source.name}
-                    <span className="text-2xs tabular-nums text-fg-35">{source.nodeCount}</span>
+                    <span className="text-2xs tabular-nums text-fg-45">{source.nodeCount} 节点</span>
                   </Button>
                 );
               })}
@@ -320,8 +344,15 @@ export function ConfigNodesSection({
           ) : null}
 
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-45" role="status">
-            <Icon icon={ArrowDownWideNarrow} size="sm" className="text-fg-35" />
-            <span className="tabular-nums">已加载 {coverage.loaded} 个节点</span>
+            <Icon icon={ArrowDownWideNarrow} size="sm" className="text-fg-45" />
+            <span className="tabular-nums">已加载 {actualLoadedCount} 个节点</span>
+            {actualLoadedCount > 0 ? (
+              <span className="tabular-nums text-2xs text-fg-45">
+                {infoNodeCount > 0
+                  ? `· ${proxyNodeCount} 个代理 · ${infoNodeCount} 个信息/公告`
+                  : "· 当前快照实际输出"}
+              </span>
+            ) : null}
             {coverage.truncated > 0 ? (
               <span className="tabular-nums text-warning-note-fg">
                 · 另有 {coverage.truncated} 个超出画布上限，按源顺序排在末尾
@@ -336,7 +367,7 @@ export function ConfigNodesSection({
           ) : null}
           {missingSnapshots.length > 0 ? (
             <InlineNote tone="warning">
-              {missingSnapshots.join("、")} 还没有节点快照，画布与订阅输出都会缺这些节点，去「源管理」刷新一次。
+              {missingSnapshots.join("、")} 暂无可用节点快照，画布与订阅输出都会缺这些节点；如源处于失败状态，请先到「数据源」检查链接配置后再重试刷新。
             </InlineNote>
           ) : null}
           {state?.status === "error" ? (
@@ -397,79 +428,159 @@ export function ConfigNodesSection({
           ) : loadedNodes.length === 0 ? (
             <EmptyState>这条订阅还没有可排序的节点快照。先去「源管理」刷新源，再回到这里。</EmptyState>
           ) : visibleNodes.length === 0 ? (
-            <EmptyState>没有匹配「{query}」的节点。</EmptyState>
-          ) : (
-            <SortableGrid
-              ids={visibleIds}
-              onReorder={handleReorder}
-              mode={autoFill ? "insert" : "swap"}
-              locked={lockedKeys}
-              onOverChange={autoFill ? undefined : setSwapTargetKey}
-              labelOf={(id) => nodeById.get(id)?.name ?? id}
-              className="gap-2.5"
-              style={{ gridTemplateColumns: `repeat(${effectiveColumns}, minmax(0, 1fr))` }}
+            <EmptyState
+              action={
+                <Button type="button" variant="secondary" size="sm" onClick={() => setQuery("")}>
+                  清除搜索
+                </Button>
+              }
             >
-              {visibleNodes.map((node) => {
-                const id = canvasNodeId(node);
-                const index = orderIndexById.get(id) ?? -1;
-                const highlighted = highlightSourceId !== null && highlightSourceId === node.sourceId;
-                const locked = lockedKeys.has(id);
-                // 锁定的卡片不参与交换，别用落点描边暗示它能换
-                const swapTarget = !autoFill && !locked && swapTargetKey === id;
-                return (
-                  <SortableItem
-                    key={id}
-                    id={id}
-                    label={node.name}
-                    activator="card"
-                    disabled={locked}
-                    onTap={() => toggleLock(id)}
-                  >
-                    <div
-                      data-locked={locked ? "true" : undefined}
-                      title={locked ? "已锁定位置：点击解锁" : "点击锁定位置（按住拖动仍是排序）"}
-                      className={cn(
-                        "group relative flex h-full flex-col gap-1.5 rounded-xl border bg-surface px-3 py-2.5",
-                        "transition-colors duration-200 hover:border-card-border-hover",
-                        swapTarget
-                          ? "border-focus-ring bg-ink/5"
-                          : locked
-                            ? "border-dashed border-card-border-hover bg-ink/5"
-                            : highlighted
-                              ? "border-card-border-hover bg-ink/5"
-                              : "border-card-border"
-                      )}
+              没有匹配「{query}」的节点。
+            </EmptyState>
+          ) : (
+            <div className="stable-scrollbar max-h-[65dvh] overflow-y-auto pr-1">
+              <SortableGrid
+                ids={visibleIds}
+                onReorder={handleReorder}
+                mode={autoFill ? "insert" : "swap"}
+                locked={lockedKeys}
+                onOverChange={autoFill ? undefined : setSwapTargetKey}
+                labelOf={(id) => nodeById.get(id)?.name ?? id}
+                className="gap-2.5"
+                style={{ gridTemplateColumns: `repeat(${effectiveColumns}, minmax(0, 1fr))` }}
+              >
+              {(() => {
+                const showSourceName =
+                  new Set(loadedNodes.map((item) => item.sourceName).filter(Boolean)).size > 1;
+                return renderedNodes.map((node) => {
+                  const id = canvasNodeId(node);
+                  const index = orderIndexById.get(id) ?? -1;
+                  const highlighted = highlightSourceId !== null && highlightSourceId === node.sourceId;
+                  const locked = lockedKeys.has(id);
+                  // 锁定的卡片不参与交换，别用落点描边暗示它能换
+                  const swapTarget = !autoFill && !locked && swapTargetKey === id;
+                  const cardTitle = `${node.name}${node.renamed ? `（原名：${node.originName}）` : ""} · ${
+                    locked ? "已锁定位置，点击解锁" : "点击锁定位置，按住拖动排序"
+                  }`;
+                  return (
+                    <SortableItem
+                      key={id}
+                      id={id}
+                      label={node.name}
+                      activator="card"
+                      disabled={locked}
+                      onTap={() => toggleLock(id)}
                     >
-                      <div className="flex items-start gap-1.5">
-                        <span
-                          className="min-w-0 flex-1 truncate text-xs font-medium text-fg"
-                          title={node.renamed ? `${node.name}（原名：${node.originName}）` : node.name}
-                        >
-                          {node.name}
-                        </span>
-                        {locked ? (
-                          <span className="shrink-0 text-fg-45" aria-hidden="true">
-                            <Icon icon={Lock} size="xs" />
+                      <div
+                        data-locked={locked ? "true" : undefined}
+                        title={cardTitle}
+                        onMouseEnter={(event) => {
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          const left = Math.min(
+                            Math.max(12, rect.left),
+                            Math.max(12, window.innerWidth - 284)
+                          );
+                          const above = rect.top > 80;
+                          setHoveredTooltip({
+                            name: node.name,
+                            originName: node.renamed ? node.originName : undefined,
+                            above,
+                            y: above ? window.innerHeight - rect.top + 6 : rect.bottom + 6,
+                            left,
+                          });
+                        }}
+                        onMouseLeave={() => setHoveredTooltip(null)}
+                        onPointerDown={() => setHoveredTooltip(null)}
+                        className={cn(
+                          "group relative flex h-full flex-col gap-1.5 rounded-xl border bg-surface px-3 py-2.5",
+                          "transition-colors duration-200 hover:border-card-border-hover",
+                          swapTarget
+                            ? "border-focus-ring bg-ink/5"
+                            : locked
+                              ? "border-dashed border-card-border-hover bg-ink/5"
+                              : node.infoNode
+                                ? "border-dashed border-ink/15 bg-ink/[0.03]"
+                                : highlighted
+                                  ? "border-card-border-hover bg-ink/5"
+                                  : "border-card-border"
+                        )}
+                      >
+                        <div className="flex items-start gap-1.5">
+                          <span
+                            className="min-w-0 flex-1 truncate text-xs font-medium text-fg"
+                            title={node.renamed ? `${node.name}（原名：${node.originName}）` : node.name}
+                          >
+                            {node.name}
                           </span>
-                        ) : null}
-                        <span className="shrink-0 text-2xs tabular-nums text-fg-35">{index + 1}</span>
+                          {locked ? (
+                            <span className="shrink-0 text-fg-45" aria-hidden="true">
+                              <Icon icon={Lock} size="xs" />
+                            </span>
+                          ) : null}
+                          <span className="shrink-0 text-2xs tabular-nums text-fg-45">{index + 1}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <ProtocolBadge type={node.type} />
+                          {showSourceName && node.sourceName ? (
+                            <span className="truncate text-2xs text-fg-45" title={node.sourceName}>
+                              {node.sourceName}
+                            </span>
+                          ) : null}
+                          {node.infoNode ? <Badge variant="outline">信息</Badge> : null}
+                          {node.chainLanding ? <Badge variant="outline">链落地</Badge> : null}
+                        </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1">
-                        <ProtocolBadge type={node.type} />
-                        {node.sourceName ? <span className="truncate text-2xs text-fg-45">{node.sourceName}</span> : null}
-                        {locked ? <Badge variant="secondary">锁定</Badge> : null}
-                        {node.renamed ? <Badge variant="secondary">改名</Badge> : null}
-                        {node.infoNode ? <Badge variant="outline">信息</Badge> : null}
-                        {node.chainLanding ? <Badge variant="outline">链落地</Badge> : null}
-                      </div>
-                    </div>
-                  </SortableItem>
-                );
-              })}
-            </SortableGrid>
+                    </SortableItem>
+                  );
+                });
+              })()}
+              </SortableGrid>
+              {hiddenCanvasCount > 0 ? (
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2 border-t border-ink/10 pt-3">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setRenderLimit((current) => current + 48)}
+                  >
+                    再显示 {Math.min(48, hiddenCanvasCount)} 张（剩余 {hiddenCanvasCount} 张）
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setRenderLimit(visibleNodes.length)}
+                  >
+                    展开全部 {visibleNodes.length} 张
+                  </Button>
+                </div>
+              ) : null}
+            </div>
           )}
         </CardContent>
       </Card>
+
+      {hoveredTooltip && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              role="tooltip"
+              style={
+                hoveredTooltip.above
+                  ? { bottom: hoveredTooltip.y, left: hoveredTooltip.left }
+                  : { top: hoveredTooltip.y, left: hoveredTooltip.left }
+              }
+              className="pointer-events-none fixed z-50 max-w-[17rem] rounded-lg border border-card-border bg-header px-2.5 py-1.5 text-xs text-fg shadow-(--popover-shadow)"
+            >
+              <p className="break-all font-medium">{hoveredTooltip.name}</p>
+              {hoveredTooltip.originName ? (
+                <p className="mt-0.5 break-all text-2xs text-fg-45">
+                  原名：{hoveredTooltip.originName}
+                </p>
+              ) : null}
+            </div>,
+            document.body
+          )
+        : null}
     </div>
   );
 }

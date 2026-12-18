@@ -30,7 +30,13 @@ import { MotionItem, MotionList, MotionReveal } from "@subboost/ui/motion/motion
 import { SegmentedControl } from "@subboost/ui/motion/segmented-control";
 import { SpotlightCard } from "@subboost/ui/motion/spotlight-card";
 import { cn } from "@subboost/ui/lib/utils";
-import { formatCount, formatDuration, formatPercent, formatRelativeTime } from "../lib/format";
+import {
+  describeSourceErrorHint,
+  formatCount,
+  formatDuration,
+  formatPercent,
+  formatRelativeTime,
+} from "../lib/format";
 import { orderRefreshEntries } from "../lib/order-entries";
 import { buildRefreshBoard, type RefreshEntry } from "../lib/refresh-board";
 import type { ConfigSection } from "../lib/routes";
@@ -221,15 +227,31 @@ export function DashboardPanel({
     () => stats?.sourceStats ?? buildFallbackSourceStats(state),
     [stats, state]
   );
+  const sourceStatById = React.useMemo(
+    () => new Map(sourceStats.map((item) => [item.sourceId, item])),
+    [sourceStats]
+  );
+
+  // 刷新记录只保留现存的数据源与订阅，避免已删除项造成「2/1 订阅已生成」或页签计数虚高
+  const activeStatus = React.useMemo(() => {
+    if (!state.status) return null;
+    return {
+      ...state.status,
+      sources: state.status.sources.filter((item) => knownSourceIds.has(item.sourceId)),
+      subscriptions: state.status.subscriptions.filter((item) =>
+        knownSubscriptionIds.has(item.subscriptionId)
+      ),
+    };
+  }, [state.status, knownSourceIds, knownSubscriptionIds]);
 
   const board = React.useMemo(() => {
     const sourceNames = new Map(state.sources.map((source) => [source.id, source.name]));
     const subscriptionNames = new Map(state.subscriptions.map((sub) => [sub.id, sub.name]));
-    return buildRefreshBoard(state.status, {
+    return buildRefreshBoard(activeStatus, {
       source: (id) => sourceNames.get(id),
       subscription: (id) => subscriptionNames.get(id),
     });
-  }, [state.status, state.sources, state.subscriptions]);
+  }, [activeStatus, state.sources, state.subscriptions]);
 
   const orderedSources = React.useMemo(
     () => mergePendingEntries(board?.sources ?? [], state.sources, "source"),
@@ -303,7 +325,16 @@ export function DashboardPanel({
     state.subscriptions.filter((item) => item.sourceMode === "all").length;
   const totalNodes =
     stats?.nodes.total ??
-    (state.status?.sources.reduce((sum, item) => sum + (item.nodeCount ?? 0), 0) ?? 0);
+    (activeStatus?.sources.reduce((sum, item) => sum + (item.nodeCount ?? 0), 0) ?? 0);
+  const rawTotalNodes =
+    stats?.nodes.rawTotal ??
+    Math.max(
+      totalNodes,
+      activeStatus?.sources.reduce((sum, item) => sum + (item.nodeCount ?? 0), 0) ?? totalNodes
+    );
+  const excludedNodes = stats?.nodes.excluded ?? Math.max(0, rawTotalNodes - totalNodes);
+  const infoNodes = stats?.nodes.info ?? 0;
+  const proxyNodes = Math.max(0, totalNodes - infoNodes);
   const renamedNodes = stats?.nodes.renamed ?? 0;
   const protocols = stats?.nodes.protocols ?? [];
   const warnings = stats?.warnings ?? [];
@@ -335,7 +366,40 @@ export function DashboardPanel({
 
   const sourceOkCount = orderedSources.filter((item) => !item.pending && !item.skipped && item.ok).length;
   const subscriptionOkCount = orderedSubscriptions.filter((item) => !item.pending && item.ok).length;
+  const skippedSourceCount = orderedSources.filter((item) => item.skipped).length;
+  const pendingObjectCount =
+    orderedSources.filter((item) => item.pending).length +
+    orderedSubscriptions.filter((item) => item.pending).length;
   const successPercent = board && board.total > 0 ? Math.round((board.okCount / board.total) * 100) : 0;
+
+  const excludedScopeParts = [
+    ...(skippedSourceCount > 0 ? [`${skippedSourceCount} 个跳过刷新`] : []),
+    ...(pendingObjectCount > 0 ? [`${pendingObjectCount} 个尚未刷新`] : []),
+  ];
+  const excludedScopeSuffix =
+    excludedScopeParts.length > 0 ? `（不含 ${excludedScopeParts.join("、")}）` : "";
+
+  const nodeCountExplain =
+    excludedNodes > 0
+      ? `抓取 ${formatCount(rawTotalNodes)} 个，过滤 ${formatCount(excludedNodes)} 个后可用 ${formatCount(proxyNodes)} 个代理${infoNodes > 0 ? `（另有 ${formatCount(infoNodes)} 个信息节点）` : ""}`
+      : infoNodes > 0
+        ? `可用 ${formatCount(proxyNodes)} 个代理节点（另有 ${formatCount(infoNodes)} 个信息/公告节点）`
+        : `当前快照可用 ${formatCount(proxyNodes)} 个代理节点`;
+  const protocolTotal = protocols.reduce((sum, item) => sum + item.count, 0);
+  const refreshHeadline = React.useMemo(() => {
+    if (!board) return "最近一次抓取数据源与生成订阅的逐项结果";
+    if (board.tone === "ok") {
+      const activeSourceCount = orderedSources.filter((item) => !item.pending && !item.skipped).length;
+      if (activeSourceCount > 0) {
+        const base =
+          excludedNodes > 0
+            ? `全部成功 · ${activeSourceCount} 个源抓取 ${formatCount(rawTotalNodes)} 个，过滤 ${formatCount(excludedNodes)} 个后可用 ${formatCount(totalNodes)} 个`
+            : `全部成功 · ${activeSourceCount} 个源聚合 ${formatCount(totalNodes)} 个节点`;
+        return `${base}${excludedScopeSuffix}`;
+      }
+    }
+    return `${board.headline}${excludedScopeSuffix}`;
+  }, [board, orderedSources, excludedNodes, rawTotalNodes, totalNodes, excludedScopeSuffix]);
 
   return (
     <div className="space-y-4 sm:space-y-6">
@@ -420,7 +484,10 @@ export function DashboardPanel({
                       {`「${entry.name}」刷新失败`}
                     </p>
                     <p className="break-words text-xs text-danger-note-fg">
-                      {entry.error || "抓取上游失败，请检查订阅链接或自动激活设置。"}
+                      {entry.error || "抓取上游失败"}
+                    </p>
+                    <p className="text-2xs text-fg-60">
+                      {describeSourceErrorHint(entry.error)}
                     </p>
                   </div>
                 </div>
@@ -489,7 +556,7 @@ export function DashboardPanel({
           label="数据源"
           value={totalSources}
           icon={<Icon icon={Server} size="md" />}
-          accent="text-primary-300"
+          accent="text-fg-45"
           hint={`${enabledSources} 启用 · ${remoteSources} 远程 / ${manualSources} 手动${monitorSources > 0 ? ` / ${monitorSources} 监控` : ""}`}
           onClick={() => onNavigate("sources")}
         />
@@ -498,17 +565,29 @@ export function DashboardPanel({
           label="订阅"
           value={totalSubscriptions}
           icon={<Icon icon={Link2} size="md" />}
-          accent="text-indigo-300"
+          accent="text-fg-45"
           hint={`${allSourceSubscriptions} 条使用全部启用源`}
           onClick={() => onNavigate("subscriptions")}
         />
         <StatCard
           className="animate-rise stagger-3"
           label="可用节点"
-          value={totalNodes}
+          value={proxyNodes}
           icon={<Icon icon={Boxes} size="md" />}
-          accent="text-success-note-fg"
-          hint={renamedNodes > 0 ? `${renamedNodes} 个已改名` : "来自启用源的节点快照"}
+          accent="text-fg-45"
+          hint={(() => {
+            const parts: string[] = [];
+            if (infoNodes > 0) {
+              parts.push(`另有 ${formatCount(infoNodes)} 个信息/公告节点`);
+            }
+            if (excludedNodes > 0) {
+              parts.push(`已过滤 ${formatCount(excludedNodes)} 个`);
+            }
+            if (renamedNodes > 0) {
+              parts.push(`改名 ${formatCount(renamedNodes)}`);
+            }
+            return parts.length > 0 ? parts.join(" · ") : "来自启用源的真实代理节点";
+          })()}
           onClick={() => onNavigate("sources")}
         />
         <StatCard
@@ -526,18 +605,16 @@ export function DashboardPanel({
         />
       </div>
 
-      <div ref={refreshSectionRef} className="grid gap-4 sm:gap-6 lg:grid-cols-12">
+      <div ref={refreshSectionRef} className="grid gap-4 sm:gap-6 lg:grid-cols-12 lg:items-start">
         {/* 左侧（7 列）：整合原刷新状态页 + 源健康展开 */}
         <SpotlightCard className="animate-rise p-4 sm:p-6 lg:col-span-7">
           <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
             <div className="space-y-1">
               <CardTitle className="flex items-center gap-2 text-base">
-                <Icon icon={Activity} size="md" className="text-primary-300" />
+                <Icon icon={Activity} size="md" className="text-fg-60" />
                 最近刷新明细
               </CardTitle>
-              <p className="text-xs text-fg-45">
-                {board ? board.headline : "最近一次抓取数据源与生成订阅的逐项结果"}
-              </p>
+              <p className="text-xs text-fg-45">{refreshHeadline}</p>
             </div>
             <SegmentedControl
               label="刷新明细分类"
@@ -557,9 +634,7 @@ export function DashboardPanel({
             {board ? (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="text-fg-60 tabular-nums">
-                    总计 {formatCount(board.totalNodes)} 个节点
-                  </span>
+                  <span className="text-fg-60 tabular-nums">{nodeCountExplain}</span>
                   <span
                     className={cn(
                       "font-medium tabular-nums",
@@ -575,7 +650,7 @@ export function DashboardPanel({
                 </div>
                 <GrowBar
                   percent={successPercent}
-                  count={board.totalNodes}
+                  count={proxyNodes}
                   fillClassName={
                     board.tone === "error"
                       ? "bg-bar-error"
@@ -612,7 +687,14 @@ export function DashboardPanel({
                 <ul className="space-y-2">
                   {orderedSources.map((entry) => {
                     const source = sourceById.get(entry.id);
-                    const stat = sourceStats.find((s) => s.sourceId === entry.id);
+                    const stat = sourceStatById.get(entry.id);
+                    const effectiveNodeCount =
+                      stats && stat ? stat.nodeCount : entry.nodeCount;
+                    const excludedForSource =
+                      stats && stat
+                        ? (stat.excludedCount ?? Math.max(0, entry.nodeCount - stat.nodeCount))
+                        : 0;
+                    const infoForSource = stats && stat ? (stat.infoNodeCount ?? 0) : 0;
                     const canRefresh = Boolean(onRefreshSource) && knownSourceIds.has(entry.id);
                     const isEntryRefreshing =
                       refreshingTarget?.kind === "source" && refreshingTarget.id === entry.id;
@@ -684,7 +766,19 @@ export function DashboardPanel({
                               <span className="text-xs text-fg-45">跳过</span>
                             ) : entry.ok ? (
                               <span className="text-xs tabular-nums text-fg-45">
-                                {formatCount(entry.nodeCount)} 节点
+                                {(() => {
+                                  const sourceProxyCount = Math.max(0, effectiveNodeCount - infoForSource);
+                                  if (infoForSource > 0) {
+                                    const suffix =
+                                      excludedForSource > 0
+                                        ? ` · 过滤 ${formatCount(excludedForSource)}`
+                                        : "";
+                                    return `${formatCount(sourceProxyCount)} 代理 · ${formatCount(infoForSource)} 信息${suffix}`;
+                                  }
+                                  return excludedForSource > 0
+                                    ? `${formatCount(effectiveNodeCount)} 节点（过滤 ${formatCount(excludedForSource)}）`
+                                    : `${formatCount(effectiveNodeCount)} 节点`;
+                                })()}
                               </span>
                             ) : (
                               <Badge variant="destructive">刷新失败</Badge>
@@ -734,9 +828,11 @@ export function DashboardPanel({
                                   onNavigate("sources", { editSourceId: entry.id })
                                 }
                                 emptyHint={
-                                  source.kind === "manual"
-                                    ? "该源还没有可解析的节点文本。"
-                                    : "还没有节点快照，先刷新一次即可看到节点。"
+                                  !entry.pending && !entry.skipped && !entry.ok
+                                    ? `最近一次刷新失败（${entry.error || "抓取异常"}），未能写入节点快照。${describeSourceErrorHint(entry.error)} 请先点击右上角编辑图标检查链接配置后再重试。`
+                                    : source.kind === "manual"
+                                      ? "该源还没有可解析的节点文本。"
+                                      : "还没有节点快照，先刷新一次即可看到节点。"
                                 }
                               />
                             </div>
@@ -790,9 +886,11 @@ export function DashboardPanel({
                             <span className="text-xs text-fg-45">尚未刷新</span>
                           ) : entry.ok ? (
                             <span className="text-xs tabular-nums text-fg-45">
-                              {entry.filteredCount && entry.filteredCount > 0
-                                ? `已写入 ${entry.nodeCount} 节点（过滤 ${entry.filteredCount}）`
-                                : `已写入 ${entry.nodeCount} 节点`}
+                              {staleness
+                                ? `历史写入 ${entry.nodeCount} 节点（${formatRelativeTime(lastSuccessAt ?? lastRunAt)}缓存${entry.filteredCount && entry.filteredCount > 0 ? ` · 过滤 ${entry.filteredCount}` : ""}）`
+                                : entry.filteredCount && entry.filteredCount > 0
+                                  ? `已写入 ${entry.nodeCount} 节点（过滤 ${entry.filteredCount}）`
+                                  : `已写入 ${entry.nodeCount} 节点（缓存）`}
                             </span>
                           ) : (
                             <Badge variant="destructive">生成失败</Badge>
@@ -844,10 +942,14 @@ export function DashboardPanel({
           <CardHeader className="flex flex-row items-center justify-between gap-4">
             <div className="space-y-1">
               <CardTitle className="flex items-center gap-2 text-base">
-                <Icon icon={Waypoints} size="md" className="text-primary-300" />
+                <Icon icon={Waypoints} size="md" className="text-fg-60" />
                 协议分布
               </CardTitle>
-              <p className="text-xs text-fg-45">按启用源解析出的节点协议统计</p>
+              <p className="text-xs text-fg-45">
+                {infoNodes > 0
+                  ? `仅统计真实代理节点（不含 ${formatCount(infoNodes)} 个信息/公告节点）`
+                  : "按启用源过滤后的真实代理节点统计"}
+              </p>
             </div>
             <span className="text-xs tabular-nums text-fg-45">{protocols.length} 种</span>
           </CardHeader>
@@ -860,6 +962,16 @@ export function DashboardPanel({
               </div>
             ) : protocols.length === 0 ? (
               <EmptyState>还没有节点数据，刷新一次或等待定时任务抓取。</EmptyState>
+            ) : protocols.length === 1 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ink/10 bg-ink/[0.03] px-3.5 py-3">
+                <div className="flex items-center gap-2.5">
+                  <ProtocolBadge type={protocols[0]!.type} />
+                  <span className="text-sm font-medium tabular-nums text-fg">
+                    {formatCount(protocols[0]!.count)} 个代理节点
+                  </span>
+                </div>
+                <span className="text-xs tabular-nums text-fg-45">占比 100%</span>
+              </div>
             ) : (
               <MotionList as="ul" className="space-y-3" animateOnMount>
                 {protocols.map((item) => (
@@ -869,12 +981,14 @@ export function DashboardPanel({
                         <ProtocolBadge type={item.type} />
                         <span className="text-fg-60 tabular-nums">{formatCount(item.count)} 个节点</span>
                       </span>
-                      <span className="tabular-nums text-fg-45">{formatPercent(item.count, totalNodes)}</span>
+                      <span className="tabular-nums text-fg-45">
+                        {formatPercent(item.count, protocolTotal || proxyNodes)}
+                      </span>
                     </div>
                     <div className="h-1.5 overflow-hidden rounded-full bg-ink/10">
                       <div
                         className="bar-fill animate-bar-grow h-full rounded-full bg-gradient-to-r from-primary-500 to-indigo-400"
-                        style={{ width: protocolWidth(item, totalNodes) }}
+                        style={{ width: protocolWidth(item, protocolTotal || proxyNodes) }}
                       />
                     </div>
                   </MotionItem>

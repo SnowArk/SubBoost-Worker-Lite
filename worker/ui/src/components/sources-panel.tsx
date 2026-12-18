@@ -2,7 +2,11 @@ import * as React from "react";
 import {
   Boxes,
   Check,
+  CircleAlert,
+  CircleCheck,
   Ellipsis,
+  Eye,
+  EyeOff,
   LoaderCircle,
   Network,
   Pencil,
@@ -44,6 +48,7 @@ import {
   type NodeNameFilterConfig,
 } from "@subboost/core/subscription/node-name-filter";
 import { previewFlowerCloudProductUrl, validateFlareSolverrEndpoint } from "../lib/flowercloud";
+import { describeSourceErrorHint, formatRelativeTime, maskSensitiveUrl } from "../lib/format";
 import type {
   AppState,
   MonitorServerPreview,
@@ -240,6 +245,8 @@ export function SourcesPanel({
   const [open, setOpen] = React.useState(false);
   const [drawerTab, setDrawerTab] = React.useState<DrawerTab>("connection");
   const [draft, setDraft] = React.useState<Draft>(emptyDraft());
+  const [initialDraftSnapshot, setInitialDraftSnapshot] = React.useState<string>("");
+  const [urlRevealed, setUrlRevealed] = React.useState(false);
   const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState("");
@@ -272,7 +279,10 @@ export function SourcesPanel({
 
   const openDrawerForSource = React.useCallback(
     (source: SourceDto, tab: DrawerTab) => {
-      setDraft(toDraft(source));
+      const nextDraft = toDraft(source);
+      setDraft(nextDraft);
+      setInitialDraftSnapshot(JSON.stringify(nextDraft));
+      setUrlRevealed(false);
       setEditingIndex(state.sources.findIndex((item) => item.id === source.id));
       setDrawerTab(tab);
       setError("");
@@ -385,7 +395,10 @@ export function SourcesPanel({
   }, [open, draft.id, draft.kind, drawerTab, onLoadNodes]);
 
   const openCreate = () => {
-    setDraft(emptyDraft());
+    const nextDraft = emptyDraft();
+    setDraft(nextDraft);
+    setInitialDraftSnapshot(JSON.stringify(nextDraft));
+    setUrlRevealed(true);
     setEditingIndex(null);
     setDrawerTab("connection");
     setError("");
@@ -692,6 +705,24 @@ export function SourcesPanel({
 
   const governanceNodes = draft.kind === "manual" ? parse.nodes : (filteredNodesState.data?.nodes ?? []);
   const governanceLoading = draft.kind === "manual" ? parse.status === "loading" : filteredNodesState.loading;
+  const drawerDirty = editingIndex === null || JSON.stringify(draft) !== initialDraftSnapshot;
+  const editingStatus = draft.id ? statusBySource.get(draft.id) : undefined;
+  const lastRunAt = state.status?.lastRunAt ?? null;
+  const affectedCountBySourceId = React.useMemo(() => {
+    const countsMap = new Map<string, number>();
+    for (const source of state.sources) {
+      let affected = 0;
+      for (const sub of state.subscriptions) {
+        if (sub.sourceMode === "all") {
+          if (source.enabled) affected += 1;
+        } else if (sub.sourceIds.includes(source.id)) {
+          affected += 1;
+        }
+      }
+      countsMap.set(source.id, affected);
+    }
+    return countsMap;
+  }, [state.sources, state.subscriptions]);
 
   return (
     <Card>
@@ -822,13 +853,39 @@ export function SourcesPanel({
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="truncate text-sm font-medium text-fg">{source.name}</span>
                           {status?.ok === false ? <Badge variant="destructive">失败</Badge> : null}
-                          {!refreshOn ? <Badge variant="outline">跳过刷新</Badge> : null}
-                          {!source.enabled ? <Badge variant="outline">不进订阅</Badge> : null}
+                          {!refreshOn ? (
+                            <Badge
+                              variant="outline"
+                              title="已关闭该源的「参与刷新」开关，定时与手动刷新会保留现有快照"
+                            >
+                              跳过刷新
+                            </Badge>
+                          ) : null}
+                          {!source.enabled ? (
+                            <Badge
+                              variant="outline"
+                              title="已关闭该源的「参与订阅」开关，节点不会输出到订阅"
+                            >
+                              不进订阅
+                            </Badge>
+                          ) : null}
                         </div>
                         <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs text-fg-45">
                           <span>{sourceKindLabel(source.kind)}</span>
                           <span aria-hidden="true">·</span>
-                          <span className="tabular-nums">{status?.nodeCount ?? "-"} 个节点</span>
+                          <span className="tabular-nums">
+                            {typeof status?.nodeCount === "number"
+                              ? `${status.nodeCount} 个节点`
+                              : status?.ok === false
+                                ? "上次抓取失败，暂无快照"
+                                : "尚未抓取"}
+                          </span>
+                          {!refreshOn ? (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>保留既有快照（已关闭参与刷新）</span>
+                            </>
+                          ) : null}
                           {source.nodeNameFilter?.enabled ? (
                             <>
                               <span aria-hidden="true">·</span>
@@ -855,9 +912,20 @@ export function SourcesPanel({
                           ) : null}
                         </p>
                         {status?.ok === false ? (
-                          <InlineNote tone="danger" variant="plain">
-                            {status.error || "最近一次刷新失败，请检查配置或重试。"}
-                          </InlineNote>
+                          <div className="space-y-0.5 pt-0.5">
+                            <InlineNote tone="danger" variant="plain">
+                              <span>{status.error || "最近一次刷新失败"}</span>
+                              {lastRunAt ? (
+                                <span className="text-fg-45">{` · 失败于 ${formatRelativeTime(lastRunAt)}`}</span>
+                              ) : null}
+                              {(affectedCountBySourceId.get(source.id) ?? 0) > 0 ? (
+                                <span className="text-fg-45">
+                                  {` · 影响 ${affectedCountBySourceId.get(source.id)} 条订阅`}
+                                </span>
+                              ) : null}
+                            </InlineNote>
+                            <p className="text-2xs text-fg-45">{describeSourceErrorHint(status.error)}</p>
+                          </div>
                         ) : null}
                       </div>
 
@@ -872,10 +940,20 @@ export function SourcesPanel({
                           <Icon icon={Network} />
                           节点
                         </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`编辑 ${source.name}`}
+                          onClick={() => openDrawerForSource(source, "connection")}
+                        >
+                          <Icon icon={Pencil} />
+                          编辑
+                        </Button>
                         {onRefreshSource ? (
                           <LoadingButton
                             type="button"
-                            variant={status?.ok === false ? "secondary" : "ghost"}
+                            variant="secondary"
                             size="sm"
                             aria-label={`刷新源 ${source.name}`}
                             loading={isRefreshingThis}
@@ -887,16 +965,6 @@ export function SourcesPanel({
                             {status?.ok === false ? "重试" : "刷新"}
                           </LoadingButton>
                         ) : null}
-                        <Button
-                          type="button"
-                          variant={status?.ok === false ? "ghost" : "secondary"}
-                          size="sm"
-                          aria-label={`编辑 ${source.name}`}
-                          onClick={() => openDrawerForSource(source, "connection")}
-                        >
-                          <Icon icon={Pencil} />
-                          编辑
-                        </Button>
                         <ActionMenu
                           label={`${source.name} 更多操作`}
                           trigger={({ ref, open: menuOpen, menuId, onClick }) => (
@@ -934,17 +1002,59 @@ export function SourcesPanel({
             })}
           </SortableList>
         )}
+
+        {state.sources.length > 0 && state.sources.length <= 3 && !isFiltered ? (
+          <div className="flex flex-col gap-2 rounded-xl border border-dashed border-ink/15 bg-ink/[0.02] px-4 py-3 text-xs text-fg-45 sm:flex-row sm:items-center sm:justify-between">
+            <p className="leading-relaxed">
+              当前共 {counts.total} 个数据源；点击「节点」可一站式配置名称筛选、命名模板与逐节点改名，拖拽左侧手柄调整跨源聚合顺序。
+            </p>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={openCreate}
+              className="shrink-0 self-start sm:self-auto"
+            >
+              <Icon icon={Plus} />
+              继续添加源
+            </Button>
+          </div>
+        ) : null}
       </CardContent>
 
       {/* 统一右侧抽屉：基础连接 + 节点治理（移动端自动贴底全宽抽屉） */}
       <Drawer open={open} onOpenChange={setOpen}>
         <DrawerContent aria-describedby={undefined}>
           <DrawerHeader>
-            <div className="flex flex-wrap items-baseline gap-2">
-              <DrawerTitle>
-                {editingIndex === null ? "添加数据源" : draft.name.trim() || "编辑数据源"}
-              </DrawerTitle>
-              <span className="text-2xs text-fg-45">{sourceKindLabel(draft.kind)}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
+              <div className="flex min-w-0 flex-wrap items-baseline gap-2">
+                <DrawerTitle>
+                  {editingIndex === null ? "添加数据源" : draft.name.trim() || "编辑数据源"}
+                </DrawerTitle>
+                <span className="text-2xs text-fg-45">{sourceKindLabel(draft.kind)}</span>
+              </div>
+              {editingIndex !== null ? (
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 text-2xs",
+                    drawerDirty
+                      ? "border-warning-note-border bg-warning-note-bg text-warning-note-fg"
+                      : "border-ink/10 bg-ink/5 text-fg-60"
+                  )}
+                >
+                  {drawerDirty ? (
+                    <>
+                      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-warning-note-fg" />
+                      有未保存修改
+                    </>
+                  ) : (
+                    <>
+                      <Icon icon={CircleCheck} size="xs" className="text-success-note-fg" />
+                      未修改
+                    </>
+                  )}
+                </span>
+              ) : null}
             </div>
             <div className="mt-3">
               <SegmentedControl
@@ -964,6 +1074,42 @@ export function SourcesPanel({
 
           <form id="source-drawer-form" onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
             <DrawerBody className="space-y-4">
+              {editingIndex !== null && editingStatus?.ok === false ? (
+                <div
+                  role="alert"
+                  className="flex flex-col gap-2.5 rounded-xl border border-danger-note-border bg-danger-note-bg p-3"
+                >
+                  <div className="flex items-start gap-2 text-danger-note-fg">
+                    <Icon icon={CircleAlert} size="sm" className="mt-0.5 shrink-0" />
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-xs font-medium text-fg">
+                        最近刷新失败：{editingStatus.error || "抓取上游异常"}
+                        {lastRunAt ? `（${formatRelativeTime(lastRunAt)}）` : ""}
+                      </p>
+                      <p className="text-2xs leading-relaxed text-fg-60">
+                        {describeSourceErrorHint(editingStatus.error)}
+                      </p>
+                    </div>
+                  </div>
+                  {onRefreshSource && draft.id ? (
+                    <div className="flex justify-end">
+                      <LoadingButton
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        loading={refreshingSourceId === draft.id}
+                        disabled={refreshDisabled || refreshingSourceId === draft.id}
+                        loadingLabel="重试中…"
+                        onClick={() => void onRefreshSource(draft.id!)}
+                      >
+                        <Icon icon={RefreshCw} />
+                        单源重试
+                      </LoadingButton>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
               {drawerTab === "connection" ? (
                 <>
                   <FormField label="名称" required>
@@ -994,13 +1140,44 @@ export function SourcesPanel({
                     <FormField
                       label="订阅 URL"
                       required
-                      description="仅支持 http/https，且必须通过 SSRF 校验。"
+                      description="仅支持 http/https，且必须通过 SSRF 校验；已有链接默认脱敏以防泄露。"
                     >
-                      <Input
-                        value={draft.url}
-                        onChange={(event) => setDraft({ ...draft, url: event.target.value })}
-                        placeholder="https://example.com/sub?token=..."
-                      />
+                      {!urlRevealed && editingIndex !== null && draft.url.trim() ? (
+                        <div className="flex h-11 items-center justify-between gap-2 rounded-xl border border-field-border bg-field px-3 sm:h-10">
+                          <span className="min-w-0 truncate font-mono text-xs text-fg-60">
+                            {maskSensitiveUrl(draft.url)}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setUrlRevealed(true)}
+                            className="h-7 shrink-0 px-2 text-xs"
+                          >
+                            <Icon icon={Eye} size="xs" />
+                            显示并编辑
+                          </Button>
+                        </div>
+                      ) : (
+                        <div className="relative">
+                          <Input
+                            value={draft.url}
+                            onChange={(event) => setDraft({ ...draft, url: event.target.value })}
+                            placeholder="https://example.com/sub?token=..."
+                            className={cn(editingIndex !== null && draft.url.trim() && "pr-10")}
+                          />
+                          {editingIndex !== null && draft.url.trim() ? (
+                            <IconButton
+                              label="隐藏订阅 URL"
+                              variant="ghost"
+                              onClick={() => setUrlRevealed(false)}
+                              className="absolute right-1 top-1/2 h-8 w-8 -translate-y-1/2 rounded-lg text-fg-45 hover:text-fg"
+                            >
+                              <Icon icon={EyeOff} size="sm" />
+                            </IconButton>
+                          ) : null}
+                        </div>
+                      )}
                     </FormField>
                   ) : draft.kind === "monitor" ? (
                     <>
@@ -1358,9 +1535,11 @@ export function SourcesPanel({
                       loading={governanceLoading}
                       maxHeightClassName="max-h-[45dvh] sm:max-h-[360px]"
                       emptyHint={
-                        draft.kind === "manual"
-                          ? "在「基础连接」粘贴节点链接后会自动解析出名称与协议。"
-                          : "还没有节点快照，保存并刷新一次即可看到节点。"
+                        editingStatus?.ok === false
+                          ? `最近一次刷新失败（${editingStatus.error || "抓取异常"}），暂未拉取到节点；请先切回「基础连接」核对订阅 URL 或凭据后再重试。`
+                          : draft.kind === "manual"
+                            ? "在「基础连接」粘贴节点链接后会自动解析出名称与协议。"
+                            : "还没有节点快照，保存并刷新一次即可看到节点。"
                       }
                     />
                     {draft.kind === "manual" && parse.errors.length > 0 ? (
@@ -1393,8 +1572,13 @@ export function SourcesPanel({
                 <Button type="button" variant="secondary" onClick={() => setOpen(false)}>
                   取消
                 </Button>
-                <LoadingButton type="submit" loading={saving} loadingLabel="保存中…">
-                  保存
+                <LoadingButton
+                  type="submit"
+                  loading={saving}
+                  loadingLabel="保存中…"
+                  disabled={editingIndex !== null && !drawerDirty}
+                >
+                  {editingIndex !== null && !drawerDirty ? "未修改" : "保存"}
                 </LoadingButton>
               </div>
             </DrawerFooter>

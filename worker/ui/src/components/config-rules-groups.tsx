@@ -304,11 +304,17 @@ export function BuiltinProxyGroupsCard({
                               aria-label={`启用 ${displayName}`}
                               checked={enabled}
                               disabled={locked}
+                              title={locked ? "基础必选策略组，不可关闭" : undefined}
                               onCheckedChange={(checked) => onChange(setModuleEnabled(config, mod.id, checked))}
                             />
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-sm font-medium text-fg">{displayName}</span>
+                                {locked ? (
+                                  <Badge variant="outline" title="基础必选策略组，不可关闭">
+                                    必选
+                                  </Badge>
+                                ) : null}
                                 {tags.map((tag) => (
                                   <Badge key={tag} variant="outline">
                                     {tag}

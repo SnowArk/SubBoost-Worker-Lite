@@ -107,11 +107,11 @@
     --ink: #fff;
     --shade: #000;
     --fg: #fff;
-    --fg-80: color-mix(in oklab, #fff 80%, transparent);
-    --fg-70: color-mix(in oklab, #fff 70%, transparent);
-    --fg-60: color-mix(in oklab, #fff 60%, transparent);
-    --fg-45: color-mix(in oklab, #fff 45%, transparent);
-    --fg-35: color-mix(in oklab, #fff 35%, transparent);
+    --fg-80: color-mix(in oklab, #fff 86%, transparent);
+    --fg-70: color-mix(in oklab, #fff 78%, transparent);
+    --fg-60: color-mix(in oklab, #fff 72%, transparent);
+    --fg-45: color-mix(in oklab, #fff 64%, transparent);
+    --fg-35: color-mix(in oklab, #fff 54%, transparent);
     --heading-from: #fff;
     --heading-to: color-mix(in oklab, #fff 60%, transparent);
     --border-default: rgba(255, 255, 255, 0.1);
@@ -185,10 +185,10 @@
     --tab-track-bg: color-mix(in oklab, #fff 5%, transparent);
     --tab-active-bg: color-mix(in oklab, #fff 10%, transparent);
     --tab-active-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
-    --switch-on-bg: color-mix(in oklab, var(--color-primary-500) 60%, transparent);
-    --switch-on-border: color-mix(in oklab, var(--color-primary-500) 50%, transparent);
-    --switch-off-bg: color-mix(in oklab, #fff 20%, transparent);
-    --switch-off-border: color-mix(in oklab, #fff 20%, transparent);
+    --switch-on-bg: var(--color-primary-500);
+    --switch-on-border: var(--color-primary-400);
+    --switch-off-bg: color-mix(in oklab, #fff 16%, transparent);
+    --switch-off-border: color-mix(in oklab, #fff 24%, transparent);
 
     /* project scales (dark = original values) */
     --color-primary: #6366f1;
@@ -400,8 +400,8 @@
     --fg-80: #1e293b;
     --fg-70: #334155;
     --fg-60: #475569;
-    --fg-45: #536379;
-    --fg-35: #536379;
+    --fg-45: #475569;
+    --fg-35: #475569;
     --heading-from: #0f172a;
     --heading-to: #0f172a;
     --border-default: color-mix(in oklab, #1e3a6e 10%, transparent);
@@ -471,10 +471,10 @@
     --tab-track-bg: #eef2f8;
     --tab-active-bg: #fff;
     --tab-active-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 6px 16px -8px rgba(37, 99, 235, 0.3);
-    --switch-on-bg: #2563eb;
-    --switch-on-border: #2563eb;
-    --switch-off-bg: #7b8aa0;
-    --switch-off-border: #7b8aa0;
+    --switch-on-bg: #4f46e5;
+    --switch-on-border: #4f46e5;
+    --switch-off-bg: #94a3b8;
+    --switch-off-border: #94a3b8;
 
     --color-primary: #2563eb;
     --color-primary-50: #eff6ff;

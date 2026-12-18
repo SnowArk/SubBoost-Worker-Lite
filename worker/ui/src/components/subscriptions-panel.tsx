@@ -4,6 +4,8 @@ import {
   Check,
   Copy,
   Ellipsis,
+  Eye,
+  EyeOff,
   Link2,
   Pencil,
   Plus,
@@ -39,7 +41,9 @@ import { cn } from "@subboost/ui/lib/utils";
 import { LoadingButton } from "@subboost/ui/motion/loading-button";
 import { MotionItem, MotionList } from "@subboost/ui/motion/motion-list";
 import { EMPTY_SUBSCRIPTION_NODE_NAME } from "@subboost/core/subscription/empty-subscription-node";
+import { formatRelativeTime, maskSensitiveUrl } from "../lib/format";
 import type { ConfigSection } from "../lib/routes";
+import { describeStatusStaleness } from "../lib/status-staleness";
 import type {
   AppState,
   SubscriptionDto,
@@ -159,6 +163,7 @@ export function SubscriptionsPanel({
   const [bindAllSources, setBindAllSources] = React.useState(true);
   const [error, setError] = React.useState("");
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
+  const [revealedIds, setRevealedIds] = React.useState<Record<string, boolean>>({});
   const [sharingId, setSharingId] = React.useState<string | null>(null);
   const [shareMounted, setShareMounted] = React.useState(false);
   const [query, setQuery] = React.useState("");
@@ -201,6 +206,11 @@ export function SubscriptionsPanel({
     () => new Map((state.status?.subscriptions ?? []).map((item) => [item.subscriptionId, item])),
     [state.status]
   );
+  const staleness = React.useMemo(
+    () => describeStatusStaleness(state.status, state.statusStaleAfterMs),
+    [state.status, state.statusStaleAfterMs]
+  );
+  const lastSuccessAt = state.status?.lastSuccessAt ?? state.status?.lastRunAt ?? null;
 
   const boundNormalSources = React.useMemo(
     () => state.sources.filter((source) => source.kind !== "monitor"),
@@ -481,6 +491,8 @@ export function SubscriptionsPanel({
               const subStatus = statusBySub.get(subscription.id);
               const emptyBinding = isSourceBindingEmpty(subscription, knownSourceIds);
               const failed = subStatus?.ok === false;
+              const ungenerated = !subStatus && state.status !== null;
+              const staleCache = Boolean(subStatus?.ok && staleness !== null);
               const isRefreshingThis = refreshingSubscriptionId === subscription.id;
               const displayLink = encryptedOnly
                 ? subscription.ageLink
@@ -498,7 +510,9 @@ export function SubscriptionsPanel({
                       "group flex flex-col gap-2.5 rounded-xl border bg-surface py-3 pl-9 pr-3 transition-[border-color,background-color] duration-200 sm:flex-row sm:items-center sm:gap-3 sm:pr-4",
                       emptyBinding || failed
                         ? "border-danger-note-border/50 hover:border-danger-note-border hover:bg-ink/[0.03]"
-                        : "border-card-border hover:border-card-border-hover hover:bg-ink/[0.03]"
+                        : staleCache
+                          ? "border-warning-note-border/50 hover:border-warning-note-border hover:bg-ink/[0.03]"
+                          : "border-card-border hover:border-card-border-hover hover:bg-ink/[0.03]"
                     )}
                   >
                     <SortableHandle />
@@ -509,11 +523,25 @@ export function SubscriptionsPanel({
                         </span>
                         {emptyBinding ? <Badge variant="destructive">未绑定源</Badge> : null}
                         {failed ? <Badge variant="destructive">生成失败</Badge> : null}
+                        {!failed && !emptyBinding && ungenerated ? (
+                          <Badge variant="outline">尚未生成</Badge>
+                        ) : null}
+                        {!failed && !emptyBinding && staleCache ? (
+                          <Badge variant="warning">缓存已过期</Badge>
+                        ) : null}
                       </div>
                       {(() => {
                         const boundLabel = formatBoundSources(subscription);
                         const extraItems: string[] = [];
-                        if (subStatus?.ok) extraItems.push(`已写入 ${subStatus.nodeCount ?? 0} 节点`);
+                        if (subStatus?.ok) {
+                          extraItems.push(
+                            staleCache && lastSuccessAt
+                              ? `历史写入 ${subStatus.nodeCount ?? 0} 节点（${formatRelativeTime(lastSuccessAt)}缓存）`
+                              : `上次写入 ${subStatus.nodeCount ?? 0} 节点（缓存）`
+                          );
+                        } else if (ungenerated) {
+                          extraItems.push("尚未生成缓存，拉取时将按需生成");
+                        }
                         if (!encryptedOnly && subscription.shortLink) extraItems.push("已启短链");
                         if (!boundLabel && extraItems.length === 0) return null;
                         return (
@@ -535,12 +563,27 @@ export function SubscriptionsPanel({
                           </p>
                         );
                       })()}
-                      <p
-                        className="truncate font-mono text-2xs text-fg-45"
-                        title={displayLink}
-                      >
-                        {displayLink}
-                      </p>
+                      <div className="flex min-w-0 items-center gap-1">
+                        <p
+                          className="min-w-0 truncate font-mono text-2xs text-fg-45"
+                          title={revealedIds[subscription.id] ? displayLink : "点击右侧眼睛图标查看完整链接"}
+                        >
+                          {revealedIds[subscription.id] ? displayLink : maskSensitiveUrl(displayLink)}
+                        </p>
+                        <IconButton
+                          label={revealedIds[subscription.id] ? `隐藏 ${subscription.name} 链接` : `显示 ${subscription.name} 完整链接`}
+                          variant="ghost"
+                          onClick={() =>
+                            setRevealedIds((current) => ({
+                              ...current,
+                              [subscription.id]: !current[subscription.id],
+                            }))
+                          }
+                          className="h-6 w-6 shrink-0 rounded-md text-fg-45 hover:text-fg"
+                        >
+                          <Icon icon={revealedIds[subscription.id] ? EyeOff : Eye} size="xs" />
+                        </IconButton>
+                      </div>
                       {emptyBinding ? (
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5">
                           <InlineNote tone="danger" variant="plain">
@@ -565,24 +608,24 @@ export function SubscriptionsPanel({
                     </div>
 
                     <div className="flex shrink-0 flex-wrap items-center justify-end gap-1 self-end sm:self-auto">
-                      {failed && onRefreshSubscription ? (
+                      {(failed || ungenerated) && onRefreshSubscription ? (
                         <LoadingButton
                           type="button"
                           variant="secondary"
                           size="sm"
                           loading={isRefreshingThis}
                           disabled={refreshDisabled || isRefreshingThis}
-                          loadingLabel="重试中…"
+                          loadingLabel={failed ? "重试中…" : "生成中…"}
                           onClick={() => void onRefreshSubscription(subscription.id)}
                         >
                           <Icon icon={RefreshCw} />
-                          重试
+                          {failed ? "重试" : "立即生成"}
                         </LoadingButton>
                       ) : null}
                       {onEditConfig ? (
                         <Button
                           type="button"
-                          variant={failed ? "ghost" : "secondary"}
+                          variant="ghost"
                           size="sm"
                           aria-label={`编辑 ${subscription.name} 的输出配置`}
                           onClick={() => onEditConfig(subscription.id)}
@@ -594,6 +637,16 @@ export function SubscriptionsPanel({
                       <Button
                         type="button"
                         variant="ghost"
+                        size="sm"
+                        aria-label={`分享 ${subscription.name} 二维码`}
+                        onClick={() => openShare(subscription.id)}
+                      >
+                        <Icon icon={QrCode} />
+                        分享
+                      </Button>
+                      <Button
+                        type="button"
+                        variant={failed || (ungenerated && Boolean(onRefreshSubscription)) ? "ghost" : "secondary"}
                         size="sm"
                         aria-label={`复制 ${subscription.name} 链接`}
                         onClick={() => void handleCopy(subscription)}
@@ -611,16 +664,6 @@ export function SubscriptionsPanel({
                           className={cn(copiedId === subscription.id ? "hidden" : undefined)}
                         />
                         {copiedId === subscription.id ? "已复制" : "复制"}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        aria-label={`分享 ${subscription.name} 二维码`}
-                        onClick={() => openShare(subscription.id)}
-                      >
-                        <Icon icon={QrCode} />
-                        分享
                       </Button>
                       <ActionMenu
                         label={`${subscription.name} 更多操作`}
@@ -675,6 +718,25 @@ export function SubscriptionsPanel({
             })}
           </SortableList>
         )}
+
+        {state.subscriptions.length > 0 && state.subscriptions.length <= 2 && !isFiltered ? (
+          <div className="flex flex-col gap-2 rounded-xl border border-dashed border-ink/15 bg-ink/[0.02] px-4 py-3 text-xs text-fg-45 sm:flex-row sm:items-center sm:justify-between">
+            <p className="leading-relaxed">
+              每条订阅都维护独立策略组、分流规则、节点排序与链式代理；可按设备或场景再建一条订阅，链接默认脱敏以防截图泄露。
+            </p>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={state.sources.length === 0}
+              onClick={openCreate}
+              className="shrink-0 self-start sm:self-auto"
+            >
+              <Icon icon={Plus} />
+              新建场景订阅
+            </Button>
+          </div>
+        ) : null}
       </CardContent>
 
       {shareMounted ? (

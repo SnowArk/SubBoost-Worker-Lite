@@ -219,14 +219,22 @@ export function ConfigRulesSection({ config, onChange }: ConfigRulesSectionProps
           <div aria-disabled={!clashMode} className={cn("space-y-2", !clashMode && "opacity-60")}>
             <SwitchField
               label="国内 IP 规则跳过 DNS 解析（no-resolve）"
-              description="避免访问国内 IP 规则时提前在本地触发 DNS 查询（默认开启）。"
+              description={
+                clashMode
+                  ? "避免访问国内 IP 规则时提前在本地触发 DNS 查询（默认开启）。"
+                  : "避免访问国内 IP 规则时提前在本地触发 DNS 查询（当前为通用规则模式，仅 Clash 专用模式可配置）。"
+              }
               checked={cnIpNoResolve}
               disabled={!clashMode}
               onCheckedChange={(checked) => onChange({ ...config, cnIpNoResolve: checked })}
             />
             <SwitchField
               label="国内服务追加完整 cn 规则集"
-              description="在「🌍 非中国」之后追加 geosite/cn.mrs 补充直连，提高国内域名命中率（默认开启）。"
+              description={
+                clashMode
+                  ? "在「🌍 非中国」之后追加 geosite/cn.mrs 补充直连，提高国内域名命中率（默认开启）。"
+                  : "在「🌍 非中国」之后追加 geosite/cn.mrs 补充直连（当前为通用规则模式，仅 Clash 专用模式可配置）。"
+              }
               checked={experimentalCnUseCnRuleSet}
               disabled={!clashMode}
               onCheckedChange={(checked) =>

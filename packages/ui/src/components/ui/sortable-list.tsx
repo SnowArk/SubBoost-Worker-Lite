@@ -252,21 +252,20 @@ export function SortableHandle({ label, className }: SortableHandleProps = {}) {
       {...attributes}
       {...listeners}
       className={cn(
-        "group/handle absolute inset-y-0 left-1 flex w-8 cursor-grab touch-pan-y items-start justify-center pt-2",
-        "sm:items-center sm:pt-0 active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-40",
+        "group/handle absolute inset-y-0 left-1 flex w-8 cursor-grab touch-pan-y items-start justify-center pt-2.5",
+        "active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-35",
         className
       )}
     >
       <span
         className={cn(
-          "flex h-7 w-7 items-center justify-center rounded-md text-fg-35 transition-colors duration-150",
-          // 悬停整张卡片时先浮出一点，指针落到手柄上再加深：两级反馈，都不抢视线
-          "group-hover:text-fg-60 group-hover/handle:bg-ink/5 group-hover/handle:text-fg-70",
-          "group-focus-visible/handle:text-fg-70 group-focus-visible/handle:outline-2",
+          "flex h-7 w-7 items-center justify-center rounded-md text-fg-45 transition-colors duration-150",
+          "group-hover:text-fg-70 group-hover/handle:bg-ink/5 group-hover/handle:text-fg",
+          "group-focus-visible/handle:text-fg group-focus-visible/handle:outline-2",
           "group-focus-visible/handle:outline-offset-2 group-focus-visible/handle:outline-focus-ring"
         )}
       >
-        <Icon icon={GripVertical} size="xs" />
+        <Icon icon={GripVertical} size="sm" />
       </span>
     </button>
   );

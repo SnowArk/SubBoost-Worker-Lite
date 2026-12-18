@@ -183,13 +183,14 @@ describe("生成配置草稿", () => {
     ]);
   });
 
-  it("恢复内置默认前要确认", async () => {
+  it("恢复内置默认收进更多菜单且执行前要确认", async () => {
     const onResetSubscription = vi.fn(async (_id: string) => {});
     renderPanel({
       onResetSubscription,
       state: stateWithConfig({ ...DEFAULT_CONFIG, mixedPort: 7899 }),
     });
-    fireEvent.click(screen.getAllByRole("button", { name: "恢复内置默认" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "恢复内置默认" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("恢复内置默认配置？")).toBeTruthy();
     expect(onResetSubscription).not.toHaveBeenCalled();

@@ -97,6 +97,38 @@ describe("buildDashboardStats", () => {
     expect(stats.sourceStats.map((item) => item.sourceId)).toEqual(["s1", "s2"]);
   });
 
+  it("excludes deleted sources and subscriptions from lastRun counts and warnings", () => {
+    const s1 = source();
+    const stats = buildDashboardStats({
+      sources: [s1],
+      subscriptions: [subscription()],
+      status: {
+        ...STATUS,
+        sources: [
+          { sourceId: "s1", ok: true, nodeCount: 3 },
+          { sourceId: "deleted-source", ok: false, error: "HTTP 404" },
+        ],
+        subscriptions: [
+          { subscriptionId: "sub1", ok: true, nodeCount: 3 },
+          { subscriptionId: "deleted-sub", ok: true, nodeCount: 3 },
+          { subscriptionId: "deleted-sub-fail", ok: false, error: "boom" },
+        ],
+      },
+      snapshots: new Map<string, SnapshotRecord | null>([
+        ["s1", snapshot("s1", [node("a", "ss", 8001), node("b", "ss", 8002), node("c", "vless", 8003)])],
+      ]),
+      generatedAt: "2026-10-12T00:00:00.000Z",
+    });
+
+    expect(stats.lastRun).toMatchObject({
+      sourceOk: 1,
+      sourceFailed: 0,
+      subscriptionOk: 1,
+      subscriptionFailed: 0,
+    });
+    expect(stats.warnings).toEqual([]);
+  });
+
   it("excludes disabled sources from node totals and protocol mix", () => {
     const enabled = source();
     const disabled = source({ id: "s2", name: "停用源", enabled: false });
@@ -222,6 +254,37 @@ describe("buildDashboardStats", () => {
     expect(stats.warnings.map((item) => item.message)).toEqual([
       "还没有添加任何源，先导入一个上游订阅或手动节点。",
     ]);
-    expect(stats.nodes).toEqual({ total: 0, renamed: 0, protocols: [] });
+    expect(stats.nodes).toEqual({ total: 0, rawTotal: 0, excluded: 0, info: 0, renamed: 0, protocols: [] });
+  });
+
+  it("excludes info and notice pseudo-nodes from protocol breakdown while counting them in nodes.info", () => {
+    const s1 = source();
+    const snapshots = new Map<string, SnapshotRecord | null>([
+      [
+        "s1",
+        snapshot("s1", [
+          node("剩余流量：50 GB", "trojan", 443),
+          node("建议：切换到专线节点", "trojan", 443),
+          node("防丢失官网:https://example.com", "trojan", 443),
+          node("香港 01", "trojan", 8001),
+          node("日本 01", "vless", 8002),
+        ]),
+      ],
+    ]);
+
+    const stats = buildDashboardStats({
+      sources: [s1],
+      subscriptions: [subscription()],
+      status: null,
+      snapshots,
+      generatedAt: "2026-10-12T00:00:00.000Z",
+    });
+
+    expect(stats.nodes.total).toBe(5);
+    expect(stats.nodes.info).toBe(3);
+    expect(stats.nodes.protocols).toEqual([
+      { type: "trojan", count: 1 },
+      { type: "vless", count: 1 },
+    ]);
   });
 });

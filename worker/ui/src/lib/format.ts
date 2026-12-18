@@ -41,3 +41,34 @@ export function formatCount(value: number): string {
   if (!Number.isFinite(value)) return "0";
   return value.toLocaleString("zh-CN");
 }
+
+/** 对包含敏感 token 的订阅/上游链接做默认脱敏展示 */
+export function maskSensitiveUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.protocol}//${parsed.host}/…/***`;
+  } catch {
+    return "https://…/***";
+  }
+}
+
+/** 根据抓取报错给出常见原因与下一步排查建议 */
+export function describeSourceErrorHint(error?: string | null): string {
+  const text = (error ?? "").trim();
+  if (/\b400\b|\b401\b|\b403\b/i.test(text)) {
+    return "常见原因：订阅链接失效、Token 过期或被上游拦截，建议先核对订阅 URL 或自动激活凭据。";
+  }
+  if (/\b404\b/i.test(text)) {
+    return "常见原因：上游订阅地址不存在或路径已变更，请先核对订阅 URL。";
+  }
+  if (/\b429\b/i.test(text)) {
+    return "常见原因：上游触发频率限制，建议稍后再试或降低刷新频率。";
+  }
+  if (/cloudflare|turnstile|flaresolverr|人机/i.test(text)) {
+    return "常见原因：命中上游反爬或人机校验，请检查自动激活账号与 FlareSolverr 配置。";
+  }
+  if (/\b5\d\d\b|timeout|超时|network|fetch/i.test(text)) {
+    return "常见原因：上游服务暂时不可达或响应超时，可稍后重试。";
+  }
+  return "建议先检查上游链接与请求头配置，修正后再重试刷新。";
+}

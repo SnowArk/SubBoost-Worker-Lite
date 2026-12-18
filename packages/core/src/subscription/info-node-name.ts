@@ -15,6 +15,9 @@
 const SUBSCRIPTION_INFO_NODE_NAME_RE =
   /^(?:\[[^\]]+\]\s*)?(?:剩余流量|剩余订阅流量|距离下次重置剩余|套餐到期|订阅到期|到期时间|过期时间|流量|traffic|expired?|remaining|reset(?:\s+day)?)\s*[:：]/i;
 const PIPE_STYLE_ACCOUNT_INFO_NODE_NAME_RE = /^(?:\[[^\]]+\]\s*)?(?:余额|会员)\s*\|/;
+const SUBSCRIPTION_NOTICE_NODE_NAME_RE =
+  /^(?:\[[^\]]+\]\s*)?(?:建议|提示|温馨提示|公告|通知|说明|客服|群组|电报群|TG群|频道|官网|网址|备用域名|最新地址|发布页|(?:防|放)丢失?官网)\d*\s*[:：]/i;
+const SUBSCRIPTION_URL_NODE_NAME_RE = /https?:\/\/\S+/i;
 const SUBSCRIPTION_UPDATE_HINT_NODE_NAME_RE = /(版本太旧|请更新|更新软件|去官网更新)/;
 
 /** `67.7G` / `250G` / `1.5T` / `800M` / `0` —— 与 formatTrafficBytesCompact 的输出一致 */
@@ -56,6 +59,8 @@ export function isSubscriptionInfoNodeName(name: string): boolean {
   return (
     SUBSCRIPTION_INFO_NODE_NAME_RE.test(trimmed) ||
     PIPE_STYLE_ACCOUNT_INFO_NODE_NAME_RE.test(trimmed) ||
+    SUBSCRIPTION_NOTICE_NODE_NAME_RE.test(trimmed) ||
+    SUBSCRIPTION_URL_NODE_NAME_RE.test(trimmed) ||
     SUBSCRIPTION_UPDATE_HINT_NODE_NAME_RE.test(trimmed) ||
     hasMonitorTrafficTail(trimmed)
   );
