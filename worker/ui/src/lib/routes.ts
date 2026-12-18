@@ -3,11 +3,9 @@ import type { PageId } from "./types";
 /**
  * 管理页的 hash 路由。
  *
- * 顶层是五个页面（`#/sources`）；「生成配置」再分子页（`#/config/rules`、`#/config/nodes`、
- * `#/config/chains`、`#/config/base`、`#/config/json`），子页共用同一份草稿，切换子页不是换页面，因此单独解析。
- *
- * 生成配置页还可以指定编辑对象：`#/config/rules/<subscriptionId>` 编辑这条订阅自己的配置，
- * 不带这一段就是默认配置。
+ * 顶层导航为四个页面（`#/dashboard`、`#/sources`、`#/subscriptions`、`#/status`）；
+ * 单条订阅的输出配置作为订阅配置的子页挂载在 `#/config/<section>/<subscriptionId>`
+ *（`rules`、`nodes`、`chains`、`base`、`json`）。
  */
 export const PAGE_IDS: PageId[] = ["dashboard", "sources", "subscriptions", "status", "config"];
 export const DEFAULT_PAGE: PageId = "dashboard";
@@ -20,7 +18,7 @@ export type AppRoute = {
   page: PageId;
   /** 只对 config 页有意义；其他页面恒为默认值 */
   configSection: ConfigSection;
-  /** 只对 config 页有意义：正在编辑哪条订阅的生成配置；空串表示默认配置 */
+  /** 只对 config 页有意义：正在编辑哪条订阅的输出配置；空串时由配置页自动选择上次或第一条订阅 */
   configSubscriptionId: string;
 };
 

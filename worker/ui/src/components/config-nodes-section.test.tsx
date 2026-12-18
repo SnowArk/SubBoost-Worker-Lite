@@ -12,18 +12,24 @@ import { ConfigNodesSection } from "./config-nodes-section";
  * 静态渲染跑不到，这里用 jsdom 真跑一遍。
  */
 
-const SUBSCRIPTIONS: SubscriptionDto[] = [
-  { id: "sub-1", name: "订阅一", sourceIds: ["s1"], sourceMode: "explicit", chainIds: [], monitorNodeIds: [], customConfigEnabled: false, link: "", ageLink: "", createdAt: "", updatedAt: "" },
-  { id: "sub-2", name: "订阅二", sourceIds: ["s2"], sourceMode: "explicit", chainIds: [], monitorNodeIds: [], customConfigEnabled: false, link: "", ageLink: "", createdAt: "", updatedAt: "" },
-];
+const SUBSCRIPTION: SubscriptionDto = {
+  id: "sub-1",
+  name: "订阅一",
+  sourceIds: ["s1"],
+  sourceMode: "explicit",
+  monitorNodeIds: [],
+  config: {},
+  link: "",
+  ageLink: "",
+  createdAt: "",
+  updatedAt: "",
+};
 
 const KEY_A = "a".repeat(16);
 const KEY_B = "b".repeat(16);
 const KEY_C = "c".repeat(16);
 /** 监控信息节点共用的内容指纹：节点体都是 direct，三台服务器指纹一模一样 */
 const INFO_KEY = "d".repeat(16);
-
-const SELECTION_STORAGE_KEY = "subboost-node-grid-subscriptions";
 
 function canvasNode(key: string, name: string, sourceId: string, sourceName: string): CanvasNodeSummary {
   return { key, name, originName: name, type: "ss", renamed: false, sourceId, sourceName };
@@ -45,7 +51,6 @@ const SUB_ONE_NODES = [
   canvasNode(KEY_A, "香港 01", "s1", "示例源 A"),
   canvasNode(KEY_B, "日本 01", "s1", "示例源 A"),
 ];
-const SUB_TWO_NODES = [canvasNode(KEY_C, "美国 01", "s2", "示例源 B")];
 
 type Loader = (id: string, opts?: { order?: "saved" | "source" }) => Promise<SubscriptionNodesResponse>;
 
@@ -60,7 +65,7 @@ function renderSection(options: {
     <>
       <ConfigNodesSection
         config={options.config ?? {}}
-        subscriptions={SUBSCRIPTIONS}
+        subscription={SUBSCRIPTION}
         onLoadSubscriptionNodes={load}
         onChange={onChange}
       />
@@ -94,14 +99,15 @@ afterEach(() => {
 });
 
 describe("节点排序画布", () => {
-  it("默认选中第一条订阅并铺出它的节点卡片", async () => {
+  it("加载当前订阅并铺出它的节点卡片", async () => {
     const load = vi.fn(async (id: string) => response(id, SUB_ONE_NODES));
     renderSection({ load });
 
     await screen.findByText("香港 01");
     expect(load).toHaveBeenCalledTimes(1);
     expect(load.mock.calls[0][0]).toBe("sub-1");
-    expect(screen.getByRole("tab", { name: "订阅一" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("tablist", { name: "选择订阅" })).toBeNull();
+    expect(screen.getByText("画布 · 订阅一")).toBeTruthy();
     expect(screen.getByText("日本 01")).toBeTruthy();
     expect(screen.getByText("已加载 2 个节点")).toBeTruthy();
 
@@ -115,70 +121,6 @@ describe("节点排序画布", () => {
     ).toBeTruthy();
     expect(items[0].startsWith("香港 011")).toBe(true);
     expect(items[1].startsWith("日本 012")).toBe(true);
-  });
-
-  it("编辑某条订阅自己的配置时画布固定为它：没有订阅可选，也不改写默认配置那边的记忆", async () => {
-    window.localStorage.setItem(SELECTION_STORAGE_KEY, "sub-2");
-    const load = vi.fn(async (id: string) => response(id, SUB_ONE_NODES));
-    render(
-      <>
-        <ConfigNodesSection
-          config={{}}
-          subscriptions={[SUBSCRIPTIONS[0]]}
-          fixedSubscriptionId="sub-1"
-          onLoadSubscriptionNodes={load}
-          onChange={vi.fn()}
-        />
-        <ConfirmDialogHost />
-      </>
-    );
-
-    await screen.findByText("香港 01");
-    expect(load.mock.calls[0][0]).toBe("sub-1");
-    expect(screen.queryByRole("tablist", { name: "选择订阅" })).toBeNull();
-    expect(screen.getByText(/顺序也只作用于它/u)).toBeTruthy();
-    // 这份顺序只属于当前订阅，不能把「上次选的订阅」改成它
-    expect(window.localStorage.getItem(SELECTION_STORAGE_KEY)).toBe("sub-2");
-  });
-
-  it("订阅是单选：换一条后只显示它的节点，并记住选择", async () => {
-    const load = vi.fn(async (id: string) =>
-      id === "sub-1" ? response(id, SUB_ONE_NODES) : response(id, SUB_TWO_NODES)
-    );
-    renderSection({ load });
-
-    await screen.findByText("香港 01");
-    fireEvent.click(screen.getByRole("tab", { name: "订阅二" }));
-
-    await screen.findByText("美国 01");
-    expect(screen.queryByText("香港 01")).toBeNull();
-    expect(screen.getByRole("tab", { name: "订阅二" }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByRole("tab", { name: "订阅一" }).getAttribute("aria-selected")).toBe("false");
-    expect(window.localStorage.getItem(SELECTION_STORAGE_KEY)).toBe("sub-2");
-    expect(load).toHaveBeenCalledWith("sub-2", undefined);
-  });
-
-  it("方向键也能在订阅之间切换选择，且只有选中项是可 Tab 落点", async () => {
-    const load = vi.fn(async (id: string) =>
-      id === "sub-1" ? response(id, SUB_ONE_NODES) : response(id, SUB_TWO_NODES)
-    );
-    renderSection({ load });
-
-    await screen.findByText("香港 01");
-    const tablist = screen.getByRole("tablist", { name: "选择订阅" });
-    expect(within(tablist).getAllByRole("tab").map((tab) => tab.getAttribute("tabindex"))).toEqual([
-      "0",
-      "-1",
-    ]);
-
-    fireEvent.keyDown(tablist, { key: "ArrowRight" });
-    await screen.findByText("美国 01");
-    expect(screen.queryByText("香港 01")).toBeNull();
-    expect(screen.getByRole("tab", { name: "订阅二" }).getAttribute("aria-selected")).toBe("true");
-    expect(within(tablist).getAllByRole("tab").map((tab) => tab.getAttribute("tabindex"))).toEqual([
-      "-1",
-      "0",
-    ]);
   });
 
   it("按地区排序把顺序写进 config.nodeOrder，未加载条目按原相对位置保留", async () => {
@@ -308,9 +250,8 @@ describe("节点排序画布", () => {
     });
   });
 
-  it("没有订阅时给出空状态而不是空白画布", () => {
-    render(<ConfigNodesSection config={{}} subscriptions={[]} onChange={vi.fn()} />);
-    expect(screen.getByText("还没有订阅，先去「订阅链接」建一条。")).toBeTruthy();
-    expect(screen.getByText("选一条订阅后，这里会铺出它的节点卡片。")).toBeTruthy();
+  it("节点为空时给出空状态提示", async () => {
+    renderSection({ load: async (id: string) => response(id, []) });
+    expect(await screen.findByText(/这条订阅还没有可排序的节点快照/u)).toBeTruthy();
   });
 });

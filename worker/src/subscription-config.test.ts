@@ -1,5 +1,6 @@
 import yaml from "js-yaml";
 import { beforeEach, describe, expect, it } from "vitest";
+import { buildDefaultUserConfig } from "@subboost/core/config/defaults";
 import type { ParsedNode } from "@subboost/core/types/node";
 import { nodeRenameKey } from "./node-renames";
 import {
@@ -12,14 +13,12 @@ import {
 } from "./pipeline";
 import { route } from "./router";
 import { resolveDefaultUserAgent } from "./sources";
-import { createStore, subscriptionConfigKey } from "./store";
+import { createStore, subscriptionConfigKey, tokenIndexKey } from "./store";
+import { KEY_CONFIG, KEY_SUBS } from "./types";
 import { MemoryKV } from "./test-utils/memory-kv";
 
 /**
- * 订阅级生成配置：默认配置仍存在原处，订阅可以开启自己的配置。
- *
- * 这些用例钉住三件事：开关与配置内容的落库方式、生成时按订阅取生效配置、
- * 以及没开自定义配置的订阅在读取成本与输出上都不受影响。
+ * 按订阅独立生成配置与历史数据迁移测试。
  */
 
 const ADMIN_TOKEN = "test-admin-token";
@@ -107,233 +106,259 @@ async function seedTwoSources(h: Harness) {
   return { sources, nodeA, nodeB };
 }
 
-describe("订阅自定义配置的落库", () => {
+describe("按订阅独立配置的落库", () => {
   let h: Harness;
 
   beforeEach(() => {
     h = createHarness();
   });
 
-  it("开启时不带配置内容就复制一份默认配置，关闭后删除", async () => {
+  it("创建订阅即写入内置默认配置，配置独立存储在 subcfg:<id> 中", async () => {
     const { dto } = await h.store.createSubscription({ name: "s", sourceIds: [] });
-    await h.store.putConfig({ mixedPort: 1234 });
+    expect(dto.config).toEqual(buildDefaultUserConfig("standard"));
+    expect(JSON.parse(h.kv.raw(subscriptionConfigKey(dto.id)) as string)).toEqual(
+      buildDefaultUserConfig("standard")
+    );
 
-    const enabled = await h.store.updateSubscription(dto.id, { customConfigEnabled: true }, ORIGIN);
-    expect(enabled?.customConfigEnabled).toBe(true);
-    expect(enabled?.customConfig).toEqual({ mixedPort: 1234 });
-    expect(JSON.parse(h.kv.raw(subscriptionConfigKey(dto.id)) as string)).toEqual({ mixedPort: 1234 });
-
-    // 订阅列表在客户端每次拉取时都要整份解析，里面只留开关，不放配置内容
-    const records = JSON.parse(h.kv.raw("meta:subs") as string) as Array<Record<string, unknown>>;
-    expect(records[0].customConfigEnabled).toBe(true);
-    expect(records[0]).not.toHaveProperty("customConfig");
-
-    const disabled = await h.store.updateSubscription(dto.id, { customConfigEnabled: false }, ORIGIN);
-    expect(disabled?.customConfigEnabled).toBe(false);
-    expect(disabled?.customConfig).toBeUndefined();
-    expect(h.kv.has(subscriptionConfigKey(dto.id))).toBe(false);
+    const records = JSON.parse(h.kv.raw(KEY_SUBS) as string) as Array<Record<string, unknown>>;
+    expect(records[0].configMigrated).toBe(true);
+    expect(records[0]).not.toHaveProperty("config");
+    expect(records[0]).not.toHaveProperty("customConfigEnabled");
+    expect(records[0]).not.toHaveProperty("chainIds");
   });
 
-  it("提交了配置内容就原样保存，之后只改开关时沿用已保存的那份", async () => {
-    const { dto } = await h.store.createSubscription({ name: "s", sourceIds: [] });
+  it("保存、改名与删除订阅时各自配置互不干扰", async () => {
+    const first = await h.store.createSubscription({ name: "first", sourceIds: [] });
+    const second = await h.store.createSubscription({ name: "second", sourceIds: [] });
 
-    const saved = await h.store.updateSubscription(
-      dto.id,
-      { customConfigEnabled: true, customConfig: { mixedPort: 7899 } },
-      ORIGIN
-    );
-    expect(saved?.customConfig).toEqual({ mixedPort: 7899 });
+    const saved = await h.store.saveSubscriptionConfig(first.dto.id, { mixedPort: 7899 }, ORIGIN);
+    expect(saved?.config).toEqual({ mixedPort: 7899 });
 
-    const renamed = await h.store.updateSubscription(dto.id, { name: "改名" }, ORIGIN);
-    expect(renamed?.customConfigEnabled).toBe(true);
-    expect(renamed?.customConfig).toEqual({ mixedPort: 7899 });
-  });
-
-  it("列表只带回开启了自定义配置的订阅的配置内容，删除订阅时一并删除", async () => {
-    const own = await h.store.createSubscription({ name: "own", sourceIds: [] });
-    const plain = await h.store.createSubscription({ name: "plain", sourceIds: [] });
-    await h.store.updateSubscription(
-      own.dto.id,
-      { customConfigEnabled: true, customConfig: { mixedPort: 7899 } },
-      ORIGIN
-    );
+    const renamed = await h.store.updateSubscription(first.dto.id, { name: "改名" }, ORIGIN);
+    expect(renamed?.config).toEqual({ mixedPort: 7899 });
 
     const listed = await h.store.listSubscriptions(ORIGIN);
-    expect(listed.find((item) => item.id === own.dto.id)).toMatchObject({
-      customConfigEnabled: true,
-      customConfig: { mixedPort: 7899 },
-    });
-    expect(listed.find((item) => item.id === plain.dto.id)).toMatchObject({ customConfigEnabled: false });
-    expect(listed.find((item) => item.id === plain.dto.id)?.customConfig).toBeUndefined();
+    expect(listed.find((item) => item.id === first.dto.id)?.config).toEqual({ mixedPort: 7899 });
+    expect(listed.find((item) => item.id === second.dto.id)?.config).toEqual(
+      buildDefaultUserConfig("standard")
+    );
 
-    await h.store.deleteSubscription(own.dto.id);
-    expect(h.kv.has(subscriptionConfigKey(own.dto.id))).toBe(false);
-    expect(h.kv.has(subscriptionConfigKey(plain.dto.id))).toBe(false);
-  });
-
-  it("老记录没有开关字段时按跟随默认配置处理", async () => {
-    const { dto } = await h.store.createSubscription({ name: "legacy", sourceIds: [] });
-    const records = JSON.parse(h.kv.raw("meta:subs") as string) as Array<Record<string, unknown>>;
-    delete records[0].customConfigEnabled;
-    await h.kv.put("meta:subs", JSON.stringify(records));
-
-    const [subscription] = await h.store.listSubscriptions(ORIGIN);
-    expect(subscription.id).toBe(dto.id);
-    expect(subscription.customConfigEnabled).toBe(false);
-    expect(subscription.customConfig).toBeUndefined();
+    await h.store.deleteSubscription(first.dto.id);
+    expect(h.kv.has(subscriptionConfigKey(first.dto.id))).toBe(false);
+    expect(h.kv.has(subscriptionConfigKey(second.dto.id))).toBe(true);
   });
 });
 
-describe("按订阅取生效配置", () => {
+describe("历史数据迁移", () => {
   let h: Harness;
 
   beforeEach(() => {
     h = createHarness();
   });
 
-  it("开了自定义配置的订阅按自己的配置生成，其余订阅继续用默认配置", async () => {
-    const [source] = await h.store.saveSources([{ name: "m", kind: "manual", manualText: ssNode("a", 8388) }]);
-    await putSnapshotOf(h, source.id, [ssNodeRecord("a", 8388)]);
-    await h.store.putConfig({ mixedPort: 1111 });
-    const own = await h.store.createSubscription({ name: "own", sourceIds: [] });
-    const plain = await h.store.createSubscription({ name: "plain", sourceIds: [] });
-    await h.store.updateSubscription(
-      own.dto.id,
-      { customConfigEnabled: true, customConfig: { mixedPort: 2222 } },
-      ORIGIN
+  it("未迁移的历史订阅在拉取热路径只读回退旧 meta:config 且按原 chainIds 过滤链", async () => {
+    const { sources, nodeA, nodeB } = await seedTwoSources(h);
+    const subDefault = await h.store.createSubscription({ name: "follow-default", sourceIds: [sources[0].id] });
+    const subChained = await h.store.createSubscription({ name: "with-chain", sourceIds: [sources[0].id] });
+    const subCustom = await h.store.createSubscription({ name: "own-custom", sourceIds: [sources[0].id] });
+
+    // 模拟升级前的 KV 状态：存在旧全局 meta:config，记录里无 configMigrated，带有 customConfigEnabled / chainIds
+    const chain1 = {
+      id: "c1",
+      name: "链一",
+      relayNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(nodeA as never) }],
+      landingNodes: [{ sourceId: sources[1].id, nodeKey: nodeRenameKey(nodeB as never) }],
+    };
+    const chain2 = {
+      id: "c2",
+      name: "链二",
+      relayNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(nodeA as never) }],
+      landingNodes: [{ sourceId: sources[1].id, nodeKey: nodeRenameKey(nodeB as never) }],
+    };
+    await h.kv.put(
+      KEY_CONFIG,
+      JSON.stringify({ mixedPort: 1234, proxyChains: [chain1, chain2] })
+    );
+    await h.kv.delete(subscriptionConfigKey(subDefault.dto.id));
+    await h.kv.delete(subscriptionConfigKey(subChained.dto.id));
+    await h.kv.put(
+      subscriptionConfigKey(subCustom.dto.id),
+      JSON.stringify({ mixedPort: 5678, proxyChains: [chain1, chain2] })
     );
 
-    const ownResult = await generateSubscription(h.pipeline, (await h.store.findSubscriptionByToken(own.token))!, {
-      onDemand: false,
+    const rawSubs = JSON.parse(h.kv.raw(KEY_SUBS) as string) as Array<Record<string, unknown>>;
+    for (const rec of rawSubs) {
+      delete rec.configMigrated;
+      if (rec.id === subDefault.dto.id) {
+        rec.customConfigEnabled = false;
+        rec.chainIds = [];
+      } else if (rec.id === subChained.dto.id) {
+        rec.customConfigEnabled = false;
+        rec.chainIds = ["c1"];
+      } else if (rec.id === subCustom.dto.id) {
+        rec.customConfigEnabled = true;
+        rec.chainIds = ["c2"];
+      }
+      await h.kv.put(tokenIndexKey(rec.tokenHash as string), JSON.stringify(rec));
+    }
+    await h.kv.put(KEY_SUBS, JSON.stringify(rawSubs));
+
+    // 热路径拉取：只读回退旧配置并严格按原 chainIds 过滤，不产生 subcfg 写入
+    const resDefault = await getOrGenerateSubscription(h.pipeline, subDefault.token);
+    const resChained = await getOrGenerateSubscription(h.pipeline, subChained.token);
+    const resCustom = await getOrGenerateSubscription(h.pipeline, subCustom.token);
+
+    expect(resDefault.kind).toBe("ok");
+    expect(resChained.kind).toBe("ok");
+    expect(resCustom.kind).toBe("ok");
+    if (resDefault.kind !== "ok" || resChained.kind !== "ok" || resCustom.kind !== "ok") return;
+
+    expect(mixedPortOf(resDefault.cache.yaml)).toBe(1234);
+    expect(groupNamesOf(resDefault.cache.yaml)).not.toContain("链一");
+    expect(groupNamesOf(resDefault.cache.yaml)).not.toContain("链二");
+
+    expect(mixedPortOf(resChained.cache.yaml)).toBe(1234);
+    expect(groupNamesOf(resChained.cache.yaml)).toContain("链一");
+    expect(groupNamesOf(resChained.cache.yaml)).not.toContain("链二");
+
+    expect(mixedPortOf(resCustom.cache.yaml)).toBe(5678);
+    expect(groupNamesOf(resCustom.cache.yaml)).not.toContain("链一");
+    expect(groupNamesOf(resCustom.cache.yaml)).toContain("链二");
+
+    // 热路径未写 subcfg
+    expect(h.kv.has(subscriptionConfigKey(subDefault.dto.id))).toBe(false);
+
+    // 管理端首次列出订阅触发惰性迁移，写入各订阅独立 subcfg 并清理历史字段，同时保留旧 meta:config
+    const listed = await h.store.listSubscriptions(ORIGIN);
+    expect(listed.find((s) => s.id === subDefault.dto.id)?.config).toEqual({ mixedPort: 1234 });
+    expect(listed.find((s) => s.id === subChained.dto.id)?.config).toEqual({
+      mixedPort: 1234,
+      proxyChains: [chain1],
     });
-    const plainResult = await generateSubscription(h.pipeline, (await h.store.findSubscriptionByToken(plain.token))!, {
-      onDemand: false,
+    expect(listed.find((s) => s.id === subCustom.dto.id)?.config).toEqual({
+      mixedPort: 5678,
+      proxyChains: [chain2],
     });
-    expect(ownResult.kind).toBe("ok");
-    expect(plainResult.kind).toBe("ok");
-    if (ownResult.kind !== "ok" || plainResult.kind !== "ok") return;
-    expect(mixedPortOf(ownResult.cache.yaml)).toBe(2222);
-    expect(mixedPortOf(plainResult.cache.yaml)).toBe(1111);
+    expect(h.kv.has(subscriptionConfigKey(subDefault.dto.id))).toBe(true);
+    expect(h.kv.has(KEY_CONFIG)).toBe(true);
+
+    const migratedSubs = JSON.parse(h.kv.raw(KEY_SUBS) as string) as Array<Record<string, unknown>>;
+    for (const rec of migratedSubs) {
+      expect(rec.configMigrated).toBe(true);
+      expect(rec).not.toHaveProperty("customConfigEnabled");
+      expect(rec).not.toHaveProperty("chainIds");
+      const indexed = JSON.parse(h.kv.raw(tokenIndexKey(rec.tokenHash as string)) as string) as Record<string, unknown>;
+      expect(indexed.configMigrated).toBe(true);
+    }
   });
 
-  it("命中缓存时只比跟随默认配置的订阅多读一次，自定义配置变了就重新生成", async () => {
-    await h.store.saveSources([{ name: "m", kind: "manual", manualText: ssNode("a", 8388) }]);
-    const { dto, token } = await h.store.createSubscription({ name: "own", sourceIds: [] });
-    await h.store.updateSubscription(
-      dto.id,
-      { customConfigEnabled: true, customConfig: { mixedPort: 2222 } },
-      ORIGIN
+  it("未迁移的历史订阅执行恢复内置默认时，应写入内置默认而不是回退旧 meta:config", async () => {
+    await h.kv.put(KEY_CONFIG, JSON.stringify({ mixedPort: 1234 }));
+    const { dto } = await h.store.createSubscription({ name: "legacy", sourceIds: [] });
+    await h.kv.delete(subscriptionConfigKey(dto.id));
+    const rawSubs = JSON.parse(h.kv.raw(KEY_SUBS) as string) as Array<Record<string, unknown>>;
+    delete rawSubs[0].configMigrated;
+    await h.kv.put(KEY_SUBS, JSON.stringify(rawSubs));
+
+    const reset = await h.store.resetSubscriptionConfig(dto.id, ORIGIN);
+    expect(reset?.config).toEqual(buildDefaultUserConfig("standard"));
+    expect(JSON.parse(h.kv.raw(subscriptionConfigKey(dto.id)) as string)).toEqual(
+      buildDefaultUserConfig("standard")
     );
+  });
+});
+
+describe("按订阅生成与缓存", () => {
+  let h: Harness;
+
+  beforeEach(() => {
+    h = createHarness();
+  });
+
+  it("不同订阅各自使用自己的配置，互不影响", async () => {
+    const [source] = await h.store.saveSources([{ name: "m", kind: "manual", manualText: ssNode("a", 8388) }]);
+    await putSnapshotOf(h, source.id, [ssNodeRecord("a", 8388)]);
+    const first = await h.store.createSubscription({ name: "first", sourceIds: [], config: { mixedPort: 2222 } });
+    const second = await h.store.createSubscription({ name: "second", sourceIds: [], config: { mixedPort: 1111 } });
+
+    const firstResult = await generateSubscription(h.pipeline, (await h.store.findSubscriptionByToken(first.token))!, {
+      onDemand: false,
+    });
+    const secondResult = await generateSubscription(h.pipeline, (await h.store.findSubscriptionByToken(second.token))!, {
+      onDemand: false,
+    });
+    expect(firstResult.kind).toBe("ok");
+    expect(secondResult.kind).toBe("ok");
+    if (firstResult.kind !== "ok" || secondResult.kind !== "ok") return;
+    expect(mixedPortOf(firstResult.cache.yaml)).toBe(2222);
+    expect(mixedPortOf(secondResult.cache.yaml)).toBe(1111);
+  });
+
+  it("热路径命中缓存仅消耗 4 次 KV 读取，配置变更自动失效缓存", async () => {
+    await h.store.saveSources([{ name: "m", kind: "manual", manualText: ssNode("a", 8388) }]);
+    const { dto, token } = await h.store.createSubscription({
+      name: "own",
+      sourceIds: [],
+      config: { mixedPort: 2222 },
+    });
     expect((await getOrGenerateSubscription(h.pipeline, token)).kind).toBe("ok");
 
     const before = h.kv.operationCount;
     const cached = await getOrGenerateSubscription(h.pipeline, token);
-    // tokidx（内联） + config + subcfg + sources + cache = 5；跟随默认配置的订阅是 4 次
-    expect(h.kv.operationCount - before).toBe(5);
+    // tokidx（内联）+ subcfg + sources + cache = 4 次读取，不再多读全局 meta:config
+    expect(h.kv.operationCount - before).toBe(4);
     expect(cached.kind === "ok" ? mixedPortOf(cached.cache.yaml) : null).toBe(2222);
 
-    // 绕过接口直接改配置内容、不动缓存：哈希里带了配置本身，下一次拉取必须重新生成
     await h.store.putSubscriptionConfig(dto.id, { mixedPort: 3333 });
     const regenerated = await getOrGenerateSubscription(h.pipeline, token);
     expect(regenerated.kind === "ok" ? mixedPortOf(regenerated.cache.yaml) : null).toBe(3333);
   });
 
-  it("改默认配置只让跟随它的订阅重新生成，自定义订阅继续命中缓存", async () => {
+  it("独立配置损坏时回退内置默认配置，订阅照常生成", async () => {
     await h.store.saveSources([{ name: "m", kind: "manual", manualText: ssNode("a", 8388) }]);
-    await h.store.putConfig({ mixedPort: 1111 });
-    const own = await h.store.createSubscription({ name: "own", sourceIds: [] });
-    const plain = await h.store.createSubscription({ name: "plain", sourceIds: [] });
-    await h.store.updateSubscription(
-      own.dto.id,
-      { customConfigEnabled: true, customConfig: { mixedPort: 2222 } },
-      ORIGIN
-    );
-    expect((await getOrGenerateSubscription(h.pipeline, own.token)).kind).toBe("ok");
-    expect((await getOrGenerateSubscription(h.pipeline, plain.token)).kind).toBe("ok");
-
-    await h.store.putConfig({ mixedPort: 4444 });
-    const ownAgain = await getOrGenerateSubscription(h.pipeline, own.token);
-    const plainAgain = await getOrGenerateSubscription(h.pipeline, plain.token);
-    expect(ownAgain.kind === "ok" ? mixedPortOf(ownAgain.cache.yaml) : null).toBe(2222);
-    expect(plainAgain.kind === "ok" ? mixedPortOf(plainAgain.cache.yaml) : null).toBe(4444);
-  });
-
-  it("关闭自定义配置后回到默认配置", async () => {
-    await h.store.saveSources([{ name: "m", kind: "manual", manualText: ssNode("a", 8388) }]);
-    await h.store.putConfig({ mixedPort: 1111 });
     const { dto, token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
-    await h.store.updateSubscription(
-      dto.id,
-      { customConfigEnabled: true, customConfig: { mixedPort: 2222 } },
-      ORIGIN
-    );
-    expect((await getOrGenerateSubscription(h.pipeline, token)).kind).toBe("ok");
-
-    await h.store.updateSubscription(dto.id, { customConfigEnabled: false }, ORIGIN);
-    const result = await getOrGenerateSubscription(h.pipeline, token);
-    expect(result.kind === "ok" ? mixedPortOf(result.cache.yaml) : null).toBe(1111);
-  });
-
-  it("自定义配置读不到时回退默认配置，订阅照常生成", async () => {
-    await h.store.saveSources([{ name: "m", kind: "manual", manualText: ssNode("a", 8388) }]);
-    await h.store.putConfig({ mixedPort: 1111 });
-    const { dto, token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
-    await h.store.updateSubscription(dto.id, { customConfigEnabled: true }, ORIGIN);
     await h.kv.put(subscriptionConfigKey(dto.id), "not-an-object");
 
     const result = await getOrGenerateSubscription(h.pipeline, token);
     expect(result.kind).toBe("ok");
     if (result.kind !== "ok") return;
-    expect(mixedPortOf(result.cache.yaml)).toBe(1111);
+    expect(mixedPortOf(result.cache.yaml)).toBe(buildDefaultUserConfig("standard").mixedPort);
   });
 
-  it("节点排序画布按订阅生效的配置排节点", async () => {
+  it("节点排序画布按订阅独立配置排节点", async () => {
     const { sources, nodeA, nodeB } = await seedTwoSources(h);
     const source = await h.store.saveSources([
       { id: sources[0].id, name: "订阅源", kind: "manual", manualText: `${ssNode("a", 8388)}\n${ssNode("b", 8389)}` },
     ]);
     await putSnapshotOf(h, source[0].id, [nodeA, nodeB]);
-    const { dto, token } = await h.store.createSubscription({ name: "s", sourceIds: [sources[0].id] });
-    await h.store.updateSubscription(
-      dto.id,
-      {
-        customConfigEnabled: true,
-        customConfig: { nodeOrder: [nodeRenameKey(nodeB as never), nodeRenameKey(nodeA as never)] },
-      },
-      ORIGIN
-    );
+    const { token } = await h.store.createSubscription({
+      name: "s",
+      sourceIds: [sources[0].id],
+      config: { nodeOrder: [nodeRenameKey(nodeB as never), nodeRenameKey(nodeA as never)] },
+    });
 
     const stored = (await h.store.findSubscriptionByToken(token))!;
     const canvas = await loadSubscriptionNodes(h.pipeline, stored);
     expect(canvas.nodes.map((node) => node.name)).toEqual(["b", "a"]);
   });
 
-  it("单独刷新源时，按订阅各自生效的配置判断它是否用到这个源", async () => {
+  it("单独刷新源时按订阅独立配置中的链判断缓存失效范围", async () => {
     const { sources, nodeA, nodeB } = await seedTwoSources(h);
-    // 两条订阅都只绑了「订阅源」；链专用源只被自定义配置里的链引用
     const chained = await h.store.createSubscription({
       name: "chained",
       sourceIds: [sources[0].id],
-      chainIds: ["c1"],
+      config: {
+        proxyChains: [
+          {
+            id: "c1",
+            name: "自定义链",
+            relayNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(nodeA as never) }],
+            landingNodes: [{ sourceId: sources[1].id, nodeKey: nodeRenameKey(nodeB as never) }],
+          },
+        ],
+      },
     });
     const plain = await h.store.createSubscription({ name: "plain", sourceIds: [sources[0].id] });
-    await h.store.updateSubscription(
-      chained.dto.id,
-      {
-        customConfigEnabled: true,
-        customConfig: {
-          proxyChains: [
-            {
-              id: "c1",
-              name: "自定义链",
-              relayNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(nodeA as never) }],
-              landingNodes: [{ sourceId: sources[1].id, nodeKey: nodeRenameKey(nodeB as never) }],
-            },
-          ],
-        },
-      },
-      ORIGIN
-    );
 
     for (const token of [chained.token, plain.token]) {
       const generated = await generateSubscription(h.pipeline, (await h.store.findSubscriptionByToken(token))!, {
@@ -346,196 +371,158 @@ describe("按订阅取生效配置", () => {
 
     const refreshed = await refreshSingleSource(h.pipeline, { sourceId: sources[1].id, trigger: "manual" });
     expect("status" in refreshed).toBe(true);
-    // 链引用的源变了，挂了这条链的订阅必须重新生成；没用到它的订阅缓存不动
     expect(await h.store.getCache(chainedStored.id)).toBeNull();
     expect(await h.store.getCache((await h.store.findSubscriptionByToken(plain.token))!.id)).not.toBeNull();
   });
 
-  it("指定订阅的试生成只算这条订阅的节点与它勾选的链", async () => {
+  it("试生成按指定订阅的节点范围与链配置计算", async () => {
     const { sources } = await seedTwoSources(h);
     const { dto } = await h.store.createSubscription({ name: "scoped", sourceIds: [sources[0].id] });
     const stored = (await h.store.listStoredSubscriptions()).find((item) => item.id === dto.id)!;
 
     const scoped = await previewConfig(h.pipeline, { enabledGroups: ["select", "final"] }, { subscription: stored });
-    const unscoped = await previewConfig(h.pipeline, { enabledGroups: ["select", "final"] });
-    expect(scoped.ok && unscoped.ok).toBe(true);
-    if (!scoped.ok || !unscoped.ok) return;
+    expect(scoped.ok).toBe(true);
+    if (!scoped.ok) return;
     expect(scoped.preview).toMatchObject({ sourceCount: 1, snapshotCount: 1, nodeCount: 1 });
-    expect(unscoped.preview).toMatchObject({ sourceCount: 2, snapshotCount: 2, nodeCount: 2 });
   });
 });
 
-describe("订阅自定义配置的接口", () => {
+describe("按订阅配置的接口合约", () => {
   let h: Harness;
 
   beforeEach(() => {
     h = createHarness();
   });
 
-  async function createSubscriptionThroughApi(name = "s"): Promise<{ id: string; link: string }> {
-    const response = await route(apiRequest("/api/subscriptions", jsonInit("POST", { name })), h.env, h.deps);
+  async function createSubscriptionThroughApi(
+    name = "s",
+    extra: Record<string, unknown> = {}
+  ): Promise<{ id: string; link: string; config: Record<string, unknown> }> {
+    const response = await route(
+      apiRequest("/api/subscriptions", jsonInit("POST", { name, ...extra })),
+      h.env,
+      h.deps
+    );
     expect(response.status).toBe(201);
     return (await response.json()).subscription;
   }
 
-  function patchSubscription(id: string, body: unknown): Promise<Response> {
-    return route(apiRequest(`/api/subscriptions/${id}`, jsonInit("PATCH", body)), h.env, h.deps);
-  }
-
   async function readState(): Promise<{
-    config: Record<string, unknown>;
-    configIsDefault: boolean;
-    subscriptions: Array<{ id: string; customConfigEnabled: boolean; customConfig?: Record<string, unknown> }>;
-  }> {
+    subscriptions: Array<{ id: string; config: Record<string, unknown> }>;
+  } & Record<string, unknown>> {
     return (await (await route(apiRequest("/api/state"), h.env, h.deps)).json()) as never;
   }
 
-  it("开启自定义配置时不带配置内容，就复制一份当前的默认配置", async () => {
-    const put = await route(apiRequest("/api/config", jsonInit("PUT", { mixedPort: 1234 })), h.env, h.deps);
-    expect(put.status).toBe(200);
-    const subscription = await createSubscriptionThroughApi();
+  it("下线全局 PUT/DELETE /api/config，/api/state 不再返回顶层全局配置", async () => {
+    expect((await route(apiRequest("/api/config", jsonInit("PUT", { mixedPort: 1234 })), h.env, h.deps)).status).toBe(
+      404
+    );
+    expect((await route(apiRequest("/api/config", { method: "DELETE" }), h.env, h.deps)).status).toBe(404);
 
-    const patched = await patchSubscription(subscription.id, { customConfigEnabled: true });
-    expect(patched.status).toBe(200);
-    expect((await patched.json()).subscription).toMatchObject({
-      customConfigEnabled: true,
-      customConfig: { mixedPort: 1234 },
-    });
-
+    await createSubscriptionThroughApi("main");
     const state = await readState();
-    expect(state.subscriptions[0]).toMatchObject({
-      customConfigEnabled: true,
-      customConfig: { mixedPort: 1234 },
-    });
+    expect(state).not.toHaveProperty("config");
+    expect(state).not.toHaveProperty("configIsDefault");
+    expect(state.subscriptions[0].config).toEqual(buildDefaultUserConfig("standard"));
   });
 
-  it("保存配置内容后只有这条订阅的输出改变", async () => {
+  it("PUT/DELETE /api/subscriptions/:id/config 仅修改或重置目标订阅", async () => {
     await h.store.saveSources([{ name: "manual", kind: "manual", manualText: SS }]);
-    await h.store.putConfig({ mixedPort: 1234 });
-    const own = await createSubscriptionThroughApi("own");
-    const plain = await createSubscriptionThroughApi("plain");
+    const first = await createSubscriptionThroughApi("first");
+    const second = await createSubscriptionThroughApi("second");
 
-    const patched = await patchSubscription(own.id, {
-      customConfigEnabled: true,
-      customConfig: { mixedPort: 7899 },
-    });
-    expect(patched.status).toBe(200);
+    const saved = await route(
+      apiRequest(`/api/subscriptions/${first.id}/config`, jsonInit("PUT", { mixedPort: 7899 })),
+      h.env,
+      h.deps
+    );
+    expect(saved.status).toBe(200);
+    expect((await saved.json()).subscription.config).toEqual({ mixedPort: 7899 });
 
     const fetchPort = async (link: string) => {
       const response = await route(new Request(link), h.env, h.deps);
       expect(response.status).toBe(200);
       return mixedPortOf(await response.text());
     };
-    expect(await fetchPort(own.link)).toBe(7899);
-    expect(await fetchPort(plain.link)).toBe(1234);
-  });
+    expect(await fetchPort(first.link)).toBe(7899);
+    expect(await fetchPort(second.link)).toBe(buildDefaultUserConfig("standard").mixedPort);
 
-  it("配置内容校验失败时返回 400 且不落库", async () => {
-    const subscription = await createSubscriptionThroughApi();
-
-    const patched = await patchSubscription(subscription.id, {
-      customConfigEnabled: true,
-      customConfig: { mixedPort: "7899" },
-    });
-    expect(patched.status).toBe(400);
-    expect(((await patched.json()) as { error: string }).error).toContain("mixedPort 必须是数字");
-    expect((await readState()).subscriptions[0]).toMatchObject({ customConfigEnabled: false });
-  });
-
-  it("开关与配置内容自相矛盾的请求被拒绝", async () => {
-    const subscription = await createSubscriptionThroughApi();
-
-    const disabledWithConfig = await patchSubscription(subscription.id, {
-      customConfigEnabled: false,
-      customConfig: { mixedPort: 7899 },
-    });
-    expect(disabledWithConfig.status).toBe(400);
-    expect(((await disabledWithConfig.json()) as { error: string }).error).toContain("关闭自定义配置时");
-
-    // 还没开启就只提交配置内容：不知道这次保存算不算开启
-    const configWithoutEnabling = await patchSubscription(subscription.id, { customConfig: { mixedPort: 7899 } });
-    expect(configWithoutEnabling.status).toBe(400);
-    expect(((await configWithoutEnabling.json()) as { error: string }).error).toContain("请先开启自定义配置");
-
-    expect(await patchSubscription(subscription.id, { customConfigEnabled: "yes" })).toEqual(
-      expect.objectContaining({ status: 400 })
+    const reset = await route(
+      apiRequest(`/api/subscriptions/${first.id}/config`, { method: "DELETE" }),
+      h.env,
+      h.deps
     );
+    expect(reset.status).toBe(200);
+    expect((await reset.json()).subscription.config).toEqual(buildDefaultUserConfig("standard"));
+    expect(await fetchPort(first.link)).toBe(buildDefaultUserConfig("standard").mixedPort);
   });
 
-  it("链 id 按保存后生效的配置校验", async () => {
+  it("保存订阅配置校验失败返回 400 且不落库", async () => {
     const subscription = await createSubscriptionThroughApi();
-    const customChain = {
-      proxyChains: [{ id: "only-custom", name: "自定义链", relayNodes: [], landingNodes: [] }],
-    };
-
-    // 链只存在于自定义配置里：随配置一起提交才认得
-    const unknown = await patchSubscription(subscription.id, { chainIds: ["only-custom"] });
-    expect(unknown.status).toBe(400);
-    expect(((await unknown.json()) as { error: string }).error).toContain("链不存在");
-
-    const enabled = await patchSubscription(subscription.id, {
-      customConfigEnabled: true,
-      customConfig: customChain,
-      chainIds: ["only-custom"],
-    });
-    expect(enabled.status).toBe(200);
-
-    // 关掉自定义配置后生效的是默认配置，默认配置里没有这条链
-    const disabled = await patchSubscription(subscription.id, {
-      customConfigEnabled: false,
-      chainIds: ["only-custom"],
-    });
-    expect(disabled.status).toBe(400);
-    expect(((await disabled.json()) as { error: string }).error).toContain("链不存在");
+    const res = await route(
+      apiRequest(`/api/subscriptions/${subscription.id}/config`, jsonInit("PUT", { mixedPort: "7899" })),
+      h.env,
+      h.deps
+    );
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toContain("mixedPort 必须是数字");
+    expect((await readState()).subscriptions[0].config).toEqual(buildDefaultUserConfig("standard"));
   });
 
-  it("试生成可以指定订阅，订阅不存在返回 404", async () => {
+  it("试生成和外部规则接口强制要求 subscriptionId，缺失返回 400、不存在返回 404", async () => {
     await h.store.saveSources([
       { name: "a", kind: "manual", manualText: ssNode("a", 8388) },
       { name: "b", kind: "manual", manualText: ssNode("b", 8389) },
     ]);
     const sourceIds = (await h.store.listSources()).map((source) => source.id);
-    const scoped = await createSubscriptionThroughApi("scoped");
-    await patchSubscription(scoped.id, { sourceMode: "explicit", sourceIds: [sourceIds[0]] });
+    const scoped = await createSubscriptionThroughApi("scoped", {
+      sourceMode: "explicit",
+      sourceIds: [sourceIds[0]],
+    });
     await route(apiRequest("/api/refresh", { method: "POST" }), h.env, h.deps);
 
     const preview = (body: unknown) =>
       route(apiRequest("/api/config/preview", jsonInit("POST", body)), h.env, h.deps);
+    expect((await preview({ config: {} })).status).toBe(400);
     const scopedRes = await preview({ config: {}, subscriptionId: scoped.id });
     expect(scopedRes.status).toBe(200);
     expect(await scopedRes.json()).toMatchObject({ sourceCount: 1 });
+    expect((await preview({ config: {}, subscriptionId: "missing-id" })).status).toBe(404);
 
-    const missing = await preview({ config: {}, subscriptionId: "missing-id" });
-    expect(missing.status).toBe(404);
-    expect(await missing.json()).toMatchObject({ code: "NOT_FOUND" });
-  });
-
-  it("自定义规则接口指定订阅时写进它的自定义配置，默认配置不受影响", async () => {
-    const subscription = await createSubscriptionThroughApi();
+    // /api/config/proxy-groups 与 /api/config/custom-rules* 缺 subscriptionId 一律 400
+    expect((await route(apiRequest("/api/config/proxy-groups"), h.env, h.deps)).status).toBe(400);
+    expect((await route(apiRequest("/api/config/custom-rules"), h.env, h.deps)).status).toBe(400);
+    expect(
+      (
+        await route(
+          apiRequest("/api/config/custom-rules", jsonInit("POST", { lines: "DOMAIN-SUFFIX,example.com,DIRECT" })),
+          h.env,
+          h.deps
+        )
+      ).status
+    ).toBe(400);
 
     const added = await route(
       apiRequest(
-        `/api/config/custom-rules?subscriptionId=${subscription.id}`,
+        `/api/config/custom-rules?subscriptionId=${scoped.id}`,
         jsonInit("POST", { lines: "DOMAIN-SUFFIX,example.com,DIRECT" })
       ),
       h.env,
       h.deps
     );
     expect(added.status).toBe(200);
-
-    const state = await readState();
-    expect(state.configIsDefault).toBe(true);
-    expect(state.config.customRules).toEqual([]);
-    expect(state.subscriptions[0].customConfigEnabled).toBe(true);
-    expect(state.subscriptions[0].customConfig?.customRules).toEqual([
+    expect((await readState()).subscriptions[0].config.customRules).toEqual([
       { id: expect.any(String), type: "DOMAIN-SUFFIX", value: "example.com", target: "DIRECT" },
     ]);
 
-    const missing = await route(
-      apiRequest("/api/config/custom-rules?subscriptionId=missing-id", jsonInit("POST", { lines: "" })),
-      h.env,
-      h.deps
-    );
-    expect(missing.status).toBe(404);
+    expect(
+      (
+        await route(
+          apiRequest("/api/config/custom-rules?subscriptionId=missing-id", jsonInit("POST", { lines: "" })),
+          h.env,
+          h.deps
+        )
+      ).status
+    ).toBe(404);
   });
 });

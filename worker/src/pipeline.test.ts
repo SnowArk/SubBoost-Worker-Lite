@@ -237,7 +237,7 @@ describe("generateSubscription", () => {
     expect(proxiesFrom(result.cache.yaml).map((p) => p.name)).toEqual(["a"]);
   });
 
-  it("只生成订阅勾选的链，未勾选的链不出现", async () => {
+  it("只生成订阅配置里启用的链，停用的链不出现", async () => {
     const sources = await h.store.saveSources([{ name: "a", kind: "manual", manualText: `${ssNode("a", 8388)}\n${ssNode("b", 8389)}` }]);
     await h.store.putSnapshot({
       sourceId: sources[0].id,
@@ -251,25 +251,30 @@ describe("generateSubscription", () => {
     });
     const nodeA = { name: "a", type: "ss", server: "example.com", port: 8388, cipher: "aes-256-gcm", password: "x" } as ParsedNode;
     const nodeB = { name: "b", type: "ss", server: "example.com", port: 8389, cipher: "aes-256-gcm", password: "x" } as ParsedNode;
-    await h.store.putConfig({
-      enabledGroups: ["select", "auto", "final"],
-      proxyChains: [
-        {
-          id: "chain-on",
-          name: "🇺🇸 已勾选链",
-          relayNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(nodeA as never) }],
-          landingNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(nodeB as never) }],
-        },
-        {
-          id: "chain-off",
-          name: "🇯🇵 未勾选链",
-          relayNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(nodeA as never) }],
-          landingNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(nodeB as never) }],
-        },
-      ],
-    });
 
-    const { dto } = await h.store.createSubscription({ name: "勾了链", sourceIds: [], chainIds: ["chain-on"] });
+    const { dto } = await h.store.createSubscription({
+      name: "带链订阅",
+      sourceIds: [],
+      config: {
+        enabledGroups: ["select", "auto", "final"],
+        proxyChains: [
+          {
+            id: "chain-on",
+            name: "🇺🇸 已启用链",
+            enabled: true,
+            relayNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(nodeA as never) }],
+            landingNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(nodeB as never) }],
+          },
+          {
+            id: "chain-off",
+            name: "🇯🇵 已停用链",
+            enabled: false,
+            relayNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(nodeA as never) }],
+            landingNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(nodeB as never) }],
+          },
+        ],
+      },
+    });
     const sub = await h.store.findSubscriptionByToken(dto.link.split("/sub/")[1]);
     const result = await generateSubscription(h.deps, sub!, { onDemand: false });
     expect(result.kind).toBe("ok");
@@ -277,11 +282,11 @@ describe("generateSubscription", () => {
 
     const parsed = yaml.load(result.cache.yaml) as Record<string, unknown>;
     const groupNames = ((parsed["proxy-groups"] ?? []) as Array<{ name: string }>).map((group) => group.name);
-    expect(groupNames).toContain("🇺🇸 已勾选链");
-    expect(groupNames).not.toContain("🇯🇵 未勾选链");
+    expect(groupNames).toContain("🇺🇸 已启用链");
+    expect(groupNames).not.toContain("🇯🇵 已停用链");
     // 落地节点被出口组顶替，且带上前置组的 dialer-proxy
     const landing = proxiesFrom(result.cache.yaml).find((proxy) => proxy.name === "b") as unknown as Record<string, unknown>;
-    expect(landing["dialer-proxy"]).toBe("🇺🇸 已勾选链 · 前置");
+    expect(landing["dialer-proxy"]).toBe("🇺🇸 已启用链 · 前置");
   });
 
   it("链引用的源即使没勾进订阅也参与生成", async () => {
@@ -305,23 +310,22 @@ describe("generateSubscription", () => {
       fetchedAt: "2026-10-01T00:00:00.000Z",
       parseErrors: [],
     });
-    await h.store.putConfig({
-      enabledGroups: ["select", "auto", "final"],
-      proxyChains: [
-        {
-          id: "chain-1",
-          name: "🇺🇸 跨源链",
-          relayNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(nodeA as never) }],
-          landingNodes: [{ sourceId: sources[1].id, nodeKey: nodeRenameKey(nodeB as never) }],
-        },
-      ],
-    });
 
     // 订阅只勾了第一个源，链的落地来自第二个源
     const { dto } = await h.store.createSubscription({
       name: "跨源",
       sourceIds: [sources[0].id],
-      chainIds: ["chain-1"],
+      config: {
+        enabledGroups: ["select", "auto", "final"],
+        proxyChains: [
+          {
+            id: "chain-1",
+            name: "🇺🇸 跨源链",
+            relayNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(nodeA as never) }],
+            landingNodes: [{ sourceId: sources[1].id, nodeKey: nodeRenameKey(nodeB as never) }],
+          },
+        ],
+      },
     });
     const sub = await h.store.findSubscriptionByToken(dto.link.split("/sub/")[1]);
     const result = await generateSubscription(h.deps, sub!, { onDemand: false });
@@ -349,13 +353,15 @@ describe("generateSubscription", () => {
       fetchedAt: "2026-10-01T00:00:00.000Z",
       parseErrors: [],
     });
-    await h.store.putConfig({
-      enabledGroups: ["select", "auto"],
-      // 按源过滤节点成员：挂到启用中的「⚡ 自动选择」上
-      proxyGroupAdvanced: { auto: { sourceIds: [sources[0].id] } },
-    });
 
-    const { dto } = await h.store.createSubscription({ name: "all", sourceIds: [] });
+    const { dto } = await h.store.createSubscription({
+      name: "all",
+      sourceIds: [],
+      config: {
+        enabledGroups: ["select", "auto"],
+        proxyGroupAdvanced: { auto: { sourceIds: [sources[0].id] } },
+      },
+    });
     const sub = await h.store.findSubscriptionByToken(dto.link.split("/sub/")[1]);
     const result = await generateSubscription(h.deps, sub!, { onDemand: false });
     expect(result.kind).toBe("ok");
@@ -438,14 +444,20 @@ describe("previewConfig", () => {
       fetchedAt: "2026-10-01T00:00:00.000Z",
       parseErrors: [],
     });
+    const { token } = await h.store.createSubscription({ name: "all", sourceIds: [] });
+    const subscription = (await h.store.findSubscriptionByToken(token))!;
     const before = await dumpKv(h.kv);
 
     // 这条用例断言的是完整规则管线，用 Clash 专用模式跑（通用模式见 core 的 builtin-config 用例）
-    const result = await previewConfig(h.deps, {
-      enabledGroups: ["select", "auto"],
-      ruleMode: "clash-meta",
-      customRules: [{ id: "r1", type: "DOMAIN-SUFFIX", value: "example.org", target: "DIRECT" }],
-    });
+    const result = await previewConfig(
+      h.deps,
+      {
+        enabledGroups: ["select", "auto"],
+        ruleMode: "clash-meta",
+        customRules: [{ id: "r1", type: "DOMAIN-SUFFIX", value: "example.org", target: "DIRECT" }],
+      },
+      { subscription }
+    );
 
     expect(result).toEqual({
       ok: true,
@@ -489,25 +501,31 @@ describe("previewConfig", () => {
       parseErrors: [],
     });
 
+    const { token } = await h.store.createSubscription({ name: "all", sourceIds: [] });
+    const subscription = (await h.store.findSubscriptionByToken(token))!;
     const relayRef = { sourceId: sources[0].id, nodeKey: nodeRenameKey(relayNode as never) };
     const landingRef = { sourceId: sources[1].id, nodeKey: nodeRenameKey(landingNode as never) };
-    const result = await previewConfig(h.deps, {
-      enabledGroups: ["select", "auto", "final"],
-      proxyChains: [
-        {
-          id: "chain-1",
-          name: "🇺🇸 美国链",
-          relayNodes: [relayRef],
-          landingNodes: [landingRef],
-        },
-        {
-          id: "chain-2",
-          name: "🇺🇸 空链",
-          relayNodes: [relayRef],
-          landingNodes: [{ sourceId: sources[1].id, nodeKey: "0000000000000000" }],
-        },
-      ],
-    });
+    const result = await previewConfig(
+      h.deps,
+      {
+        enabledGroups: ["select", "auto", "final"],
+        proxyChains: [
+          {
+            id: "chain-1",
+            name: "🇺🇸 美国链",
+            relayNodes: [relayRef],
+            landingNodes: [landingRef],
+          },
+          {
+            id: "chain-2",
+            name: "🇺🇸 空链",
+            relayNodes: [relayRef],
+            landingNodes: [{ sourceId: sources[1].id, nodeKey: "0000000000000000" }],
+          },
+        ],
+      },
+      { subscription }
+    );
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -546,17 +564,23 @@ describe("previewConfig", () => {
       parseErrors: [],
     });
 
-    const result = await previewConfig(h.deps, {
-      enabledGroups: ["select", "auto", "final"],
-      proxyChains: [
-        {
-          id: "chain-x",
-          name: "🇺🇸 一致性链",
-          relayNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(relayNode as never) }],
-          landingNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(landingNode as never) }],
-        },
-      ],
-    });
+    const { token } = await h.store.createSubscription({ name: "all", sourceIds: [] });
+    const subscription = (await h.store.findSubscriptionByToken(token))!;
+    const result = await previewConfig(
+      h.deps,
+      {
+        enabledGroups: ["select", "auto", "final"],
+        proxyChains: [
+          {
+            id: "chain-x",
+            name: "🇺🇸 一致性链",
+            relayNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(relayNode as never) }],
+            landingNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(landingNode as never) }],
+          },
+        ],
+      },
+      { subscription }
+    );
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const [chain] = result.preview.chains;
@@ -565,7 +589,9 @@ describe("previewConfig", () => {
   });
 
   it("returns generation failures as a result instead of throwing", async () => {
-    const result = await previewConfig(h.deps, { dnsYaml: "dns: [" });
+    const { token } = await h.store.createSubscription({ name: "all", sourceIds: [] });
+    const subscription = (await h.store.findSubscriptionByToken(token))!;
+    const result = await previewConfig(h.deps, { dnsYaml: "dns: [" }, { subscription });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toContain("YAML");
@@ -595,7 +621,7 @@ describe("getOrGenerateSubscription", () => {
     const firstHash = first.cache.configHash;
     expect(proxiesFrom(first.cache.yaml)).toHaveLength(1);
 
-    await h.store.putConfig({ mixedPort: 45678 });
+    await h.store.saveSubscriptionConfig(dto.id, { mixedPort: 45678 }, "");
     const second = await getOrGenerateSubscription(h.deps, token);
     expect(second.kind).toBe("ok");
     if (second.kind !== "ok") return;
@@ -634,7 +660,7 @@ describe("getOrGenerateSubscription", () => {
       subscriptions: [],
     });
     // 配置坏掉 → 生成抛错 → 回退旧缓存，并把这次失败写进订阅条目
-    await h.store.putConfig({ dnsYaml: "dns: [" });
+    await h.store.putSubscriptionConfig(generated.sub.id, { dnsYaml: "dns: [" });
     const fallback = await getOrGenerateSubscription(h.deps, token);
     expect(fallback.kind).toBe("ok");
     if (fallback.kind !== "ok") return;
@@ -946,15 +972,15 @@ describe("refreshAll", () => {
     expect(result.kind).toBe("ok");
     if (result.kind !== "ok") return;
     expect(h.kv.expirationTtls.get(`cache:${dto.id}`)).toBe(172800);
-    const { config } = await h.store.getConfig();
     const stored = await h.store.findSubscriptionByToken(token);
+    const config = await h.store.effectiveSubscriptionConfig(stored!);
     expect(result.cache.configHash).toBe(await computeSubscriptionCacheHash(config, stored!));
     expect(h.kv.has(snapshotKey((await h.store.listSources())[0].id))).toBe(true);
     // 缓存记录带上 YAML 内容摘要：ETag 由它派生，内容变了才会变
     expect(result.cache.contentHash).toBe(await sha256Hex(result.cache.yaml));
   });
 
-  it("勾选链后即使配置没变也会重新生成，前置组随之出现", async () => {
+  it("在订阅配置中新增链后会自动重新生成，前置组随之出现", async () => {
     const sources = await h.store.saveSources([
       { name: "m", kind: "manual", manualText: `${ssNode("relay", 8388)}\n${ssNode("landing", 8389)}` },
     ]);
@@ -981,26 +1007,32 @@ describe("refreshAll", () => {
       fetchedAt: "2026-10-01T00:00:00.000Z",
       parseErrors: [],
     });
-    await h.store.putConfig({
-      enabledGroups: ["select", "auto", "final"],
-      proxyChains: [
-        {
-          id: "chain-e2e",
-          name: "跨源链",
-          relayNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(relayNode as never) }],
-          landingNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(landingNode as never) }],
-        },
-      ],
-    });
 
-    const { token, dto } = await h.store.createSubscription({ name: "s", sourceIds: [], chainIds: [] });
+    const { token, dto } = await h.store.createSubscription({
+      name: "s",
+      sourceIds: [],
+      config: { enabledGroups: ["select", "auto", "final"] },
+    });
     const before = await getOrGenerateSubscription(h.deps, token);
     expect(before.kind).toBe("ok");
     if (before.kind !== "ok") return;
     expect(groupNamesFrom(before.cache.yaml)).not.toContain("跨源链");
 
-    // 只改订阅的链勾选，配置一个字都不动
-    await h.store.updateSubscription(dto.id, { chainIds: ["chain-e2e"] }, "");
+    await h.store.saveSubscriptionConfig(
+      dto.id,
+      {
+        enabledGroups: ["select", "auto", "final"],
+        proxyChains: [
+          {
+            id: "chain-e2e",
+            name: "跨源链",
+            relayNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(relayNode as never) }],
+            landingNodes: [{ sourceId: sources[0].id, nodeKey: nodeRenameKey(landingNode as never) }],
+          },
+        ],
+      },
+      ""
+    );
     const after = await getOrGenerateSubscription(h.deps, token);
     expect(after.kind).toBe("ok");
     if (after.kind !== "ok") return;
@@ -1011,25 +1043,25 @@ describe("refreshAll", () => {
     expect(landing?.["dialer-proxy"]).toBe("跨源链 · 前置");
   });
 
-  it("缓存哈希包含订阅勾选与生成器版本", async () => {
-    const { config } = await h.store.getConfig();
-    const base = { sourceIds: [] as string[], chainIds: [] as string[] };
+  it("缓存哈希包含订阅源绑定与生成器版本", async () => {
+    const { dto } = await h.store.createSubscription({ name: "s", sourceIds: [] });
+    const config = dto.config;
+    const base = { sourceIds: [] as string[] };
     const current = await computeSubscriptionCacheHash(config, base);
     expect(current).toBe(await computeSubscriptionCacheHash(config, base));
-    expect(await computeSubscriptionCacheHash(config, { sourceIds: [], chainIds: ["x"] })).not.toBe(current);
-    expect(await computeSubscriptionCacheHash(config, { sourceIds: ["s"], chainIds: [] })).not.toBe(current);
+    expect(await computeSubscriptionCacheHash(config, { sourceIds: ["s"] })).not.toBe(current);
     expect(current).not.toBe(await computeConfigHash(config));
   });
 
   it("升级前只按配置哈希留下的旧缓存不再复用", async () => {
     await h.store.saveSources([{ name: "m", kind: "manual", manualText: ssNode("m", 8388) }]);
-    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
+    const { token, dto } = await h.store.createSubscription({ name: "s", sourceIds: [] });
     const first = await getOrGenerateSubscription(h.deps, token);
     expect(first.kind).toBe("ok");
     if (first.kind !== "ok") return;
 
-    // 旧口径：哈希只由 config 决定，代码升级不会让它失效
-    const { config } = await h.store.getConfig();
+    // 旧哈希只由 config 决定，升级后必须重新计算
+    const config = dto.config;
     const legacyHash = await sha256Hex(stableJsonStringify(config));
     await h.store.putCache({ ...first.cache, yaml: "legacy: true", configHash: legacyHash });
 
@@ -1065,10 +1097,9 @@ describe("default config base sections", () => {
   });
 
   it("默认 clash-meta 模式输出内置防泄露 DNS，基础段仍在", async () => {
-    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
-    const { config } = await h.store.getConfig();
-    expect(config.dnsYaml).toBe("");
-    expect(config.dnsMode).toBe("clash-meta");
+    const { token, dto } = await h.store.createSubscription({ name: "s", sourceIds: [] });
+    expect(dto.config.dnsYaml).toBe("");
+    expect(dto.config.dnsMode).toBe("clash-meta");
 
     const result = await getOrGenerateSubscription(h.deps, token);
     expect(result.kind).toBe("ok");
@@ -1079,9 +1110,8 @@ describe("default config base sections", () => {
   });
 
   it("切换到 generic 模式后不输出 dns 段", async () => {
-    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
-    const { config } = await h.store.getConfig();
-    await h.store.putConfig({ ...config, ruleMode: "generic" });
+    const { token, dto } = await h.store.createSubscription({ name: "s", sourceIds: [] });
+    await h.store.saveSubscriptionConfig(dto.id, { ...dto.config, ruleMode: "generic" }, "");
 
     const result = await getOrGenerateSubscription(h.deps, token);
     expect(result.kind).toBe("ok");
@@ -1092,9 +1122,8 @@ describe("default config base sections", () => {
   });
 
   it("applies mixedPort edits made on the full default config", async () => {
-    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
-    const { config } = await h.store.getConfig();
-    await h.store.putConfig({ ...config, mixedPort: 45678 });
+    const { token, dto } = await h.store.createSubscription({ name: "s", sourceIds: [] });
+    await h.store.saveSubscriptionConfig(dto.id, { ...dto.config, mixedPort: 45678 }, "");
 
     const result = await getOrGenerateSubscription(h.deps, token);
     expect(result.kind).toBe("ok");
@@ -1104,9 +1133,8 @@ describe("default config base sections", () => {
   });
 
   it("lets a non-empty dnsYaml override the default base sections", async () => {
-    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
-    const { config } = await h.store.getConfig();
-    await h.store.putConfig({ ...config, dnsYaml: "mixed-port: 1234\n" });
+    const { token, dto } = await h.store.createSubscription({ name: "s", sourceIds: [] });
+    await h.store.saveSubscriptionConfig(dto.id, { ...dto.config, dnsYaml: "mixed-port: 1234\n" }, "");
 
     const result = await getOrGenerateSubscription(h.deps, token);
     expect(result.kind).toBe("ok");
@@ -1840,12 +1868,13 @@ describe("监控源（kind: monitor）", () => {
         monitorConfig: { baseUrl: "https://monitor.example.com" },
       },
     ]);
-    // 顺序表里放一条指向这类节点内容指纹的条目：等价于用户在画布上排过一次序
-    await h.store.putConfig({
-      nodeOrder: [nodeRenameKey({ name: "占位", type: "direct" } as ParsedNode)],
+    const { token } = await h.store.createSubscription({
+      name: "s",
+      sourceIds: [source.id],
+      config: {
+        nodeOrder: [nodeRenameKey({ name: "占位", type: "direct" } as ParsedNode)],
+      },
     });
-
-    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [source.id] });
     const result = await getOrGenerateSubscription(h.deps, token);
     expect(result.kind).toBe("ok");
     if (result.kind !== "ok") return;

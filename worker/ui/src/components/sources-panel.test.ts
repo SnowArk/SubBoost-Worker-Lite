@@ -47,8 +47,6 @@ function buildState(): AppState {
       },
     ],
     subscriptions: [],
-    config: {},
-    configIsDefault: true,
     status: null,
   };
 }

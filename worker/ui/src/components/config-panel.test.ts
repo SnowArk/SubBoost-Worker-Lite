@@ -13,14 +13,34 @@ import type { AppState, ConfigPreview } from "../lib/types";
  * 静态渲染跑不到，这里用 jsdom 真跑一遍。只用 createElement：vitest 只收 *.test.ts。
  */
 
+const DEFAULT_CONFIG = buildDefaultUserConfig("standard") as unknown as Record<string, unknown>;
+
+const SUBSCRIPTION: AppState["subscriptions"][number] = {
+  id: "sub1",
+  name: "默认订阅",
+  sourceIds: [],
+  sourceMode: "all",
+  monitorNodeIds: [],
+  config: DEFAULT_CONFIG,
+  link: "https://worker.example.com/sub/tokenvalue",
+  ageLink: "https://worker.example.com/age/agetokenvalue",
+  createdAt: "2026-10-01T00:00:00.000Z",
+  updatedAt: "2026-10-01T00:00:00.000Z",
+};
+
 const STATE: AppState = {
   app: { name: "SubBoost Lite", version: "test" },
   sources: [],
-  subscriptions: [],
-  config: buildDefaultUserConfig("standard") as unknown as Record<string, unknown>,
-  configIsDefault: true,
+  subscriptions: [SUBSCRIPTION],
   status: null,
 };
+
+function stateWithConfig(config: Record<string, unknown>, extraSub?: Partial<typeof SUBSCRIPTION>): AppState {
+  return {
+    ...STATE,
+    subscriptions: [{ ...SUBSCRIPTION, ...extraSub, config }],
+  };
+}
 
 const PREVIEW: ConfigPreview = {
   sourceCount: 2,
@@ -39,9 +59,10 @@ function renderPanel(overrides: Partial<ConfigPanelProps> = {}) {
   const props: ConfigPanelProps = {
     state: STATE,
     section: "rules",
+    subscriptionId: "sub1",
     onSectionChange: () => {},
-    onSave: async () => {},
-    onReset: async () => {},
+    onSaveSubscription: async () => {},
+    onResetSubscription: async () => {},
     ...overrides,
   };
   return render(
@@ -81,6 +102,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -125,15 +147,19 @@ describe("生成配置草稿", () => {
   });
 
   it("保存提交整份草稿，可视化不认识的字段原样带上", async () => {
-    const onSave = vi.fn(async (_config: Record<string, unknown>) => {});
-    renderPanel({ onSave, state: { ...STATE, config: { ...STATE.config, futureField: { keep: true } } } });
+    const onSaveSubscription = vi.fn(async (_id: string, _config: Record<string, unknown>) => {});
+    renderPanel({
+      onSaveSubscription,
+      state: stateWithConfig({ ...DEFAULT_CONFIG, futureField: { keep: true } }),
+    });
     const [headerSave] = screen.getAllByRole("button", { name: "保存" });
     expect((headerSave as HTMLButtonElement).disabled).toBe(true);
 
     toggleCnIp();
     fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
-    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-    const saved = onSave.mock.calls[0][0] as Record<string, unknown>;
+    await waitFor(() => expect(onSaveSubscription).toHaveBeenCalledTimes(1));
+    expect(onSaveSubscription.mock.calls[0][0]).toBe("sub1");
+    const saved = onSaveSubscription.mock.calls[0][1] as Record<string, unknown>;
     expect(saved.cnIpNoResolve).toBe(false);
     expect(saved.futureField).toEqual({ keep: true });
     // 只开关、没动顺序：ruleOrder 保持原来的写法，不制造等价的大段 diff
@@ -141,16 +167,16 @@ describe("生成配置草稿", () => {
   });
 
   it("自定义完整规则添加后写回覆盖全部模块的完整顺序", async () => {
-    const onSave = vi.fn(async (_config: Record<string, unknown>) => {});
-    renderPanel({ onSave });
+    const onSaveSubscription = vi.fn(async (_id: string, _config: Record<string, unknown>) => {});
+    renderPanel({ onSaveSubscription });
 
     fireEvent.change(screen.getByLabelText("新规则匹配值"), {
       target: { value: "example.com" },
     });
     fireEvent.click(screen.getByRole("button", { name: "添加规则" }));
     fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
-    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-    const saved = onSave.mock.calls[0][0] as Record<string, unknown>;
+    await waitFor(() => expect(onSaveSubscription).toHaveBeenCalledTimes(1));
+    const saved = onSaveSubscription.mock.calls[0][1] as Record<string, unknown>;
     const order = saved.ruleOrder as string[];
     // 完整顺序覆盖全部内置规则，置顶添加的自定义条目排在最前
     expect(order.filter((key) => key.startsWith("module:"))).toHaveLength(94);
@@ -161,22 +187,25 @@ describe("生成配置草稿", () => {
     ]);
   });
 
-  it("恢复默认前要确认", async () => {
-    const onReset = vi.fn(async () => {});
-    renderPanel({ onReset, state: { ...STATE, configIsDefault: false } });
-    fireEvent.click(screen.getAllByRole("button", { name: "恢复默认" })[0]);
+  it("恢复内置默认前要确认", async () => {
+    const onResetSubscription = vi.fn(async (_id: string) => {});
+    renderPanel({
+      onResetSubscription,
+      state: stateWithConfig({ ...DEFAULT_CONFIG, mixedPort: 7899 }),
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: "恢复内置默认" })[0]);
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("恢复默认配置？")).toBeTruthy();
-    expect(onReset).not.toHaveBeenCalled();
+    expect(within(dialog).getByText("恢复内置默认配置？")).toBeTruthy();
+    expect(onResetSubscription).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("button", { name: "恢复默认" }));
-    await waitFor(() => expect(onReset).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(onResetSubscription).toHaveBeenCalledWith("sub1"));
   });
 });
 
 describe("规则子页的草稿", () => {
   it("开关内置分流组后出现保存条，改回后消失，保存时写回 enabledGroups", async () => {
-    const onSave = vi.fn(async (_config: Record<string, unknown>) => {});
-    const { container } = renderPanel({ onSave });
+    const onSaveSubscription = vi.fn(async (_id: string, _config: Record<string, unknown>) => {});
+    const { container } = renderPanel({ onSaveSubscription });
     expect(saveBar(container)).toBeNull();
 
     const youtubeSwitch = screen.getByRole("switch", { name: "启用 📹 油管视频" });
@@ -189,15 +218,15 @@ describe("规则子页的草稿", () => {
 
     fireEvent.click(youtubeSwitch);
     fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
-    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-    expect((onSave.mock.calls[0][0] as Record<string, unknown>).enabledGroups).not.toContain("youtube");
+    await waitFor(() => expect(onSaveSubscription).toHaveBeenCalledTimes(1));
+    expect((onSaveSubscription.mock.calls[0][1] as Record<string, unknown>).enabledGroups).not.toContain("youtube");
   });
 });
 
 describe("基础和 DNS 子页", () => {
   it("修改 YAML 与端口后触发保存条，填入模板后与高级 JSON 共用同一份草稿", async () => {
-    const onSave = vi.fn(async (_config: Record<string, unknown>) => {});
-    const { container } = renderPanel({ section: "base", onSave });
+    const onSaveSubscription = vi.fn(async (_id: string, _config: Record<string, unknown>) => {});
+    const { container } = renderPanel({ section: "base", onSaveSubscription });
     expect(saveBar(container)).toBeNull();
 
     const yamlInput = screen.getByLabelText("基础和 DNS 配置 YAML");
@@ -205,8 +234,8 @@ describe("基础和 DNS 子页", () => {
     expect(saveBar(container)).not.toBeNull();
 
     fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
-    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-    expect((onSave.mock.calls[0][0] as Record<string, unknown>).dnsYaml).toBe("mixed-port: 7899\n");
+    await waitFor(() => expect(onSaveSubscription).toHaveBeenCalledTimes(1));
+    expect((onSaveSubscription.mock.calls[0][1] as Record<string, unknown>).dnsYaml).toBe("mixed-port: 7899\n");
   });
 });
 
@@ -214,7 +243,7 @@ describe("高级 JSON 子页", () => {
   it("JSON 写坏时不能切回可视化、也不能保存，修好后恢复", () => {
     const onSectionChange = vi.fn();
     renderPanel({ section: "json", onSectionChange });
-    const editor = screen.getByLabelText("生成配置 JSON");
+    const editor = screen.getByLabelText("输出配置 JSON");
 
     fireEvent.change(editor, { target: { value: "{ broken" } });
     expect(screen.getByText(/^JSON 语法错误/u)).toBeTruthy();
@@ -226,7 +255,7 @@ describe("高级 JSON 子页", () => {
     fireEvent.change(editor, { target: { value: "[]" } });
     expect(screen.getByText("配置必须是一个 JSON 对象")).toBeTruthy();
 
-    fireEvent.change(editor, { target: { value: JSON.stringify({ ...STATE.config, mixedPort: 7000 }) } });
+    fireEvent.change(editor, { target: { value: JSON.stringify({ ...DEFAULT_CONFIG, mixedPort: 7000 }) } });
     expect((screen.getAllByRole("button", { name: "保存" })[0] as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole("tab", { name: "规则" }));
     expect(onSectionChange).toHaveBeenCalledWith("rules");
@@ -244,7 +273,8 @@ describe("服务端试生成", () => {
       vi.advanceTimersByTime(600);
     });
     expect(onPreview).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("生成校验通过")).toBeTruthy();
+    expect(onPreview).toHaveBeenCalledWith(DEFAULT_CONFIG, "sub1");
+    expect(screen.getByText("输出校验通过")).toBeTruthy();
     expect(screen.getByRole("status").textContent).toContain("1/2 个源");
 
     // 连续修改只在停下来之后发一次
@@ -261,31 +291,31 @@ describe("服务端试生成", () => {
 
   it("校验失败时提示，保存前再确认一次", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const onSave = vi.fn(async (_config: Record<string, unknown>) => {});
+    const onSaveSubscription = vi.fn(async (_id: string, _config: Record<string, unknown>) => {});
     const onPreview = vi.fn(async () => {
       throw new Error("基础和 DNS 配置 YAML 解析失败：示例");
     });
-    renderPanel({ onPreview, onSave });
+    renderPanel({ onPreview, onSaveSubscription });
     toggleCnIp();
     await act(async () => {
       vi.advanceTimersByTime(600);
     });
-    expect(screen.getByText(/生成校验未通过：基础和 DNS 配置 YAML 解析失败/u)).toBeTruthy();
+    expect(screen.getByText(/输出校验未通过：基础和 DNS 配置 YAML 解析失败/u)).toBeTruthy();
 
     vi.useRealTimers();
     fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
     await confirmInDialog("仍然保存");
-    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(onSaveSubscription).toHaveBeenCalledTimes(1));
   });
 });
 
 describe("页面布局与折叠", () => {
   it("链式代理分段带数量徽标，子页切换走只淡入的入场", () => {
     const config = {
-      ...STATE.config,
+      ...DEFAULT_CONFIG,
       proxyChains: [{ id: "c1", name: "演示链", relay: { sourceIds: [] }, landing: { sourceIds: [] } }],
     };
-    renderPanel({ state: { ...STATE, config } });
+    renderPanel({ state: stateWithConfig(config) });
     expect(screen.getByRole("tab", { name: /链式代理/u }).textContent).toContain("1");
     const panel = screen.getByRole("tabpanel", { name: "规则" });
     expect(panel.className).toContain("animate-page-in");
@@ -327,199 +357,64 @@ describe("页面布局与折叠", () => {
   });
 });
 
-describe("订阅自己的生成配置", () => {
-  const SUBSCRIPTION: AppState["subscriptions"][number] = {
-    id: "sub1",
-    name: "默认订阅",
-    sourceIds: [],
-    sourceMode: "all",
-    chainIds: [],
-    monitorNodeIds: [],
-    customConfigEnabled: false,
-    link: "https://worker.example.com/sub/tokenvalue",
-    ageLink: "https://worker.example.com/age/agetokenvalue",
-    createdAt: "2026-10-01T00:00:00.000Z",
-    updatedAt: "2026-10-01T00:00:00.000Z",
-  };
-
-  function stateWith(overrides: Partial<typeof SUBSCRIPTION> = {}): AppState {
-    return { ...STATE, subscriptions: [{ ...SUBSCRIPTION, ...overrides }] };
-  }
-
-  function customSwitch(): HTMLElement {
-    return screen.getByRole("switch", { name: "自定义配置" });
-  }
-
-  /**
-   * jsdom 没有 ResizeObserver：Radix Switch 的尺寸测量依赖它，
-   * 不补替身的话点开关时会抛 ResizeObserver is not defined。
-   */
-  class ResizeObserverStub {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-
-  beforeEach(() => {
-    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("跟随默认配置的订阅打开开关后，按默认配置的副本开始编辑并连开关一起保存", async () => {
-    const onSave = vi.fn(async () => {});
-    const onSaveSubscription = vi.fn(async () => {});
-    const onDirtyChange = vi.fn();
-    const { container } = renderPanel({
-      state: stateWith(),
-      subscriptionId: "sub1",
-      onSave,
-      onSaveSubscription,
-      onDirtyChange,
+describe("按订阅选择与空态", () => {
+  it("没有订阅时展示引导空态，并支持跳转订阅页", () => {
+    const onNavigateSubscriptions = vi.fn();
+    renderPanel({
+      state: { ...STATE, subscriptions: [] },
+      subscriptionId: "",
+      onNavigateSubscriptions,
     });
-    // 没打开自定义配置：没有分区、没有保存条，页头「保存」也不可用，且不露出全局「恢复默认」
-    expect(screen.queryByRole("tab", { name: "规则" })).toBeNull();
-    expect(screen.queryByLabelText("新规则匹配值")).toBeNull();
-    expect(screen.queryByRole("button", { name: "恢复默认" })).toBeNull();
-    expect(saveBar(container)).toBeNull();
-    expect((screen.getAllByRole("button", { name: "保存" })[0] as HTMLButtonElement).disabled).toBe(true);
-    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
-
-    fireEvent.click(customSwitch());
-    expect(screen.getByRole("tab", { name: "规则" })).toBeTruthy();
-    expect(screen.getByLabelText("新规则匹配值")).toBeTruthy();
-    expect(saveBar(container)).not.toBeNull();
-    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(true));
-
-    fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
-    await waitFor(() => expect(onSaveSubscription).toHaveBeenCalledTimes(1));
-    expect(onSaveSubscription).toHaveBeenCalledWith("sub1", {
-      customConfigEnabled: true,
-      customConfig: STATE.config,
-    });
-    // 订阅维度的保存不能碰默认配置
-    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByText(/还没有订阅/u)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "前往订阅配置" }));
+    expect(onNavigateSubscriptions).toHaveBeenCalledTimes(1);
   });
 
-  it("已开启的订阅按它自己的配置编辑，试生成与保存都带着这条订阅", async () => {
+  it("路由指向不存在的订阅时自动切回现存第一条订阅", () => {
+    const onTargetChange = vi.fn();
+    renderPanel({ state: STATE, subscriptionId: "missing-sub", onTargetChange });
+    expect(onTargetChange).toHaveBeenCalledWith("sub1");
+    expect(screen.getByText("「默认订阅」的输出配置")).toBeTruthy();
+  });
+
+  it("订阅按各自独立的配置渲染并携带订阅 ID 试生成与保存", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const customConfig = { ...STATE.config, mixedPort: 7001 };
+    const customConfig = { ...DEFAULT_CONFIG, mixedPort: 7001 };
     const onSaveSubscription = vi.fn(async () => {});
     const onPreview = vi.fn(async () => PREVIEW);
     renderPanel({
-      state: stateWith({ customConfigEnabled: true, customConfig }),
+      state: stateWithConfig(customConfig),
       section: "base",
       subscriptionId: "sub1",
       onSaveSubscription,
       onPreview,
     });
-    // 默认配置的端口是 7897，页面上读到的是订阅自己配置里的 7001
     expect((screen.getByLabelText("混合端口") as HTMLInputElement).value).toBe("7001");
     await act(async () => {
       vi.advanceTimersByTime(600);
     });
-    expect(onPreview).toHaveBeenCalledWith(customConfig, { subscriptionId: "sub1" });
+    expect(onPreview).toHaveBeenCalledWith(customConfig, "sub1");
 
     vi.useRealTimers();
     fireEvent.change(screen.getByLabelText("混合端口"), { target: { value: "7002" } });
     fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
     await waitFor(() =>
-      expect(onSaveSubscription).toHaveBeenCalledWith("sub1", {
-        customConfigEnabled: true,
-        customConfig: { ...customConfig, mixedPort: 7002 },
-      })
+      expect(onSaveSubscription).toHaveBeenCalledWith("sub1", { ...customConfig, mixedPort: 7002 })
     );
-  });
-
-  it("关闭开关后保存，只提交关闭、不带配置内容", async () => {
-    const onSave = vi.fn(async () => {});
-    const onSaveSubscription = vi.fn(async () => {});
-    const customConfig = { ...STATE.config, mixedPort: 7001 };
-    renderPanel({
-      state: stateWith({ customConfigEnabled: true, customConfig }),
-      subscriptionId: "sub1",
-      onSave,
-      onSaveSubscription,
-    });
-    expect(screen.getByRole("tab", { name: "规则" })).toBeTruthy();
-
-    fireEvent.click(customSwitch());
-    await confirmInDialog("关闭自定义配置");
-    // 分区随之消失，保存条明说这次保存的含义
-    await waitFor(() => expect(screen.queryByRole("tab", { name: "规则" })).toBeNull());
-    expect(screen.getByText("保存后这条订阅改用默认配置")).toBeTruthy();
-
-    fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
-    await waitFor(() => expect(onSaveSubscription).toHaveBeenCalledWith("sub1", { customConfigEnabled: false }));
-    expect(onSave).not.toHaveBeenCalled();
-  });
-
-  it("关掉再打开时草稿恢复成已保存的自定义配置，而不是默认配置的副本", async () => {
-    const customConfig = { ...STATE.config, mixedPort: 7001 };
-    const { container } = renderPanel({
-      state: stateWith({ customConfigEnabled: true, customConfig }),
-      section: "base",
-      subscriptionId: "sub1",
-      onSaveSubscription: async () => {},
-    });
-    fireEvent.click(customSwitch());
-    await confirmInDialog("关闭自定义配置");
-    // 等开关真正翻到关闭再点，否则第二次点击仍按「已打开」的状态去关
-    await waitFor(() => expect(customSwitch().getAttribute("aria-checked")).toBe("false"));
-    fireEvent.click(customSwitch());
-    await waitFor(() => expect((screen.getByLabelText("混合端口") as HTMLInputElement).value).toBe("7001"));
-    // 回到已保存的状态：没有东西需要保存
-    expect(saveBar(container)).toBeNull();
-  });
-
-  it("放弃修改后回到跟随默认配置的状态", async () => {
-    const { container } = renderPanel({
-      state: stateWith(),
-      subscriptionId: "sub1",
-      onSaveSubscription: async () => {},
-    });
-    fireEvent.click(customSwitch());
-    expect(screen.getByRole("tab", { name: "规则" })).toBeTruthy();
-
-    fireEvent.click(within(saveBar(container)!).getByRole("button", { name: "放弃" }));
-    await confirmInDialog("放弃修改");
-    // 确认框退场期间页面被标成 aria-hidden，等它卸载后再按角色查询
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await waitFor(() => expect(screen.queryByRole("tab", { name: "规则" })).toBeNull());
-    expect(customSwitch().getAttribute("aria-checked")).toBe("false");
-  });
-
-  it("正在编辑的订阅被删除后回到默认配置", () => {
-    const onTargetChange = vi.fn();
-    renderPanel({ state: stateWith(), subscriptionId: "missing-sub", onTargetChange });
-    expect(onTargetChange).toHaveBeenCalledWith("");
-    // 回退期间页面按默认配置展示，不留在一个不存在的编辑对象上
-    expect(screen.getByRole("tab", { name: "规则" })).toBeTruthy();
-    expect(screen.queryByText("当前使用默认配置")).toBeNull();
-  });
-
-  it("全局默认配置已修改时，未开自定义配置的订阅页也不展示全局恢复默认按钮", () => {
-    renderPanel({
-      state: { ...stateWith(), configIsDefault: false },
-      subscriptionId: "sub1",
-    });
-    expect(screen.queryByRole("button", { name: "恢复默认" })).toBeNull();
   });
 });
 
 describe("离开确认与导航", () => {
   const navItems = [
     { id: "dashboard", label: "仪表板" },
-    { id: "config", label: "生成配置" },
+    { id: "subscriptions", label: "订阅配置" },
   ];
 
   function renderShell(onNavigate: (id: string) => void | boolean | Promise<boolean>) {
     return render(
       React.createElement(
         AppShell,
-        { title: "SubBoost Lite", version: "test", navItems, activeNav: "config", onNavigate },
+        { title: "SubBoost Lite", version: "test", navItems, activeNav: "subscriptions", onNavigate },
         React.createElement("p", null, "content")
       )
     );

@@ -35,8 +35,8 @@ import {
   type SubscriptionConfig,
   type SubscriptionDto,
   type SubscriptionSourceMode,
+  filterConfigChainsByLegacyIds,
   resolveSourceMode,
-  resolveSubscriptionConfig,
   type UpdateCheckRecord,
 } from "./types";
 
@@ -447,33 +447,41 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
     return readJsonArray<StoredSubscription>(kv, KEY_SUBS);
   }
 
-  /** 为历史存量订阅惰性补齐独立的 ageToken（不影响已有普通 token 与短链） */
-  async function ensureSubscriptionAgeTokens(
-    subs: StoredSubscription[]
-  ): Promise<StoredSubscription[]> {
-    const keys = requireEncryptionKeys(env);
-    let changed = false;
-    const next: StoredSubscription[] = [];
-    for (const item of subs) {
-      if (item.ageTokenHash && item.ageTokenEnc) {
-        next.push(item);
-        continue;
-      }
-      const ageToken = generateToken();
-      const ageTokenHash = await sha256Hex(ageToken);
-      const ageTokenEnc = await encryptString(ageToken, keys[0]);
-      const updated = { ...item, ageTokenHash, ageTokenEnc };
-      await writeSubscriptionIndexes(updated);
-      next.push(updated);
-      changed = true;
+  function buildBuiltinDefaultConfig(): SubscriptionConfig {
+    return buildDefaultUserConfig("standard") as unknown as SubscriptionConfig;
+  }
+
+  /** 读取历史上遗留的全局默认配置（只读，供历史订阅迁移与回退使用） */
+  async function readLegacyGlobalConfig(): Promise<SubscriptionConfig | null> {
+    const stored = await readJson<unknown>(kv, KEY_CONFIG);
+    return isPlainObject(stored) ? stored : null;
+  }
+
+  function resolveConfigFromParts(
+    sub: Pick<StoredSubscription, "customConfigEnabled" | "chainIds" | "configMigrated">,
+    subConfig: SubscriptionConfig | null | undefined,
+    legacyGlobalConfig: SubscriptionConfig | null | undefined
+  ): SubscriptionConfig {
+    if (sub.configMigrated) {
+      return subConfig ?? buildBuiltinDefaultConfig();
     }
-    if (changed) await writeSubscriptions(next);
+    const base =
+      sub.customConfigEnabled && subConfig
+        ? subConfig
+        : legacyGlobalConfig ?? buildBuiltinDefaultConfig();
+    return filterConfigChainsByLegacyIds(base, sub.chainIds);
+  }
+
+  function stripLegacyConfigFields(sub: StoredSubscription): StoredSubscription {
+    const next: StoredSubscription = { ...sub, configMigrated: true };
+    delete next.customConfigEnabled;
+    delete next.chainIds;
     return next;
   }
 
   /**
-   * 订阅自己的生成配置：每个订阅一个 KV 键，明文 JSON（内容与默认配置一样不含节点凭据）。
-   * 读出来不是对象（记录损坏）时按不存在处理，由调用方回退默认配置。
+   * 订阅自己的生成配置：每个订阅一个 KV 键，明文 JSON（内容不含节点凭据）。
+   * 读出来不是对象（记录损坏）时按不存在处理，由调用方按内置默认配置回退。
    */
   async function getSubscriptionConfig(subscriptionId: string): Promise<SubscriptionConfig | null> {
     const value = await readJson<unknown>(kv, subscriptionConfigKey(subscriptionId));
@@ -511,22 +519,106 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
     await kv.delete(subscriptionConfigKey(subscriptionId));
   }
 
-  /** 订阅此刻生效的配置：开了自定义配置就读它自己的那份，否则用默认配置 */
+  /**
+   * 订阅此刻生效的配置（只读，不写 KV）。
+   * 已迁移订阅只读 `subcfg:<id>` 一次；尚未迁移的历史订阅按旧规则回退 `meta:config` 并按原 `chainIds` 过滤链。
+   */
   async function effectiveSubscriptionConfig(
-    sub: Pick<StoredSubscription, "id" | "customConfigEnabled">
+    sub: Pick<StoredSubscription, "id" | "customConfigEnabled" | "chainIds" | "configMigrated">,
+    preloadedSubConfig?: SubscriptionConfig | null
   ): Promise<SubscriptionConfig> {
-    const { config } = await getConfig();
-    return resolveSubscriptionConfig(
-      sub,
-      config,
-      sub.customConfigEnabled ? await getSubscriptionConfig(sub.id) : null
+    const subConfig =
+      preloadedSubConfig !== undefined ? preloadedSubConfig : await getSubscriptionConfig(sub.id);
+    if (sub.configMigrated) {
+      return subConfig ?? buildBuiltinDefaultConfig();
+    }
+    if (sub.customConfigEnabled && subConfig) {
+      return filterConfigChainsByLegacyIds(subConfig, sub.chainIds);
+    }
+    const legacyGlobal = await readLegacyGlobalConfig();
+    return resolveConfigFromParts(sub, subConfig, legacyGlobal);
+  }
+
+  /**
+   * 批量解析多条订阅此刻生效的配置（只读，不写 KV）。
+   * 供定时刷新与单源刷新使用：所有订阅配置用一次批量读拿到，历史订阅按需读一次 `meta:config`。
+   */
+  async function effectiveSubscriptionConfigs(
+    subs: ReadonlyArray<
+      Pick<StoredSubscription, "id" | "customConfigEnabled" | "chainIds" | "configMigrated">
+    >
+  ): Promise<Map<string, SubscriptionConfig>> {
+    const existingConfigs = await getSubscriptionConfigs(subs.map((item) => item.id));
+    const needsLegacy = subs.some(
+      (item) => !item.configMigrated && !(item.customConfigEnabled && existingConfigs.has(item.id))
     );
+    const legacyGlobal = needsLegacy ? await readLegacyGlobalConfig() : null;
+    const resolved = new Map<string, SubscriptionConfig>();
+    for (const sub of subs) {
+      resolved.set(sub.id, resolveConfigFromParts(sub, existingConfigs.get(sub.id), legacyGlobal));
+    }
+    return resolved;
+  }
+
+  async function ensureAgeToken(
+    sub: StoredSubscription,
+    keys: string[]
+  ): Promise<{ sub: StoredSubscription; changed: boolean }> {
+    if (sub.ageTokenHash && sub.ageTokenEnc) return { sub, changed: false };
+    const ageToken = generateToken();
+    const ageTokenHash = await sha256Hex(ageToken);
+    const ageTokenEnc = await encryptString(ageToken, keys[0]);
+    return { sub: { ...sub, ageTokenHash, ageTokenEnc }, changed: true };
+  }
+
+  /**
+   * 惰性补齐历史订阅的独立 ageToken，并完成「全局默认配置 -> 按订阅独立配置」迁移。
+   * 迁移时将每条历史订阅当前实际生效的配置写入各自的 `subcfg:<id>`，保留旧 `meta:config` 只读不删以便回滚。
+   */
+  async function ensureSubscriptionsReady(
+    subs: StoredSubscription[]
+  ): Promise<{ subs: StoredSubscription[]; configs: Map<string, SubscriptionConfig> }> {
+    const keys = requireEncryptionKeys(env);
+    const unmigrated = subs.filter((item) => !item.configMigrated);
+    const existingConfigs = await getSubscriptionConfigs(subs.map((item) => item.id));
+    const needsLegacy = unmigrated.some(
+      (item) => !(item.customConfigEnabled && existingConfigs.has(item.id))
+    );
+    const legacyGlobal = needsLegacy ? await readLegacyGlobalConfig() : null;
+
+    let changed = false;
+    const next: StoredSubscription[] = [];
+    const configs = new Map<string, SubscriptionConfig>();
+    for (const item of subs) {
+      const ageChecked = await ensureAgeToken(item, keys);
+      let current = ageChecked.sub;
+      let itemChanged = ageChecked.changed;
+
+      const currentConfig = existingConfigs.get(current.id);
+      if (!current.configMigrated) {
+        const materialized = resolveConfigFromParts(current, currentConfig, legacyGlobal);
+        await putSubscriptionConfig(current.id, materialized);
+        configs.set(current.id, materialized);
+        current = stripLegacyConfigFields(current);
+        itemChanged = true;
+      } else {
+        configs.set(current.id, currentConfig ?? buildBuiltinDefaultConfig());
+      }
+
+      if (itemChanged) {
+        await writeSubscriptionIndexes(current);
+        changed = true;
+      }
+      next.push(current);
+    }
+    if (changed) await writeSubscriptions(next);
+    return { subs: next, configs };
   }
 
   async function toSubscriptionDto(
     stored: StoredSubscription,
     origin: string,
-    customConfig: SubscriptionConfig | null | undefined
+    config: SubscriptionConfig
   ): Promise<SubscriptionDto> {
     const keys = requireEncryptionKeys(env);
     let token: string;
@@ -544,16 +636,13 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
         "订阅数据解密失败，请重新创建订阅（ENCRYPTION_KEY 可能已更换）"
       );
     }
-    const customConfigEnabled = stored.customConfigEnabled === true;
     return {
       id: stored.id,
       name: stored.name,
       sourceIds: stored.sourceIds,
       sourceMode: resolveSourceMode(stored),
-      chainIds: stored.chainIds ?? [],
       monitorNodeIds: stored.monitorNodeIds ?? [],
-      customConfigEnabled,
-      ...(customConfigEnabled && customConfig ? { customConfig } : {}),
+      config,
       link: `${origin}/sub/${token}`,
       ageLink: `${origin}/age/${ageToken}`,
       // 创建订阅时 origin 为空，此时不产出半截短链
@@ -563,45 +652,40 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
     };
   }
 
-  /** 订阅列表的 DTO：开启了自定义配置的订阅用一次批量读带出各自的配置 */
   async function toSubscriptionDtos(
     subs: StoredSubscription[],
-    origin: string
+    origin: string,
+    preloadedConfigs?: Map<string, SubscriptionConfig>
   ): Promise<SubscriptionDto[]> {
-    const configs = await getSubscriptionConfigs(
-      subs.filter((item) => item.customConfigEnabled).map((item) => item.id)
-    );
+    const configs = preloadedConfigs ?? (await effectiveSubscriptionConfigs(subs));
     return Promise.all(
-      subs.map((item) => toSubscriptionDto(item, origin, configs.get(item.id)))
+      subs.map((item) =>
+        toSubscriptionDto(item, origin, configs.get(item.id) ?? buildBuiltinDefaultConfig())
+      )
     );
   }
 
-  /** 单条订阅的 DTO：只在开启了自定义配置时多读一次它自己的配置 */
   async function toSubscriptionDtoWithConfig(
     stored: StoredSubscription,
     origin: string
   ): Promise<SubscriptionDto> {
-    const customConfig = stored.customConfigEnabled
-      ? await getSubscriptionConfig(stored.id)
-      : null;
-    return toSubscriptionDto(stored, origin, customConfig);
+    const config = await effectiveSubscriptionConfig(stored);
+    return toSubscriptionDto(stored, origin, config);
   }
 
   async function listSubscriptions(origin: string): Promise<SubscriptionDto[]> {
     requireEncryptionKeys(env);
-    const stored = await ensureSubscriptionAgeTokens(await listStoredSubscriptions());
-    return toSubscriptionDtos(stored, origin);
+    const { subs, configs } = await ensureSubscriptionsReady(await listStoredSubscriptions());
+    return toSubscriptionDtos(subs, origin, configs);
   }
 
   /** 仅调整订阅数组顺序，不改 token、更新时间与缓存。 */
   async function reorderSubscriptions(ids: string[], origin: string): Promise<SubscriptionDto[]> {
     requireEncryptionKeys(env);
-    const stored = reorderByIds(
-      await ensureSubscriptionAgeTokens(await listStoredSubscriptions()),
-      ids
-    );
+    const { subs, configs } = await ensureSubscriptionsReady(await listStoredSubscriptions());
+    const stored = reorderByIds(subs, ids);
     await writeSubscriptions(stored);
-    return toSubscriptionDtos(stored, origin);
+    return toSubscriptionDtos(stored, origin, configs);
   }
 
   async function writeSubscriptions(subs: StoredSubscription[]): Promise<void> {
@@ -620,8 +704,8 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
       name: string;
       sourceIds: string[];
       sourceMode?: SubscriptionSourceMode;
-      chainIds?: string[];
       monitorNodeIds?: string[];
+      config?: SubscriptionConfig;
     },
     options: { baseUpdatedAt?: string } = {}
   ): Promise<{ dto: SubscriptionDto; token: string; ageToken: string }> {
@@ -633,6 +717,7 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
     const ageToken = generateToken();
     const ageTokenHash = await sha256Hex(ageToken);
     const now = new Date().toISOString();
+    const initialConfig = input.config ?? buildBuiltinDefaultConfig();
     const stored: StoredSubscription = {
       id: randomId(),
       name: input.name,
@@ -642,16 +727,17 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
       ageTokenEnc: await encryptString(ageToken, keys[0]),
       sourceIds: resolveSourceMode(input) === "all" ? [] : input.sourceIds,
       sourceMode: resolveSourceMode(input),
-      chainIds: input.chainIds ?? [],
       monitorNodeIds: input.monitorNodeIds ?? [],
+      configMigrated: true,
       createdAt: now,
       updatedAt: now,
     };
     subs.push(stored);
-    // 新增时先写主表再写索引，写索引失败只会暂时查不到而不会泄漏多余权限
+    // 先落配置再写主表与索引：避免新订阅已被访问但独立配置尚未落盘
+    await putSubscriptionConfig(stored.id, initialConfig);
     await writeSubscriptions(subs);
     await writeSubscriptionIndexes(stored);
-    return { dto: await toSubscriptionDto(stored, "", null), token, ageToken };
+    return { dto: await toSubscriptionDto(stored, "", initialConfig), token, ageToken };
   }
 
   async function deleteSubscription(
@@ -713,11 +799,8 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
   }
 
   /**
-   * 更新订阅的名称、所含源、所含链与生成配置。链接与 token 保持不变，
-   * 但任何会改变输出的字段变化都会改变生成的 YAML，因此必须清掉该订阅的缓存。
-   *
-   * 开启自定义配置时若没有随请求提交配置内容，就复制一份当前的默认配置：
-   * 订阅从「与默认配置完全一致」开始，再由用户按需修改。
+   * 更新订阅的名称、所含源、监控白名单与生成配置。链接与 token 保持不变，
+   * 改动后清掉该订阅缓存以便按新设置重新生成。
    */
   async function updateSubscription(
     id: string,
@@ -725,10 +808,8 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
       name?: string;
       sourceIds?: string[];
       sourceMode?: SubscriptionSourceMode;
-      chainIds?: string[];
       monitorNodeIds?: string[];
-      customConfigEnabled?: boolean;
-      customConfig?: SubscriptionConfig;
+      config?: SubscriptionConfig;
     },
     origin: string,
     options: { baseUpdatedAt?: string } = {}
@@ -739,36 +820,60 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
     if (index < 0) return null;
 
     const previous = subs[index];
-    // 只传 sourceIds 的老客户端没有模式概念：沿用当前模式，别把 explicit 的空绑定
-    // 解释成「全部启用源」——那等于悄悄扩大订阅范围
+    // 只传 sourceIds 的老客户端没有模式概念：沿用当前模式，避免把 explicit 空绑定误解为全部启用源
     const sourceMode = patch.sourceMode ?? resolveSourceMode(previous);
-    const customConfigEnabled = patch.customConfigEnabled ?? previous.customConfigEnabled === true;
-    let customConfig: SubscriptionConfig | null = null;
-    if (customConfigEnabled) {
-      customConfig =
-        patch.customConfig ??
-        (previous.customConfigEnabled ? await getSubscriptionConfig(id) : null) ??
-        (await getConfig()).config;
-    }
-    const updated: StoredSubscription = {
+    const nextConfig = patch.config ?? (await effectiveSubscriptionConfig(previous));
+    const shouldWriteConfig = patch.config !== undefined || !previous.configMigrated;
+    const updated: StoredSubscription = stripLegacyConfigFields({
       ...previous,
       sourceMode,
       sourceIds: sourceMode === "all" ? [] : patch.sourceIds ?? previous.sourceIds,
       ...(patch.name !== undefined ? { name: patch.name } : {}),
-      ...(patch.chainIds !== undefined ? { chainIds: patch.chainIds } : {}),
       ...(patch.monitorNodeIds !== undefined ? { monitorNodeIds: patch.monitorNodeIds } : {}),
-      ...(customConfigEnabled ? { customConfigEnabled: true } : {}),
       updatedAt: new Date().toISOString(),
-    };
-    if (!customConfigEnabled) delete updated.customConfigEnabled;
+    });
     subs[index] = updated;
-    // 开关与配置分两次写入：任一次失败时，另一次留下的状态都按「跟随默认配置」生成，不会出错
-    if (customConfig) await putSubscriptionConfig(id, customConfig);
+    if (shouldWriteConfig) await putSubscriptionConfig(id, nextConfig);
     await writeSubscriptionIndexes(updated);
     await writeSubscriptions(subs);
-    if (!customConfig) await deleteSubscriptionConfig(id);
     await kv.delete(cacheKey(id));
-    return toSubscriptionDto(updated, origin, customConfig);
+    return toSubscriptionDto(updated, origin, nextConfig);
+  }
+
+  /** 保存某条订阅独立的生成配置并清掉其订阅缓存。 */
+  async function saveSubscriptionConfig(
+    id: string,
+    config: SubscriptionConfig,
+    origin: string
+  ): Promise<SubscriptionDto | null> {
+    const keys = requireEncryptionKeys(env);
+    const subs = await listStoredSubscriptions();
+    const index = subs.findIndex((item) => item.id === id);
+    if (index < 0) return null;
+
+    const previous = subs[index];
+    await putSubscriptionConfig(id, config);
+    const ageChecked = await ensureAgeToken(previous, keys);
+    let current = ageChecked.sub;
+    const needsMetaWrite = ageChecked.changed || !previous.configMigrated;
+    if (!previous.configMigrated) {
+      current = stripLegacyConfigFields(current);
+    }
+    if (needsMetaWrite) {
+      subs[index] = current;
+      await writeSubscriptionIndexes(current);
+      await writeSubscriptions(subs);
+    }
+    await kv.delete(cacheKey(id));
+    return toSubscriptionDto(current, origin, config);
+  }
+
+  /** 将某条订阅的生成配置恢复为内置默认值并清掉其订阅缓存。 */
+  async function resetSubscriptionConfig(
+    id: string,
+    origin: string
+  ): Promise<SubscriptionDto | null> {
+    return saveSubscriptionConfig(id, buildBuiltinDefaultConfig(), origin);
   }
 
   async function findSubscriptionByToken(token: string): Promise<StoredSubscription | null> {
@@ -926,22 +1031,6 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
     if (!id) return null;
     const subs = await listStoredSubscriptions();
     return subs.find((item) => item.id === id && item.shortCode === code) ?? null;
-  }
-
-  async function getConfig(): Promise<{ config: Record<string, unknown>; isDefault: boolean }> {
-    const stored = await readJson<Record<string, unknown>>(kv, KEY_CONFIG);
-    if (!isPlainObject(stored)) {
-      return { config: buildDefaultUserConfig("standard") as unknown as Record<string, unknown>, isDefault: true };
-    }
-    return { config: stored, isDefault: false };
-  }
-
-  async function putConfig(config: Record<string, unknown>): Promise<void> {
-    await kv.put(KEY_CONFIG, JSON.stringify(config));
-  }
-
-  async function resetConfig(): Promise<void> {
-    await kv.delete(KEY_CONFIG);
   }
 
   /**
@@ -1122,10 +1211,10 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
     getSubscriptionConfigs,
     putSubscriptionConfig,
     deleteSubscriptionConfig,
+    saveSubscriptionConfig,
+    resetSubscriptionConfig,
     effectiveSubscriptionConfig,
-    getConfig,
-    putConfig,
-    resetConfig,
+    effectiveSubscriptionConfigs,
     getSnapshot,
     getSnapshots,
     putSnapshot,

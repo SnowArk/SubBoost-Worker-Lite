@@ -126,16 +126,9 @@ export function createDemoBackend(options: { origin?: string } = {}): DemoBacken
     const saved = (await savedResponse.json()) as { sources: AppState["sources"] };
     const sourceIds = saved.sources.map((source) => source.id);
 
-    // 演示配置走真实保存接口：链的引用用刚拿到的真实 sourceId 与节点指纹构造
-    const configResponse = await send("/api/config", {
-      method: "PUT",
-      body: JSON.stringify({
-        proxyChains: DEMO_CHAINS.map((chain) => buildDemoChain(chain, sourceIds, DEMO_SOURCE_TEXTS)),
-      }),
-    });
-    if (!configResponse.ok) {
-      throw new Error(`演示数据初始化失败：写入配置返回 ${configResponse.status}`);
-    }
+    const demoChainsById = new Map(
+      DEMO_CHAINS.map((chain) => [chain.id, buildDemoChain(chain, sourceIds, DEMO_SOURCE_TEXTS)])
+    );
 
     for (const subscription of DEMO_SUBSCRIPTIONS) {
       const boundSourceIds = subscription.sourceIndexes
@@ -146,25 +139,29 @@ export function createDemoBackend(options: { origin?: string } = {}): DemoBacken
         body: JSON.stringify({
           name: subscription.name,
           sourceIds: boundSourceIds,
-          chainIds: subscription.chainKeys,
         }),
       });
       if (!createdResponse.ok) {
         throw new Error(`演示数据初始化失败：创建订阅返回 ${createdResponse.status}`);
       }
-      if (subscription.customMixedPort) {
-        // 与管理端「打开自定义配置」走同一条路：先复制默认配置，再改一处看得出来的差异
-        const created = (await createdResponse.json()) as { subscription: { id: string } };
-        const state = (await (await send("/api/state")).json()) as AppState;
-        const patched = await send(`/api/subscriptions/${created.subscription.id}`, {
-          method: "PATCH",
-          body: JSON.stringify({
-            customConfigEnabled: true,
-            customConfig: { ...state.config, mixedPort: subscription.customMixedPort },
-          }),
+      const created = (await createdResponse.json()) as {
+        subscription: { id: string; config: Record<string, unknown> };
+      };
+      const proxyChains = subscription.chainKeys
+        .map((key) => demoChainsById.get(key))
+        .filter((item): item is Record<string, unknown> => Boolean(item));
+      if (proxyChains.length > 0 || subscription.customMixedPort) {
+        const nextConfig: Record<string, unknown> = {
+          ...created.subscription.config,
+          ...(proxyChains.length > 0 ? { proxyChains } : {}),
+          ...(subscription.customMixedPort ? { mixedPort: subscription.customMixedPort } : {}),
+        };
+        const savedConfig = await send(`/api/subscriptions/${created.subscription.id}/config`, {
+          method: "PUT",
+          body: JSON.stringify(nextConfig),
         });
-        if (!patched.ok) {
-          throw new Error(`演示数据初始化失败：保存订阅配置返回 ${patched.status}`);
+        if (!savedConfig.ok) {
+          throw new Error(`演示数据初始化失败：保存订阅配置返回 ${savedConfig.status}`);
         }
       }
     }

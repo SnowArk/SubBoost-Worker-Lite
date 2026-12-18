@@ -69,14 +69,10 @@ export type SubscriptionDto = {
   sourceIds: string[];
   /** 源绑定方式：`all` = 全部启用源，`explicit` = 只聚合勾选的源 */
   sourceMode: SubscriptionSourceMode;
-  /** 勾选的链：链在这条订阅里充当「一个源」 */
-  chainIds: string[];
-  /** 订阅级监控节点白名单（节点名）；空 = 该源全部监控节点 */
+  /** 订阅级监控节点白名单（服务器 id 或旧展示名）；空数组表示使用该源的全部监控节点 */
   monitorNodeIds: string[];
-  /** 是否使用订阅自己的生成配置；false 表示跟随默认配置 */
-  customConfigEnabled: boolean;
-  /** 订阅自己的生成配置；只在 customConfigEnabled 为 true 时有值 */
-  customConfig?: Record<string, unknown>;
+  /** 这条订阅独立的生成配置 */
+  config: Record<string, unknown>;
   link: string;
   /** 独立凭据的 age 密文订阅地址：`${origin}/age/${ageToken}` */
   ageLink: string;
@@ -86,24 +82,7 @@ export type SubscriptionDto = {
   updatedAt: string;
 };
 
-/**
- * 订阅实际参与生成的配置：开了自定义配置且带有配置内容时用它自己的，否则用默认配置。
- * 与 Worker 生成订阅时的取法保持一致，界面据此判断「这条订阅有哪些链可以勾选」。
- */
-export function effectiveConfigOf(
-  subscription: Pick<SubscriptionDto, "customConfigEnabled" | "customConfig">,
-  defaultConfig: Record<string, unknown>
-): Record<string, unknown> {
-  return subscription.customConfigEnabled && subscription.customConfig
-    ? subscription.customConfig
-    : defaultConfig;
-}
-
-/**
- * 订阅里可勾选的「链」选项。
- *
- * 链建好后就是一个源：名称即源名，只有勾选它的订阅才会生成。
- */
+/** 链式代理选项投影（保留供链编辑器纯函数复用） */
 export type ChainOption = {
   id: string;
   name: string;
@@ -155,8 +134,6 @@ export type AppState = {
   app: { name: string; version: string };
   sources: SourceDto[];
   subscriptions: SubscriptionDto[];
-  config: Record<string, unknown>;
-  configIsDefault: boolean;
   status: StatusRecord | null;
   /** 服务端当前是否有刷新任务在运行 */
   refreshInProgress?: boolean;

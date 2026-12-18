@@ -480,20 +480,15 @@ describe("createStore TTLs and config", () => {
     expect(kv.expirationTtls.get("meta:refresh-lock")).toBe(TTL_LOCK);
   });
 
-  it("returns the standard default config when unset", async () => {
-    const result = await store.getConfig();
-    expect(result.isDefault).toBe(true);
-    expect(result.config).toEqual(buildDefaultUserConfig("standard"));
-  });
+  it("initializes new subscriptions with standard default config and resets to builtin default", async () => {
+    const { dto } = await store.createSubscription({ name: "default", sourceIds: [] });
+    expect(dto.config).toEqual(buildDefaultUserConfig("standard"));
 
-  it("round-trips a custom config and resets to default", async () => {
-    await store.putConfig({ mixedPort: 1234 });
-    const stored = await store.getConfig();
-    expect(stored.isDefault).toBe(false);
-    expect(stored.config.mixedPort).toBe(1234);
-    await store.resetConfig();
-    const reset = await store.getConfig();
-    expect(reset.isDefault).toBe(true);
+    const saved = await store.saveSubscriptionConfig(dto.id, { mixedPort: 1234 }, "https://worker.example.com");
+    expect(saved?.config.mixedPort).toBe(1234);
+
+    const reset = await store.resetSubscriptionConfig(dto.id, "https://worker.example.com");
+    expect(reset?.config).toEqual(buildDefaultUserConfig("standard"));
   });
 
   it("acquires and releases the refresh lock", async () => {

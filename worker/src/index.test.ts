@@ -32,7 +32,7 @@ describe("handleRequest", () => {
     const pipeline = {
       store: {
         ...store,
-        getConfig: async () => {
+        listSources: async () => {
           throw new Error("boom");
         },
       },

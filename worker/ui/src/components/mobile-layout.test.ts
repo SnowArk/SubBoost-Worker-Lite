@@ -85,9 +85,8 @@ describe("app shell on narrow screens", () => {
   const navItems = [
     { id: "dashboard", label: "仪表板" },
     { id: "sources", label: "源管理", badge: 2 },
-    { id: "subscriptions", label: "订阅链接" },
+    { id: "subscriptions", label: "订阅配置" },
     { id: "status", label: "刷新状态" },
-    { id: "config", label: "生成配置" },
   ];
 
   it("renders a thumb-reachable bottom tab bar with the active page marked", () => {
@@ -232,9 +231,8 @@ describe("page header", () => {
   const navItems = [
     { id: "dashboard", label: "仪表板" },
     { id: "sources", label: "源管理", badge: 2 },
-    { id: "subscriptions", label: "订阅链接" },
+    { id: "subscriptions", label: "订阅配置" },
     { id: "status", label: "刷新状态" },
-    { id: "config", label: "生成配置" },
   ];
 
   it("keeps the header itself as ordinary page content", () => {

@@ -87,8 +87,8 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.27.0" });
-    expect(body.configIsDefault).toBe(true);
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.28.0" });
+    expect(body.subscriptions).toEqual([]);
     expect(body.status).toBeNull();
     expect(body.statusStaleAfterMs).toBe(24 * 60 * 60 * 1000);
     expect(response.headers.get("cache-control")).toBe("no-store");
@@ -455,8 +455,9 @@ describe("router card order", () => {
 describe("router config", () => {
   it("rejects a non-object config body", async () => {
     const h = createHarness();
+    const { dto } = await h.store.createSubscription({ name: "sub", sourceIds: [] });
     const response = await route(
-      apiRequest("/api/config", {
+      apiRequest(`/api/subscriptions/${dto.id}/config`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: "[]",
@@ -470,8 +471,9 @@ describe("router config", () => {
 
   it("rejects wrong field types without persisting them", async () => {
     const h = createHarness();
+    const { dto } = await h.store.createSubscription({ name: "sub", sourceIds: [] });
     const response = await route(
-      apiRequest("/api/config", {
+      apiRequest(`/api/subscriptions/${dto.id}/config`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ mixedPort: "7897", allowLan: "false" }),
@@ -483,17 +485,18 @@ describe("router config", () => {
     const body = (await response.json()) as { code: string; error: string };
     expect(body.code).toBe("VALIDATION_ERROR");
     expect(body.error).toContain("mixedPort 必须是数字");
-    // 非法配置不能落库：重置前的状态仍是默认配置
+    // 非法配置不能落库：配置仍保持内置默认值
     const state = (await (await route(apiRequest("/api/state"), h.env, h.deps)).json()) as {
-      configIsDefault: boolean;
+      subscriptions: Array<{ config: Record<string, unknown> }>;
     };
-    expect(state.configIsDefault).toBe(true);
+    expect(state.subscriptions[0].config.mixedPort).toBe(7897);
   });
 
   it("keeps unknown config keys alongside validated ones", async () => {
     const h = createHarness();
+    const { dto } = await h.store.createSubscription({ name: "sub", sourceIds: [] });
     const response = await route(
-      apiRequest("/api/config", {
+      apiRequest(`/api/subscriptions/${dto.id}/config`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ mixedPort: 7897, legacyField: { keep: true } }),
@@ -502,14 +505,15 @@ describe("router config", () => {
       h.deps
     );
     expect(response.status).toBe(200);
-    const body = (await response.json()) as { config: Record<string, unknown> };
-    expect(body.config).toMatchObject({ mixedPort: 7897, legacyField: { keep: true } });
+    const body = (await response.json()) as { subscription: { config: Record<string, unknown> } };
+    expect(body.subscription.config).toMatchObject({ mixedPort: 7897, legacyField: { keep: true } });
   });
 
-  it("saves and resets a config", async () => {
+  it("saves and resets a subscription config", async () => {
     const h = createHarness();
+    const { dto } = await h.store.createSubscription({ name: "sub", sourceIds: [] });
     const put = await route(
-      apiRequest("/api/config", {
+      apiRequest(`/api/subscriptions/${dto.id}/config`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ mixedPort: 1234 }),
@@ -518,20 +522,26 @@ describe("router config", () => {
       h.deps
     );
     expect(put.status).toBe(200);
-    expect(await put.json()).toMatchObject({ configIsDefault: false });
+    expect(await put.json()).toMatchObject({ subscription: { config: { mixedPort: 1234 } } });
 
-    const del = await route(apiRequest("/api/config", { method: "DELETE" }), h.env, h.deps);
+    const del = await route(
+      apiRequest(`/api/subscriptions/${dto.id}/config`, { method: "DELETE" }),
+      h.env,
+      h.deps
+    );
     expect(del.status).toBe(200);
-    expect(await del.json()).toMatchObject({ configIsDefault: true });
+    expect(await del.json()).toMatchObject({ subscription: { config: { mixedPort: 7897 } } });
   });
 
   it("previews a draft config without saving it", async () => {
     const h = createHarness();
+    const { dto } = await h.store.createSubscription({ name: "sub", sourceIds: [] });
     const response = await route(
       apiRequest("/api/config/preview", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          subscriptionId: dto.id,
           config: {
             enabledGroups: ["select", "auto"],
             // 这条用例断言 mihomo 完整规则表，显式用 Clash 专用模式
@@ -554,13 +564,14 @@ describe("router config", () => {
     });
 
     const state = (await (await route(apiRequest("/api/state"), h.env, h.deps)).json()) as {
-      configIsDefault: boolean;
+      subscriptions: Array<{ config: { customRules: unknown[] } }>;
     };
-    expect(state.configIsDefault).toBe(true);
+    expect(state.subscriptions[0].config.customRules).toEqual([]);
   });
 
-  it("rejects a preview without a config object and reports generation errors", async () => {
+  it("rejects a preview without a config object or subscriptionId and reports generation errors", async () => {
     const h = createHarness();
+    const { dto } = await h.store.createSubscription({ name: "sub", sourceIds: [] });
     const post = (body: unknown) =>
       route(
         apiRequest("/api/config/preview", {
@@ -572,13 +583,13 @@ describe("router config", () => {
         h.deps
       );
 
-    for (const body of [{}, { config: [] }, { config: "x" }]) {
+    for (const body of [{}, { config: [] }, { config: "x" }, { config: {} }]) {
       const response = await post(body);
       expect(response.status).toBe(400);
       expect(await response.json()).toMatchObject({ code: "VALIDATION_ERROR" });
     }
 
-    const broken = await post({ config: { dnsYaml: "dns: [" } });
+    const broken = await post({ subscriptionId: dto.id, config: { dnsYaml: "dns: [" } });
     expect(broken.status).toBe(400);
     const error = (await broken.json()) as { error: string; code: string };
     expect(error.code).toBe("VALIDATION_ERROR");
@@ -624,10 +635,11 @@ describe("router custom rules", () => {
   it("lists, adds, upserts, matches, and deletes custom rules while updating subscription output", async () => {
     const h = createHarness();
     await h.store.saveSources([{ name: "manual", kind: "manual", manualText: SS }]);
-    const { token } = await h.store.createSubscription({ name: "sub", sourceIds: [] });
+    const { dto, token } = await h.store.createSubscription({ name: "sub", sourceIds: [] });
+    const q = `subscriptionId=${encodeURIComponent(dto.id)}`;
 
     // 1. 初始读取返回空规则与可用分流组列表
-    const initialRes = await route(apiRequest("/api/config/custom-rules"), h.env, h.deps);
+    const initialRes = await route(apiRequest(`/api/config/custom-rules?${q}`), h.env, h.deps);
     expect(initialRes.status).toBe(200);
     const initialBody = (await initialRes.json()) as {
       rules: unknown[];
@@ -641,7 +653,7 @@ describe("router custom rules", () => {
 
     // 2. 通过规则文本新增规则（默认置顶，优先级最高）
     const addRes = await route(
-      apiRequest("/api/config/custom-rules", {
+      apiRequest(`/api/config/custom-rules?${q}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -667,7 +679,7 @@ describe("router custom rules", () => {
 
     // 3. 覆盖更新同一域名的目标分组
     const upsertRes = await route(
-      apiRequest("/api/config/custom-rules", {
+      apiRequest(`/api/config/custom-rules?${q}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -693,7 +705,7 @@ describe("router custom rules", () => {
 
     // 4. 重复提交完全相同的规则：幂等且 changed 为 false
     const retryRes = await route(
-      apiRequest("/api/config/custom-rules", {
+      apiRequest(`/api/config/custom-rules?${q}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ lines: "DOMAIN-SUFFIX,example.com,🚀 节点选择" }),
@@ -715,7 +727,9 @@ describe("router custom rules", () => {
 
     // 6. 查询页面匹配规则
     const matchRes = await route(
-      apiRequest("/api/config/custom-rules/match?url=" + encodeURIComponent("https://sub.example.com/path")),
+      apiRequest(
+        `/api/config/custom-rules/match?${q}&url=${encodeURIComponent("https://sub.example.com/path")}`
+      ),
       h.env,
       h.deps
     );
@@ -731,7 +745,7 @@ describe("router custom rules", () => {
 
     // 7. 按 id 删除与按规则行删除
     const delById = await route(
-      apiRequest(`/api/config/custom-rules/${encodeURIComponent(addBody.added[0].id)}`, {
+      apiRequest(`/api/config/custom-rules/${encodeURIComponent(addBody.added[0].id)}?${q}`, {
         method: "DELETE",
       }),
       h.env,
@@ -743,7 +757,7 @@ describe("router custom rules", () => {
     });
 
     const delByBody = await route(
-      apiRequest("/api/config/custom-rules", {
+      apiRequest(`/api/config/custom-rules?${q}`, {
         method: "DELETE",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ type: "IP-CIDR", value: "192.0.2.0/24" }),
@@ -757,8 +771,10 @@ describe("router custom rules", () => {
 
   it("returns 400 on invalid rules and 404 when deleting a non-existent rule", async () => {
     const h = createHarness();
+    const { dto } = await h.store.createSubscription({ name: "sub", sourceIds: [] });
+    const q = `subscriptionId=${encodeURIComponent(dto.id)}`;
     const invalidRes = await route(
-      apiRequest("/api/config/custom-rules", {
+      apiRequest(`/api/config/custom-rules?${q}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ lines: "DOMAIN,example.com,UnknownGroup" }),
@@ -770,7 +786,7 @@ describe("router custom rules", () => {
     expect(await invalidRes.json()).toMatchObject({ code: "VALIDATION_ERROR" });
 
     const notFoundRes = await route(
-      apiRequest("/api/config/custom-rules/missing-id", { method: "DELETE" }),
+      apiRequest(`/api/config/custom-rules/missing-id?${q}`, { method: "DELETE" }),
       h.env,
       h.deps
     );
@@ -780,15 +796,20 @@ describe("router custom rules", () => {
 
   it("returns enabled proxy groups, policies, and optional disabled groups for dropdown polling", async () => {
     const h = createHarness();
-    const { config } = await h.store.getConfig();
-    await h.store.putConfig({
-      ...config,
-      enabledGroups: ["select", "ai", "final"],
-      customProxyGroups: [
-        { id: "media", name: "Media Hub", emoji: "📺", groupType: "select" },
-        { id: "paused", name: "Paused Group", emoji: "", enabled: false, groupType: "select" },
-      ],
-    });
+    const { dto } = await h.store.createSubscription({ name: "sub", sourceIds: [] });
+    await h.store.saveSubscriptionConfig(
+      dto.id,
+      {
+        ...dto.config,
+        enabledGroups: ["select", "ai", "final"],
+        customProxyGroups: [
+          { id: "media", name: "Media Hub", emoji: "📺", groupType: "select" },
+          { id: "paused", name: "Paused Group", emoji: "", enabled: false, groupType: "select" },
+        ],
+      },
+      ""
+    );
+    const q = `subscriptionId=${encodeURIComponent(dto.id)}`;
 
     const preflight = await route(
       new Request("https://worker.example.com/api/config/proxy-groups", {
@@ -805,7 +826,7 @@ describe("router custom rules", () => {
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
 
-    const activeRes = await route(apiRequest("/api/config/proxy-groups"), h.env, h.deps);
+    const activeRes = await route(apiRequest(`/api/config/proxy-groups?${q}`), h.env, h.deps);
     expect(activeRes.status).toBe(200);
     expect(activeRes.headers.get("access-control-allow-origin")).toBe("*");
     const activeBody = (await activeRes.json()) as {
@@ -831,7 +852,7 @@ describe("router custom rules", () => {
     ]);
     expect(activeBody.fallbackTarget).toBe("🐟 漏网之鱼");
 
-    const allRes = await route(apiRequest("/api/config/proxy-groups?includeDisabled=1"), h.env, h.deps);
+    const allRes = await route(apiRequest(`/api/config/proxy-groups?${q}&includeDisabled=1`), h.env, h.deps);
     expect(allRes.status).toBe(200);
     const allBody = (await allRes.json()) as {
       groups: Array<{ id: string; enabled: boolean }>;
@@ -844,17 +865,22 @@ describe("router custom rules", () => {
 
   it("deduplicates redundant and conflicting custom rules via POST /api/config/custom-rules/dedupe", async () => {
     const h = createHarness();
-    const { config } = await h.store.getConfig();
-    await h.store.putConfig({
-      ...config,
-      customRules: [
-        { id: "win", type: "DOMAIN-SUFFIX", value: "example.com", target: "DIRECT" },
-        { id: "dup", type: "DOMAIN-SUFFIX", value: "example.com", target: "REJECT" },
-      ],
-    });
+    const { dto } = await h.store.createSubscription({ name: "sub", sourceIds: [] });
+    await h.store.saveSubscriptionConfig(
+      dto.id,
+      {
+        ...dto.config,
+        customRules: [
+          { id: "win", type: "DOMAIN-SUFFIX", value: "example.com", target: "DIRECT" },
+          { id: "dup", type: "DOMAIN-SUFFIX", value: "example.com", target: "REJECT" },
+        ],
+      },
+      ""
+    );
+    const q = `subscriptionId=${encodeURIComponent(dto.id)}`;
 
     const badScope = await route(
-      apiRequest("/api/config/custom-rules/dedupe", {
+      apiRequest(`/api/config/custom-rules/dedupe?${q}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ scope: "invalid" }),
@@ -865,7 +891,7 @@ describe("router custom rules", () => {
     expect(badScope.status).toBe(400);
 
     const res = await route(
-      apiRequest("/api/config/custom-rules/dedupe", {
+      apiRequest(`/api/config/custom-rules/dedupe?${q}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({}),
@@ -1131,10 +1157,11 @@ describe("router /sub", () => {
   it("changes the ETag when the config changes", async () => {
     const h = createHarness();
     const { token } = await createManualSubscription(h);
+    const sub = (await h.store.findSubscriptionByToken(token))!;
     const first = await route(new Request(`https://worker.example.com/sub/${token}`), h.env, h.deps);
     const firstEtag = first.headers.get("etag") as string;
 
-    await h.store.putConfig({ mixedPort: 45678 });
+    await h.store.saveSubscriptionConfig(sub.id, { mixedPort: 45678 }, "");
     const second = await route(
       new Request(`https://worker.example.com/sub/${token}`, { headers: { "if-none-match": firstEtag } }),
       h.env,
@@ -1260,8 +1287,8 @@ describe("router /sub", () => {
   it("returns plain-text Internal error when generation throws without cache", async () => {
     const h = createHarness();
     await h.store.saveSources([{ name: "m", kind: "manual", manualText: SS }]);
-    const { token } = await h.store.createSubscription({ name: "broken", sourceIds: [] });
-    await h.store.putConfig({ mixedPort: 1234, dnsYaml: "proxies: []" });
+    const { dto, token } = await h.store.createSubscription({ name: "broken", sourceIds: [] });
+    await h.store.putSubscriptionConfig(dto.id, { mixedPort: 1234, dnsYaml: "proxies: []" });
     const response = await route(
       new Request(`https://worker.example.com/sub/${token}`),
       h.env,
@@ -1848,8 +1875,11 @@ describe("router share-link (b64) output", () => {
     const ssKey = nodeRenameKey(parseNodeLink(ssLine) as never);
     const hy2Key = nodeRenameKey(parseNodeLink(hy2Line) as never);
     expect(ssKey).not.toBe(hy2Key);
-    await h.store.putConfig({ nodeOrder: [hy2Key, ssKey] });
-    const { token } = await h.store.createSubscription({ name: "orderprofile", sourceIds: [] });
+    const { token } = await h.store.createSubscription({
+      name: "orderprofile",
+      sourceIds: [],
+      config: { nodeOrder: [hy2Key, ssKey] },
+    });
 
     for (const format of ["b64", "v2rayn"] as const) {
       const response = await route(

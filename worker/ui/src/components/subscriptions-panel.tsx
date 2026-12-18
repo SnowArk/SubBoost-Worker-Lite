@@ -1,7 +1,9 @@
 import * as React from "react";
+import { createPortal } from "react-dom";
 import {
   Check,
   Copy,
+  Ellipsis,
   KeyRound,
   Link2,
   Pencil,
@@ -37,13 +39,10 @@ import { copyTextToClipboard } from "@subboost/ui/lib/clipboard";
 import { cn } from "@subboost/ui/lib/utils";
 import type {
   AppState,
-  ChainOption,
   SubscriptionDto,
   SubscriptionMonitorNodesResponse,
   SubscriptionSourceMode,
 } from "../lib/types";
-import { effectiveConfigOf } from "../lib/types";
-import { readChainOptions } from "../lib/chain-editor";
 import { EMPTY_SUBSCRIPTION_NODE_NAME } from "@subboost/core/subscription/empty-subscription-node";
 
 const SubscriptionAgeDialog = React.lazy(() =>
@@ -57,31 +56,23 @@ export type SubscriptionUpdatePatch = {
   name?: string;
   sourceIds?: string[];
   sourceMode?: SubscriptionSourceMode;
-  chainIds?: string[];
   monitorNodeIds?: string[];
-  /** 是否使用这条订阅自己的生成配置；不传表示保持现状 */
-  customConfigEnabled?: boolean;
-  /** 这条订阅自己的生成配置；只在 customConfigEnabled 为 true 时提交 */
-  customConfig?: Record<string, unknown>;
 };
 
 export type SubscriptionsPanelProps = {
   state: AppState;
-  /** 默认配置里的链：跟随默认配置的订阅可勾选的就是这些 */
-  chains?: ChainOption[];
   onCreate: (input: {
     name: string;
     sourceIds: string[];
     sourceMode: SubscriptionSourceMode;
-    chainIds: string[];
     monitorNodeIds?: string[];
   }) => Promise<void>;
   onReorder?: (ids: string[]) => Promise<void>;
   onRotate: (id: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
-  /** 修改已创建订阅的名称、所含源、链与生成配置开关（链接不变） */
+  /** 修改已创建订阅的名称、所含源与监控节点白名单（链接不变） */
   onUpdate?: (id: string, patch: SubscriptionUpdatePatch) => Promise<void>;
-  /** 打开某条订阅自己的生成配置：卡片上的配置按钮 */
+  /** 打开某条订阅自己的输出配置：卡片上的配置按钮 */
   onEditConfig?: (subscriptionId: string) => void;
   /** 为订阅生成短链（已有短链时幂等返回同一条） */
   onCreateShortLink?: (id: string) => Promise<void>;
@@ -176,9 +167,201 @@ function SourceToggleCard({
     </button>
   );
 }
+type SubscriptionMoreMenuProps = {
+  subscription: SubscriptionDto;
+  onEdit?: () => void;
+  onAge: () => void;
+  onRotate: () => void;
+  onDelete: () => void;
+};
+
+/**
+ * 订阅卡片右侧的「更多操作」菜单：收纳改名/源、age 加密以及轮换/删除等低频或高危操作，
+ * 避免卡片尾部堆积一排难以辨认的纯图标按钮。
+ */
+function SubscriptionMoreMenu({
+  subscription,
+  onEdit,
+  onAge,
+  onRotate,
+  onDelete,
+}: SubscriptionMoreMenuProps) {
+  const [open, setOpen] = React.useState(false);
+  const [coords, setCoords] = React.useState<{ right: number; top?: number; bottom?: number } | null>(null);
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const menuRef = React.useRef<HTMLDivElement | null>(null);
+  const menuId = React.useId();
+
+  const close = React.useCallback((restoreFocus = false) => {
+    setOpen(false);
+    if (restoreFocus) triggerRef.current?.focus();
+  }, []);
+
+  const toggle = () => {
+    if (open) {
+      close();
+      return;
+    }
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (rect && typeof window !== "undefined") {
+      const right = Math.max(8, window.innerWidth - rect.right);
+      const flipUp = window.innerHeight - rect.bottom < 220 && rect.top > 220;
+      setCoords(
+        flipUp
+          ? { right, bottom: window.innerHeight - rect.top + 6 }
+          : { right, top: rect.bottom + 6 }
+      );
+    } else {
+      setCoords({ right: 8, top: 8 });
+    }
+    setOpen(true);
+  };
+
+  React.useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      close();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close(true);
+      } else if (event.key === "Tab") {
+        close();
+      }
+    };
+    const onViewportChange = () => close();
+
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onViewportChange, true);
+    window.addEventListener("resize", onViewportChange);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onViewportChange, true);
+      window.removeEventListener("resize", onViewportChange);
+    };
+  }, [open, close]);
+
+  React.useEffect(() => {
+    if (!open) return;
+    const first = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]');
+    first?.focus();
+  }, [open]);
+
+  const handleMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(
+      menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []
+    );
+    if (items.length === 0) return;
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      items[(index + 1) % items.length]?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(index - 1 + items.length) % items.length]?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  };
+
+  const runAction = (action: () => void) => {
+    close();
+    action();
+  };
+
+  const itemClass =
+    "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg-80 transition-colors duration-150 hover:bg-ink/5 hover:text-fg focus-visible:bg-ink/10 focus-visible:text-fg focus-visible:outline-none sm:py-1.5";
+  const dangerItemClass =
+    "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-danger-note-fg transition-colors duration-150 hover:bg-danger-note-bg focus-visible:bg-danger-note-bg focus-visible:outline-none sm:py-1.5";
+
+  return (
+    <>
+      <IconButton
+        ref={triggerRef}
+        label={`更多操作（${subscription.name}）`}
+        variant="ghost"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={toggle}
+        className="h-8 w-8 rounded-lg"
+      >
+        <Icon icon={Ellipsis} />
+      </IconButton>
+      {open && coords && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              ref={menuRef}
+              id={menuId}
+              role="menu"
+              aria-label={`${subscription.name} 更多操作`}
+              tabIndex={-1}
+              onKeyDown={handleMenuKeyDown}
+              style={{
+                right: `${coords.right}px`,
+                ...(coords.top !== undefined ? { top: `${coords.top}px` } : {}),
+                ...(coords.bottom !== undefined ? { bottom: `${coords.bottom}px` } : {}),
+              }}
+              className="fixed z-50 min-w-[11rem] animate-fade-in rounded-xl border border-ink/10 bg-surface-raised p-1 text-fg shadow-(--popover-shadow)"
+            >
+              {onEdit ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={itemClass}
+                  onClick={() => runAction(onEdit)}
+                >
+                  <Icon icon={Pencil} size="sm" className="text-fg-60" />
+                  修改名称与源
+                </button>
+              ) : null}
+              <button
+                type="button"
+                role="menuitem"
+                className={itemClass}
+                onClick={() => runAction(onAge)}
+              >
+                <Icon icon={KeyRound} size="sm" className="text-fg-60" />
+                age 加密订阅
+              </button>
+              <div role="separator" className="my-1 h-px bg-ink/10" />
+              <button
+                type="button"
+                role="menuitem"
+                className={itemClass}
+                onClick={() => runAction(onRotate)}
+              >
+                <Icon icon={RefreshCw} size="sm" className="text-fg-60" />
+                轮换 Token
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={dangerItemClass}
+                onClick={() => runAction(onDelete)}
+              >
+                <Icon icon={Trash2} size="sm" />
+                删除订阅
+              </button>
+            </div>,
+            document.body
+          )
+        : null}
+    </>
+  );
+}
+
 export function SubscriptionsPanel({
   state,
-  chains,
   onCreate,
   onReorder,
   onRotate,
@@ -195,9 +378,6 @@ export function SubscriptionsPanel({
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [name, setName] = React.useState("");
   const [selected, setSelected] = React.useState<string[]>([]);
-  const [selectedChains, setSelectedChains] = React.useState<string[]>([]);
-  /** 弹窗里的「自定义生成配置」开关；新建的订阅一律跟随默认配置，这个状态只对修改有意义 */
-  const [customConfigOn, setCustomConfigOn] = React.useState(false);
   /** 订阅级监控节点白名单：空 = 该源全部监控节点 */
   const [selectedMonitorNodes, setSelectedMonitorNodes] = React.useState<string[]>([]);
   /** 可勾选的监控节点候选：打开弹窗时按订阅现绑定的监控源拉一次 */
@@ -260,39 +440,6 @@ export function SubscriptionsPanel({
     [state.subscriptions, ageId]
   );
 
-  /** 正在修改的那条订阅；新建时为空 */
-  const editingSubscription = editingId ? subscriptionById.get(editingId) ?? null : null;
-
-  /**
-   * 一条订阅此刻生效的配置里有哪几条链：开了自定义配置的就是它自己配置里的，
-   * 其余订阅用的是默认配置里的链。订阅勾选的 `chainIds` 认的是这份配置里的 id。
-   */
-  const savedChainsOf = React.useCallback(
-    (subscription: SubscriptionDto): ChainOption[] =>
-      readChainOptions(effectiveConfigOf(subscription, state.config)),
-    [state.config]
-  );
-  /**
-   * 弹窗里可选的链按「保存后生效的配置」算。刚打开自定义配置的订阅生效的是一份默认配置的副本，
-   * 关掉之后生效的是默认配置，两种情况都等于默认配置里的链；只有原本就开着自定义配置的订阅
-   * 才用它自己配置里的链。
-   */
-  const dialogChains = React.useMemo(() => {
-    if (!editingSubscription || !customConfigOn) return chains ?? [];
-    return readChainOptions(effectiveConfigOf(editingSubscription, state.config));
-  }, [editingSubscription, customConfigOn, chains, state.config]);
-  const dialogChainIds = React.useMemo(
-    () => new Set(dialogChains.map((chain) => chain.id)),
-    [dialogChains]
-  );
-  /** 关掉自定义配置后，默认配置里不存在的已勾选链：保存后不再生成，必须提前说清楚 */
-  const lostChainNames = React.useMemo(() => {
-    if (!editingSubscription || !editingSubscription.customConfigEnabled || customConfigOn) return [];
-    const nameOf = new Map(savedChainsOf(editingSubscription).map((chain) => [chain.id, chain.name]));
-    return selectedChains
-      .filter((chainId) => !dialogChainIds.has(chainId))
-      .map((chainId) => nameOf.get(chainId) || chainId);
-  }, [editingSubscription, customConfigOn, selectedChains, dialogChainIds, savedChainsOf]);
   const sourceNameById = React.useMemo(
     () => new Map(state.sources.map((source) => [source.id, source.name])),
     [state.sources]
@@ -344,11 +491,9 @@ export function SubscriptionsPanel({
     setEditingId(null);
     setName("");
     setSelected([]);
-    setSelectedChains([]);
     setSelectedMonitorNodes([]);
     setMonitorNodeOptions([]);
     setBindAllSources(true);
-    setCustomConfigOn(false);
     setDanglingCount(0);
     setError("");
     setOpen(true);
@@ -359,15 +504,11 @@ export function SubscriptionsPanel({
       subscription.sourceIds,
       knownSourceIds
     );
-    const savedChainIds = new Set(savedChainsOf(subscription).map((chain) => chain.id));
     setEditingId(subscription.id);
     setName(subscription.name);
     // 已删除的源不能进勾选态，否则保存时会把看不见的 id 一起提交
     setSelected(bound);
     setBindAllSources(subscription.sourceMode === "all");
-    setCustomConfigOn(subscription.customConfigEnabled);
-    // 已删除的链同理：后端会以「链不存在」400
-    setSelectedChains(subscription.chainIds.filter((chainId) => savedChainIds.has(chainId)));
     setSelectedMonitorNodes(subscription.monitorNodeIds ?? []);
     setMonitorNodeOptions([]);
     setDanglingCount(dangling);
@@ -381,12 +522,6 @@ export function SubscriptionsPanel({
       current.includes(nodeName)
         ? current.filter((item) => item !== nodeName)
         : [...current, nodeName]
-    );
-  };
-
-  const toggleChain = (id: string) => {
-    setSelectedChains((current) =>
-      current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
     );
   };
 
@@ -404,11 +539,9 @@ export function SubscriptionsPanel({
       return;
     }
     setSaving(true);
-    // 兜底：只提交现存源/链，残留的已删除 id 会让后端 400。
-    // 「全部启用源」下 sourceIds 恒为空——空数组正是这个模式在存储里的表示。
+    // 仅提交现存源；「全部启用源」下 sourceIds 恒为空数组
     const sourceMode: SubscriptionSourceMode = bindAllSources ? "all" : "explicit";
     const sourceIds = bindAllSources ? [] : selected.filter((id) => knownSourceIds.has(id));
-    const chainIds = selectedChains.filter((id) => dialogChainIds.has(id));
     // 监控白名单只保留这次真的在候选列表里出现过的值，避免留下已下线的服务器
     const knownMonitorValues = new Set(
       monitorNodeOptions.map((node) => node.serverId ?? node.name)
@@ -426,20 +559,15 @@ export function SubscriptionsPanel({
           name: name.trim(),
           sourceIds,
           sourceMode,
-          chainIds,
           monitorNodeIds,
-          // 开关没动就不提交：服务端收到 false 会去删一份并不存在的自定义配置
-          ...(editingSubscription && customConfigOn !== editingSubscription.customConfigEnabled
-            ? { customConfigEnabled: customConfigOn }
-            : {}),
         });
         toast({
           variant: "success",
           title: "已更新订阅",
-          description: "链接保持不变，下次访问即按新的源、链与生成配置生成。",
+          description: "链接保持不变，下次访问即按新的源设置重新生成。",
         });
       } else {
-        await onCreate({ name: name.trim(), sourceIds, sourceMode, chainIds });
+        await onCreate({ name: name.trim(), sourceIds, sourceMode });
         toast({ variant: "success", title: "已创建订阅" });
       }
       setOpen(false);
@@ -572,37 +700,12 @@ export function SubscriptionsPanel({
     );
   };
 
-  /** 勾进订阅的链：链在这里就是一个源，带链路图标与「链」标记区别于真实源 */
-  const renderBoundChains = (subscription: SubscriptionDto) => {
-    if (subscription.chainIds.length === 0) return null;
-    // 链名取自这条订阅生效的配置：开了自定义配置的订阅，它的链不在默认配置里
-    const nameOf = new Map(savedChainsOf(subscription).map((chain) => [chain.id, chain.name]));
-    return (
-      <div className="flex min-w-0 flex-wrap items-center gap-1">
-        {subscription.chainIds.slice(0, 2).map((id) => {
-          const label = nameOf.get(id) ?? "已删除的链";
-          return (
-            <Badge key={id} variant="outline" title={`链式代理 · ${label}`} className="min-w-0 max-w-[min(100%,11rem)]">
-              <Icon icon={Link2} size="xs" className="shrink-0 text-fg-45" />
-              <span className="min-w-0 truncate">{label}</span>
-            </Badge>
-          );
-        })}
-        {subscription.chainIds.length > 2 ? (
-          <Badge variant="secondary" className="shrink-0">
-            +{subscription.chainIds.length - 2}
-          </Badge>
-        ) : null}
-      </div>
-    );
-  };
-
   return (
     <Card>
       <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
         <div className="space-y-1">
-          <CardTitle>订阅链接</CardTitle>
-          <p className="text-xs text-fg-45">随时修改名称、所含源，或给某条订阅单独设置生成配置，链接本身不会变化。</p>
+          <CardTitle>订阅配置</CardTitle>
+          <p className="text-xs text-fg-45">每条订阅独立维护绑定源与输出配置（规则、节点排序、链式代理与 DNS）；随时修改配置，订阅链接本身不会变化。</p>
         </div>
         <Button
           onClick={openCreate}
@@ -618,10 +721,10 @@ export function SubscriptionsPanel({
         {state.subscriptions.length === 0 ? (
           state.sources.length === 0 ? (
             <EmptyState className="animate-fade-in-up" icon={<Icon icon={Link2} size="xl" />}>
-              请先添加源，再创建订阅链接。
+              请先添加源，再创建订阅。
             </EmptyState>
           ) : (
-            <EmptyState>还没有订阅，点击「创建订阅」生成一条链接。</EmptyState>
+            <EmptyState>还没有订阅，点击「创建订阅」新增一条订阅。</EmptyState>
           )
         ) : (
           /*
@@ -641,10 +744,7 @@ export function SubscriptionsPanel({
                       <span className="min-w-0 max-w-full truncate text-sm font-medium text-fg">
                         {subscription.name}
                       </span>
-                      {/* 只给用了自定义配置的订阅打标记：其余订阅跟随默认配置，逐条标注只会变成噪声 */}
-                      {subscription.customConfigEnabled ? <Badge variant="outline">自定义配置</Badge> : null}
                       {renderBoundSources(subscription)}
-                      {renderBoundChains(subscription)}
                     </div>
                     {/* 链接单占一行：表格里被压成一列，前缀都读不全；AGE_ONLY 下普通链接已禁用，改示 ageLink */}
                     <p
@@ -659,7 +759,7 @@ export function SubscriptionsPanel({
                      */}
                     {isSourceBindingEmpty(subscription, knownSourceIds) ? (
                       <InlineNote tone="danger">
-                        绑定的源已被删除，订阅里只会有一个「{EMPTY_SUBSCRIPTION_NODE_NAME}」提示节点；点「修改订阅」重新选择源。
+                        绑定的源已被删除，订阅里只会有一个「{EMPTY_SUBSCRIPTION_NODE_NAME}」提示节点；可在「更多操作 → 修改名称与源」里重新选择源。
                       </InlineNote>
                     ) : null}
                     {/* 短链属于非 AGE 入口，AGE_ONLY 生效时隐藏 */}
@@ -702,25 +802,25 @@ export function SubscriptionsPanel({
                       )
                     ) : null}
                   </div>
-                  {/* 窄屏六个图标也要能换行：age 加密放在二维码左边 */}
+                  {/* 高频操作保留清晰文字按钮，低频与高危操作收纳进更多菜单 */}
                   <div className="flex shrink-0 flex-wrap items-center gap-1 self-end sm:self-auto">
-                    <IconButton
-                      label={`${subscription.name} 的 age 加密订阅`}
+                    {onEditConfig ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        aria-label={`编辑 ${subscription.name} 的输出配置`}
+                        onClick={() => onEditConfig(subscription.id)}
+                      >
+                        <Icon icon={Settings} />
+                        输出配置
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
                       variant="ghost"
-                      onClick={() => openAge(subscription.id)}
-                    >
-                      <Icon icon={KeyRound} />
-                    </IconButton>
-                    <IconButton
-                      label={`分享 ${subscription.name} 二维码`}
-                      variant="ghost"
-                      onClick={() => openShare(subscription.id)}
-                    >
-                      <Icon icon={QrCode} />
-                    </IconButton>
-                    <IconButton
-                      label={`复制 ${subscription.name} 链接`}
-                      variant="ghost"
+                      size="sm"
+                      aria-label={`复制 ${subscription.name} 链接`}
                       onClick={() => handleCopy(subscription)}
                     >
                       <Icon
@@ -733,39 +833,25 @@ export function SubscriptionsPanel({
                         icon={Copy}
                         className={cn(copiedId === subscription.id ? "hidden" : undefined)}
                       />
-                    </IconButton>
-                    {onEditConfig ? (
-                      <IconButton
-                        label={`编辑 ${subscription.name} 的生成配置`}
-                        variant="ghost"
-                        onClick={() => onEditConfig(subscription.id)}
-                      >
-                        <Icon icon={Settings} />
-                      </IconButton>
-                    ) : null}
-                    {onUpdate ? (
-                      <IconButton
-                        label={`修改 ${subscription.name} 的源`}
-                        variant="ghost"
-                        onClick={() => openEdit(subscription)}
-                      >
-                        <Icon icon={Pencil} />
-                      </IconButton>
-                    ) : null}
-                    <IconButton
-                      label={`轮换 ${subscription.name} token`}
+                      {copiedId === subscription.id ? "已复制" : "复制"}
+                    </Button>
+                    <Button
+                      type="button"
                       variant="ghost"
-                      onClick={() => handleRotate(subscription)}
+                      size="sm"
+                      aria-label={`分享 ${subscription.name} 二维码`}
+                      onClick={() => openShare(subscription.id)}
                     >
-                      <Icon icon={RefreshCw} />
-                    </IconButton>
-                    <IconButton
-                      label={`删除 ${subscription.name}`}
-                      variant="ghost"
-                      onClick={() => handleDelete(subscription)}
-                    >
-                      <Icon icon={Trash2} />
-                    </IconButton>
+                      <Icon icon={QrCode} />
+                      分享
+                    </Button>
+                    <SubscriptionMoreMenu
+                      subscription={subscription}
+                      onEdit={onUpdate ? () => openEdit(subscription) : undefined}
+                      onAge={() => openAge(subscription.id)}
+                      onRotate={() => void handleRotate(subscription)}
+                      onDelete={() => void handleDelete(subscription)}
+                    />
                   </div>
                 </div>
               </SortableItem>
@@ -899,82 +985,6 @@ export function SubscriptionsPanel({
                     </div>
                   ) : null}
                 </>
-              )}
-            </div>
-
-            {/* 生成配置放在链的前面：下面的链列表按这里的开关决定取哪份配置里的链 */}
-            {editingId ? (
-              <div className="space-y-2">
-                <p className="text-sm font-medium text-fg-80">生成配置</p>
-                <SwitchField
-                  checked={customConfigOn}
-                  onCheckedChange={setCustomConfigOn}
-                  label="自定义生成配置"
-                  description={
-                    customConfigOn
-                      ? "这条订阅按它自己的配置生成，不再跟随默认配置。关掉后改用默认配置。"
-                      : "这条订阅正在使用默认配置。打开后会复制一份当前的默认配置，之后可以单独修改。"
-                  }
-                />
-                {customConfigOn ? (
-                  <p className="text-xs text-fg-45">
-                    保存后，点这条订阅卡片上的配置按钮，或到「生成配置」页选择这条订阅，就能修改它自己的配置。
-                  </p>
-                ) : null}
-                {lostChainNames.length > 0 ? (
-                  <InlineNote tone="warning">
-                    关掉后改用的默认配置里没有这些已勾选的链，保存后这条订阅不再生成它们：
-                    {lostChainNames.join("、")}。
-                  </InlineNote>
-                ) : null}
-              </div>
-            ) : null}
-
-            {/* 链式代理：建好的链在这里就是一个源，只有勾选它的订阅才生成 */}
-            <div className="space-y-2">
-              <p className="text-sm font-medium text-fg-80">链式代理（节点）</p>
-              <p className="text-xs text-fg-45">
-                链在配置里就是一个节点，勾选后整条链会生成到这条订阅里；没勾的链不会出现。
-              </p>
-              {dialogChains.length === 0 ? (
-                <p className="text-xs text-fg-45">还没有链式代理，去「生成配置 → 链式代理」创建。</p>
-              ) : (
-                <div className="grid gap-2">
-                  {dialogChains.map((chain) => {
-                    const checked = selectedChains.includes(chain.id);
-                    return (
-                      <button
-                        key={chain.id}
-                        type="button"
-                        onClick={() => toggleChain(chain.id)}
-                        aria-pressed={checked}
-                        className={cn(
-                          "flex w-full items-center justify-between rounded-xl border px-4 py-3 text-left text-sm transition-[border-color,background-color,color] duration-200",
-                          checked
-                            ? "border-primary-500/50 bg-primary-500/20 text-fg"
-                            : "border-ink/10 bg-ink/5 text-fg-70 hover:border-ink/20 hover:bg-ink/10"
-                        )}
-                      >
-                        <span className="flex min-w-0 items-center gap-2">
-                          <span
-                            aria-hidden="true"
-                            className={cn(
-                              "flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
-                              checked ? "border-primary-500 bg-primary-500/70" : "border-ink/25"
-                            )}
-                          >
-                            {checked ? <Icon icon={Check} size="xs" className="text-fg" /> : null}
-                          </span>
-                          <Icon icon={Link2} size="xs" className="shrink-0 text-fg-45" />
-                          <span className="min-w-0 truncate">{chain.name || "（未命名链）"}</span>
-                        </span>
-                        <span className="shrink-0 text-xs text-fg-45">
-                          {chain.enabled ? "链式代理" : "链式代理 · 已停用"}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
               )}
             </div>
 

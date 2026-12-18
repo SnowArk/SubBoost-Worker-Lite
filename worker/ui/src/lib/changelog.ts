@@ -37,6 +37,29 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.28.0",
+    date: "2026-12-18",
+    title: "订阅输出配置改为按订阅独立维护",
+    sections: [
+      {
+        label: "变更",
+        items: [
+          "移除全局默认配置与订阅级「自定义配置」开关：每条订阅各自维护独立的输出配置（规则、节点排序、链式代理与基础配置），新建订阅使用源无关的内置默认配置，编辑器支持随时恢复内置默认。",
+          "精简顶层导航与订阅卡片操作：移除独立的「生成配置」Tab，原「订阅链接」更名为「订阅配置」；卡片右侧改为「输出配置」「复制」「分享」带文字按钮与「更多操作」菜单（收纳改名与源、age 加密、轮换 Token 与删除订阅）。",
+          "移除订阅上的链式代理二次勾选（`chainIds`）：订阅配置内启用的链式代理直接对该订阅生效，无需再到「修改订阅」弹窗重复勾选。",
+          "规则页分流组成员预览改为只读取当前订阅实际绑定的启用源，预览结果与订阅实际输出一致。",
+        ],
+      },
+      {
+        label: "升级注意",
+        items: [
+          "历史数据自动迁移：已有订阅在升级后首次被拉取时只读沿用原生效配置（并按原 `chainIds` 过滤链）；首次打开管理端时自动将各订阅配置落盘到独立键并保留旧 `meta:config` 供回滚。",
+          "破坏性接口变更：下线 `PUT/DELETE /api/config`，新增 `PUT/DELETE /api/subscriptions/:id/config`；`GET /api/state` 不再返回顶层 `config` / `configIsDefault`；`/api/config/preview`、`/api/config/proxy-groups`、`/api/config/custom-rules*` 全部强制要求提供 `subscriptionId`（缺失返回 400）。使用浏览器扩展或外部脚本的用户请同步升级。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.27.0",
     date: "2026-12-17",
     title: "同步上游稳定性、性能与界面改进",

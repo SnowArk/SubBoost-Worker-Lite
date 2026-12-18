@@ -33,6 +33,8 @@ export type AppShellProps = {
   children?: React.ReactNode;
   navItems?: AppNavItem[];
   activeNav?: string;
+  /** 页面容器过渡 key：子路由与主导航高亮同一项时，用于区分切页动画 */
+  pageKey?: string;
   /** 返回 false（或 resolve 为 false）表示没有换页，例如离开前的确认框里选了留下 */
   onNavigate?: (id: string) => void | boolean | Promise<boolean>;
   onRefresh?: () => void;
@@ -216,6 +218,7 @@ export function AppShell({
   children,
   navItems,
   activeNav,
+  pageKey,
   onNavigate,
   onRefresh,
   refreshing = false,
@@ -416,7 +419,7 @@ export function AppShell({
       {/* 底部 tab 栏是 fixed 的，主区域必须留出等高的下内边距，否则最后一张卡被挡住；主区域层级高于页脚，避免页内底部固定保存条在短页面上被页脚遮挡 */}
       <main id="main-content" tabIndex={-1} className="relative z-20 mx-auto max-w-6xl px-3 pb-28 pt-4 focus:outline-none sm:px-6 sm:pb-6 sm:pt-6">
         {/* key 换页时重新挂载，触发一次 pageIn 入场；动画只动 opacity */}
-        <div key={activeNav ?? "page"} className={cn("page-content animate-page-in space-y-4 sm:space-y-6")}>
+        <div key={pageKey ?? activeNav ?? "page"} className={cn("page-content animate-page-in space-y-4 sm:space-y-6")}>
           {children}
         </div>
       </main>
@@ -426,7 +429,7 @@ export function AppShell({
       </footer>
 
       {/*
-        移动端底部 tab 栏：五个页面在拇指可达区，且不会像横向胶囊那样被压扁。
+        移动端底部 tab 栏：主页面在拇指可达区，且不会像横向胶囊那样被压扁。
         桌面与移动导航统一用 tab 语义（tablist + tab + aria-selected），当前页同时带 aria-current：
         role 只保留一套，两者靠 hidden/sm:hidden 互斥，任一断点下只有一套进入无障碍树。
         底栏常驻压着内容，所以保留实心表面（--header-bg）。

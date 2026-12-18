@@ -73,11 +73,16 @@ async function seedSources(h: Harness, names: string[]): Promise<string[]> {
   return body.sources.map((source) => source.id);
 }
 
-async function createSubscription(h: Harness, name: string, sourceIds: string[], chainIds: string[] = []): Promise<string> {
+async function createSubscription(
+  h: Harness,
+  name: string,
+  sourceIds: string[],
+  config?: Record<string, unknown>
+): Promise<string> {
   const response = await route(
     apiRequest("/api/subscriptions", {
       method: "POST",
-      body: JSON.stringify({ name, sourceIds, chainIds }),
+      body: JSON.stringify({ name, sourceIds, ...(config ? { config } : {}) }),
     }),
     h.env,
     h.deps
@@ -128,8 +133,9 @@ describe("GET /api/subscriptions/:id/nodes", () => {
     const b1 = node("B1", 8390);
     await putSnapshot(h, sourceA, [a1, a2]);
     await putSnapshot(h, sourceB, [b1]);
-    await h.store.putConfig({ nodeOrder: [nodeRenameKey(b1), nodeRenameKey(a1)] });
-    const subscriptionId = await createSubscription(h, "默认订阅", [sourceA, sourceB]);
+    const subscriptionId = await createSubscription(h, "默认订阅", [sourceA, sourceB], {
+      nodeOrder: [nodeRenameKey(b1), nodeRenameKey(a1)],
+    });
 
     const response = await getCanvas(h, subscriptionId);
     expect(response.status).toBe(200);
@@ -167,7 +173,7 @@ describe("GET /api/subscriptions/:id/nodes", () => {
     const landing = node("香港 01", 8388);
     const info = node("剩余流量：100 GB", 8389);
     await putSnapshot(h, sourceId, [landing, info]);
-    await h.store.putConfig({
+    const subscriptionId = await createSubscription(h, "默认订阅", [sourceId], {
       proxyChains: [
         {
           id: "chain-hk",
@@ -178,7 +184,6 @@ describe("GET /api/subscriptions/:id/nodes", () => {
         },
       ],
     });
-    const subscriptionId = await createSubscription(h, "默认订阅", [sourceId], ["chain-hk"]);
 
     const body = (await (await getCanvas(h, subscriptionId)).json()) as CanvasBody;
     expect(body.nodes).toHaveLength(2);

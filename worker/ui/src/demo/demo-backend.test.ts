@@ -72,11 +72,10 @@ describe("演示模式后端", () => {
     expect(state.status?.sources.filter((item) => item.skipped)).toHaveLength(1);
   });
 
-  it("第二条演示订阅使用自己的生成配置，输出里的混合端口与跟随默认配置的订阅不同", async () => {
+  it("两条演示订阅拥有各自独立的生成配置，输出里的混合端口互不干扰", async () => {
     const backend = createBackend();
     const state = await readJson<AppState>(await backend.dispatch("/api/state"));
-    expect(state.subscriptions.map((item) => item.customConfigEnabled)).toEqual([false, true]);
-    expect(state.subscriptions[1].customConfig?.mixedPort).toBe(7899);
+    expect(state.subscriptions[1].config.mixedPort).toBe(7899);
 
     const own = await (await backend.dispatch(state.subscriptions[1].link)).text();
     const plain = await (await backend.dispatch(state.subscriptions[0].link)).text();
@@ -123,14 +122,15 @@ describe("演示模式后端", () => {
   it("生成配置页的试生成走真实路由，只读不落盘", async () => {
     const backend = createBackend();
     const state = await readJson<AppState>(await backend.dispatch("/api/state"));
+    const first = state.subscriptions[0];
     const draft = {
-      ...state.config,
+      ...first.config,
       customRules: [{ id: "demo", type: "DOMAIN-SUFFIX", value: "example.org", target: "DIRECT" }],
     };
 
     const response = await backend.dispatch("/api/config/preview", {
       method: "POST",
-      body: JSON.stringify({ config: draft }),
+      body: JSON.stringify({ subscriptionId: first.id, config: draft }),
     });
     expect(response.status).toBe(200);
     const preview = await readJson<ConfigPreview>(response);
@@ -146,8 +146,7 @@ describe("演示模式后端", () => {
     ]);
 
     const after = await readJson<AppState>(await backend.dispatch("/api/state"));
-    // 演示种子写入过链式代理配置，所以不再是「默认配置」
-    expect(after.configIsDefault).toBe(false);
+    expect(after.subscriptions[0].config.customRules).toEqual([]);
   });
 
   it("节点排序画布能从演示订阅读到全部种子节点", async () => {

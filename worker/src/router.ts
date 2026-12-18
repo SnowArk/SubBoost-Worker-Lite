@@ -68,7 +68,6 @@ import { parseFlowerCloudProductUrl } from "./flowercloud";
 import { fetchMonitorServers, resolveDefaultUserAgent } from "./sources";
 import { validatePublicHttpUrl } from "./ssrf";
 import { createStore, latestUpdatedAt, type Store } from "./store";
-import { normalizeProxyChains } from "@subboost/core/subscription/config-utils";
 import { validateConfigInput } from "@subboost/core/config/validate";
 import {
   dedupeCustomRulesInConfig,
@@ -168,45 +167,35 @@ function readOrderIds(body: unknown): string[] {
 }
 
 /**
- * 校验并去重订阅勾选的链。
- *
- * 链存在配置里，`chain:<id>` 又是规则目标的引用键，所以未知 id 必须显式拒绝：
- * 静默忽略会让用户以为勾上了，实际什么都没生成。
- * `config` 是这条订阅保存后实际生效的那份：链可以只定义在它的自定义配置里。
+ * 校验并规范化订阅生成配置对象。
  */
-function validateChainIds(input: unknown, config: Record<string, unknown>): string[] {
-  if (input === undefined) return [];
-  if (!Array.isArray(input)) {
-    throw new ApiError(400, "VALIDATION_ERROR", "chainIds 必须是数组");
+function validateSubscriptionConfigBody(value: unknown, fieldName = "config"): SubscriptionConfig {
+  if (!isPlainObject(value)) {
+    throw new ApiError(400, "VALIDATION_ERROR", `${fieldName} 必须是 JSON 对象`);
   }
-  const chainIds = [...new Set(input.filter((value): value is string => typeof value === "string"))];
-  if (chainIds.length === 0) return chainIds;
-  const known = new Set(normalizeProxyChains(config.proxyChains).map((chain) => chain.id));
-  const unknown = chainIds.filter((chainId) => !known.has(chainId));
-  if (unknown.length > 0) {
-    throw new ApiError(
-      400,
-      "VALIDATION_ERROR",
-      `链不存在：${unknown.slice(0, 3).join("、")}（链可能已被删除，请刷新页面后重新选择）`
-    );
+  const validation = validateConfigInput(value);
+  if (!validation.ok) {
+    const detail = validation.issues
+      .map((item) => (item.path ? `${item.path} ${item.message}` : item.message))
+      .join("；");
+    throw new ApiError(400, "VALIDATION_ERROR", `配置校验失败：${detail}`);
   }
-  return chainIds;
+  return validation.config;
 }
 
 /**
- * `/api/config/*` 的操作对象。
- *
- * 不带 `subscriptionId` 时是默认配置；带了就是某条订阅的配置：
- * 读出生效的那份（没开自定义配置时即默认配置），写入则开启或更新它的自定义配置。
+ * `/api/config/*` 的操作对象：必须通过 `subscriptionId` 查询参数指定目标订阅。
  */
 type ConfigTarget = {
-  subscriptionId: string | null;
-  config: Record<string, unknown>;
+  subscriptionId: string;
+  config: SubscriptionConfig;
 };
 
 async function readConfigTarget(store: Store, url: URL): Promise<ConfigTarget> {
-  const subscriptionId = url.searchParams.get("subscriptionId");
-  if (!subscriptionId) return { subscriptionId: null, config: (await store.getConfig()).config };
+  const subscriptionId = url.searchParams.get("subscriptionId")?.trim() ?? "";
+  if (!subscriptionId) {
+    throw new ApiError(400, "VALIDATION_ERROR", "请提供 subscriptionId 查询参数");
+  }
   const stored = (await store.listStoredSubscriptions()).find((item) => item.id === subscriptionId);
   if (!stored) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
   return { subscriptionId, config: await store.effectiveSubscriptionConfig(stored) };
@@ -215,55 +204,9 @@ async function readConfigTarget(store: Store, url: URL): Promise<ConfigTarget> {
 async function writeConfigTarget(
   store: Store,
   target: ConfigTarget,
-  config: Record<string, unknown>
+  config: SubscriptionConfig
 ): Promise<void> {
-  if (target.subscriptionId === null) {
-    await store.putConfig(config);
-    return;
-  }
-  await store.updateSubscription(
-    target.subscriptionId,
-    { customConfigEnabled: true, customConfig: config },
-    ""
-  );
-}
-
-/**
- * 读取修改订阅请求里的生成配置字段。
- *
- * `customConfigEnabled` 是开关，`customConfig` 是整份配置内容，字段校验与 `PUT /api/config` 同一套。
- * 配置内容只在开启时才有意义：关闭时带着配置、或在没开启的情况下只提交配置，都是自相矛盾的请求。
- */
-function readCustomConfigPatch(
-  body: Record<string, unknown>,
-  previous: StoredSubscription
-): { customConfigEnabled?: boolean; customConfig?: SubscriptionConfig } {
-  if (body.customConfigEnabled !== undefined && typeof body.customConfigEnabled !== "boolean") {
-    throw new ApiError(400, "VALIDATION_ERROR", "customConfigEnabled 必须是布尔值");
-  }
-  const customConfigEnabled = body.customConfigEnabled as boolean | undefined;
-
-  if (body.customConfig === undefined) {
-    return customConfigEnabled === undefined ? {} : { customConfigEnabled };
-  }
-  if (!isPlainObject(body.customConfig)) {
-    throw new ApiError(400, "VALIDATION_ERROR", "customConfig 必须是 JSON 对象");
-  }
-  // 生成侧对脏值一律回退默认值，所以必须在写入前拦下明显不对的类型
-  const validation = validateConfigInput(body.customConfig);
-  if (!validation.ok) {
-    const detail = validation.issues
-      .map((item) => (item.path ? `${item.path} ${item.message}` : item.message))
-      .join("；");
-    throw new ApiError(400, "VALIDATION_ERROR", `配置校验失败：${detail}`);
-  }
-  if (customConfigEnabled === false) {
-    throw new ApiError(400, "VALIDATION_ERROR", "关闭自定义配置时不能同时提交 customConfig");
-  }
-  if (customConfigEnabled !== true && previous.customConfigEnabled !== true) {
-    throw new ApiError(400, "VALIDATION_ERROR", "请先开启自定义配置，再提交配置内容");
-  }
-  return { ...(customConfigEnabled === undefined ? {} : { customConfigEnabled }), customConfig: validation.config };
+  await store.saveSubscriptionConfig(target.subscriptionId, config, "");
 }
 
 /**
@@ -747,23 +690,19 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   }
 
   if (path === "/api/state" && method === "GET") {
-    const [{ config, isDefault }, sources, subscriptions, status, refreshInProgress] =
-      await Promise.all([
-        store.getConfig(),
-        store.listSources(),
-        store.listSubscriptions(url.origin),
-        store.getStatus(),
-        store
-          .getLockOwner()
-          .then((owner) => owner !== null)
-          .catch(() => false),
-      ]);
+    const [sources, subscriptions, status, refreshInProgress] = await Promise.all([
+      store.listSources(),
+      store.listSubscriptions(url.origin),
+      store.getStatus(),
+      store
+        .getLockOwner()
+        .then((owner) => owner !== null)
+        .catch(() => false),
+    ]);
     return json({
       app: { name: appName(env), version: pkg.version },
       sources,
       subscriptions,
-      config,
-      configIsDefault: isDefault,
       status,
       refreshInProgress,
       // 陈旧阈值由服务端下发，避免管理端自己写死「多久算久」
@@ -1057,15 +996,15 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     if (!isPlainObject(body.config)) {
       throw new ApiError(400, "VALIDATION_ERROR", "config 必须是 JSON 对象");
     }
-    // 带 subscriptionId 时按这条订阅的节点范围与链勾选试生成，与它实际下发的结果一致
     const subscriptionId = stringField(body.subscriptionId).trim();
-    let subscription: StoredSubscription | undefined;
-    if (subscriptionId) {
-      const stored = (await store.listStoredSubscriptions()).find((item) => item.id === subscriptionId);
-      if (!stored) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
-      subscription = stored;
+    if (!subscriptionId) {
+      throw new ApiError(400, "VALIDATION_ERROR", "请提供 subscriptionId");
     }
-    const result = await previewConfig(pipelineDeps, body.config, subscription ? { subscription } : {});
+    const subscription = (await store.listStoredSubscriptions()).find(
+      (item) => item.id === subscriptionId
+    );
+    if (!subscription) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
+    const result = await previewConfig(pipelineDeps, body.config, { subscription });
     if (!result.ok) throw new ApiError(400, "VALIDATION_ERROR", result.error);
     return json(result.preview);
   }
@@ -1186,36 +1125,13 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     return json({ deleted: result.deleted, ...result.state });
   }
 
-  if (path === "/api/config" && method === "PUT") {
-    const body = await readJsonBody(request, BODY_LIMITS.large);
-    const candidate = requireObjectBody(body);
-    // 生成侧对脏值一律回退默认值，所以必须在写入前拦下明显不对的类型，
-    // 否则非法配置会静默进 KV，只在每次生成时兜底
-    const validation = validateConfigInput(candidate);
-    if (!validation.ok) {
-      const detail = validation.issues
-        .map((item) => (item.path ? `${item.path} ${item.message}` : item.message))
-        .join("；");
-      throw new ApiError(400, "VALIDATION_ERROR", `配置校验失败：${detail}`);
-    }
-    const config = validation.config;
-    await store.putConfig(config);
-    return json({ config, configIsDefault: false });
-  }
-
-  if (path === "/api/config" && method === "DELETE") {
-    await store.resetConfig();
-    const { config } = await store.getConfig();
-    return json({ config, configIsDefault: true });
-  }
-
   if (path === "/api/subscriptions/order" && method === "PUT") {
     const ids = readOrderIds(await readJsonBody(request, BODY_LIMITS.small));
     return json({ subscriptions: await store.reorderSubscriptions(ids, url.origin) });
   }
 
   if (path === "/api/subscriptions" && method === "POST") {
-    const body = requireObjectBody(await readJsonBody(request, BODY_LIMITS.small));
+    const body = requireObjectBody(await readJsonBody(request, BODY_LIMITS.large));
     const name = stringField(body.name).trim();
     if (name.length < 1 || name.length > SUBSCRIPTION_NAME_MAX_LENGTH) {
       throw new ApiError(400, "VALIDATION_ERROR", "订阅名称长度必须在 1 到 80 字符之间");
@@ -1228,9 +1144,9 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       ? rawSourceIds.filter((value): value is string => typeof value === "string")
       : [];
     const sourceMode = parseSourceMode(body.sourceMode, sourceIds.length === 0 ? "all" : "explicit");
-    // 新建的订阅一律跟随默认配置，可勾选的链也就是默认配置里的链
-    const chainIds = validateChainIds(body.chainIds, (await store.getConfig()).config);
     const monitorNodeIds = validateMonitorNodeIds(body.monitorNodeIds);
+    const config =
+      body.config !== undefined ? validateSubscriptionConfigBody(body.config) : undefined;
 
     const existing = await store.listStoredSubscriptions();
     if (existing.length >= MAX_SUBSCRIPTIONS) {
@@ -1242,8 +1158,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
         name,
         sourceIds,
         sourceMode,
-        chainIds,
         monitorNodeIds,
+        ...(config ? { config } : {}),
       },
       { baseUpdatedAt: readBaseUpdatedAt(body, url) }
     );
@@ -1258,6 +1174,27 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       },
       201
     );
+  }
+
+  // 保存或重置某条订阅独立的生成配置（DELETE 恢复内置默认配置）
+  const subscriptionConfigMatch = /^\/api\/subscriptions\/([^/]+)\/config$/.exec(path);
+  if (subscriptionConfigMatch && (method === "PUT" || method === "DELETE")) {
+    let id: string;
+    try {
+      id = decodeURIComponent(subscriptionConfigMatch[1]);
+    } catch {
+      throw new ApiError(404, "NOT_FOUND", "订阅不存在");
+    }
+    const subscription =
+      method === "PUT"
+        ? await store.saveSubscriptionConfig(
+            id,
+            validateSubscriptionConfigBody(await readJsonBody(request, BODY_LIMITS.large)),
+            url.origin
+          )
+        : await store.resetSubscriptionConfig(id, url.origin);
+    if (!subscription) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
+    return json({ subscription });
   }
 
   const rotateMatch = /^\/api\/subscriptions\/([^/]+)\/rotate$/.exec(path);
@@ -1298,10 +1235,9 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
 
   const subscriptionIdMatch = /^\/api\/subscriptions\/([^/]+)$/.exec(path);
 
-  // 随时修改订阅的名称、所含源、绑定方式与生成配置；链接不变，但会丢弃旧缓存以便按新设置重新生成
+  // 随时修改订阅的名称、所含源、监控白名单与生成配置；链接不变，丢弃旧缓存以便按新设置重新生成
   if (subscriptionIdMatch && method === "PATCH") {
     const id = decodeURIComponent(subscriptionIdMatch[1]);
-    // 请求体可能带着整份生成配置，上限与 PUT /api/config 对齐
     const body = requireObjectBody(await readJsonBody(request, BODY_LIMITS.large));
     const baseUpdatedAt = readBaseUpdatedAt(body, url);
     const subs = await store.listStoredSubscriptions();
@@ -1314,11 +1250,13 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       name?: string;
       sourceIds?: string[];
       sourceMode?: SubscriptionSourceMode;
-      chainIds?: string[];
       monitorNodeIds?: string[];
-      customConfigEnabled?: boolean;
-      customConfig?: SubscriptionConfig;
-    } = readCustomConfigPatch(body, previous);
+      config?: SubscriptionConfig;
+    } = {};
+
+    if (body.config !== undefined) {
+      patch.config = validateSubscriptionConfigBody(body.config);
+    }
 
     if (body.sourceMode !== undefined) {
       patch.sourceMode = parseSourceMode(body.sourceMode, "all");
@@ -1351,15 +1289,6 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
         );
       }
       patch.sourceIds = sourceIds;
-    }
-
-    if (body.chainIds !== undefined) {
-      // 链按保存后生效的配置校验：这次请求可能同时改了自定义配置的开关或内容
-      const nextEnabled = patch.customConfigEnabled ?? previous.customConfigEnabled === true;
-      const nextConfig =
-        patch.customConfig ??
-        (await store.effectiveSubscriptionConfig({ ...previous, customConfigEnabled: nextEnabled }));
-      patch.chainIds = validateChainIds(body.chainIds, nextConfig);
     }
 
     if (body.monitorNodeIds !== undefined) {

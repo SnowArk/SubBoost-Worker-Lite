@@ -11,8 +11,6 @@ function makeState(overrides: Partial<AppState> = {}): AppState {
     app: { name: "SubBoost Lite", version: "0.0.0" },
     sources: [],
     subscriptions: [],
-    config: {},
-    configIsDefault: true,
     status: null,
     ...overrides,
   };

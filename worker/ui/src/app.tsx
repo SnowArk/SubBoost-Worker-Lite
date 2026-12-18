@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Activity, LayoutDashboard, Layers, Link2, LoaderCircle, Settings } from "lucide-react";
+import { Activity, LayoutDashboard, Layers, Link2, LoaderCircle } from "lucide-react";
 import { Icon } from "@subboost/ui/components/ui/icon";
 import { Button } from "@subboost/ui/components/ui/button";
 import { ConfirmDialogHost, confirmDialog } from "@subboost/ui/components/ui/confirm-dialog";
@@ -30,10 +30,8 @@ import {
   type AppRoute,
   type ConfigSection,
 } from "./lib/routes";
-import { readChainOptions } from "./lib/chain-editor";
 import type {
   AppState,
-  ChainOption,
   ConfigPreview,
   DashboardStats,
   MonitorServersResponse,
@@ -69,18 +67,17 @@ type SaveSourcesResponse = {
 /** 排序接口只回源列表，不动订阅 */
 type SourcesResponse = { sources: AppState["sources"] };
 type StatusResponse = { status: StatusRecord };
-type ConfigResponse = { config: Record<string, unknown>; configIsDefault: boolean };
 
 function readRouteFromHash(): AppRoute {
   if (typeof window === "undefined") return parseAppHash("");
   return parseAppHash(window.location.hash);
 }
 
-/** 「生成配置」有未保存的修改时，离开当前这份配置（换页或换编辑对象）前先确认 */
+/** 订阅输出配置有未保存的修改时，离开当前这份配置前先确认 */
 function confirmDiscardConfigChanges(): Promise<boolean> {
   return confirmDialog({
     title: "放弃未保存的配置修改？",
-    description: "「生成配置」里还有没保存的修改，离开后会丢失。",
+    description: "当前订阅的输出配置还有没保存的修改，离开后会丢失。",
     confirmText: "放弃并离开",
     cancelText: "留在本页",
     variant: "warning",
@@ -90,9 +87,8 @@ function confirmDiscardConfigChanges(): Promise<boolean> {
 const NAV_ITEMS: AppNavItem[] = [
   { id: "dashboard", label: "仪表板", icon: <Icon icon={LayoutDashboard} size="md" /> },
   { id: "sources", label: "源管理", icon: <Icon icon={Layers} size="md" /> },
-  { id: "subscriptions", label: "订阅链接", icon: <Icon icon={Link2} size="md" /> },
+  { id: "subscriptions", label: "订阅配置", icon: <Icon icon={Link2} size="md" /> },
   { id: "status", label: "刷新状态", icon: <Icon icon={Activity} size="md" /> },
-  { id: "config", label: "生成配置", icon: <Icon icon={Settings} size="md" /> },
 ];
 
 export function App() {
@@ -654,7 +650,6 @@ export function App() {
     name: string;
     sourceIds: string[];
     sourceMode: SubscriptionSourceMode;
-    chainIds: string[];
   }) => {
     const baseUpdatedAt = subsBaseUpdatedAt();
     try {
@@ -773,33 +768,53 @@ export function App() {
     );
   };
 
-  const handleSaveConfig = async (config: Record<string, unknown>) => {
-    const result = await client.send<ConfigResponse>("PUT", "/api/config", config);
+  const handleSaveSubscriptionConfig = async (
+    subscriptionId: string,
+    config: Record<string, unknown>
+  ) => {
+    const result = await client.send<SubscriptionResponse>(
+      "PUT",
+      `/api/subscriptions/${encodeURIComponent(subscriptionId)}/config`,
+      config
+    );
     setState((current) =>
-      current ? { ...current, config: result.config, configIsDefault: result.configIsDefault } : current
+      current
+        ? {
+            ...current,
+            subscriptions: current.subscriptions.map((item) =>
+              item.id === subscriptionId ? result.subscription : item
+            ),
+          }
+        : current
     );
   };
 
-  const handleResetConfig = async () => {
-    const result = await client.send<ConfigResponse>("DELETE", "/api/config");
+  const handleResetSubscriptionConfig = async (subscriptionId: string) => {
+    const result = await client.send<SubscriptionResponse>(
+      "DELETE",
+      `/api/subscriptions/${encodeURIComponent(subscriptionId)}/config`
+    );
     setState((current) =>
-      current ? { ...current, config: result.config, configIsDefault: result.configIsDefault } : current
+      current
+        ? {
+            ...current,
+            subscriptions: current.subscriptions.map((item) =>
+              item.id === subscriptionId ? result.subscription : item
+            ),
+          }
+        : current
     );
   };
 
   const handlePreviewConfig = React.useCallback(
-    async (config: Record<string, unknown>, options?: { subscriptionId?: string }) =>
+    async (config: Record<string, unknown>, subscriptionId: string) =>
       client.send<ConfigPreview>("POST", "/api/config/preview", {
         config,
-        // 带上订阅时按它的节点范围试生成，摘要与这条订阅实际下发的一致
-        ...(options?.subscriptionId ? { subscriptionId: options.subscriptionId } : {}),
+        subscriptionId,
       }),
     [client]
   );
   if (!token) return <TokenGate onAuthenticated={handleAuthenticated} />;
-
-  // 可勾进订阅的链：默认配置里的链投影成选项。订阅开了自定义配置时，弹窗自己改取它那份配置里的链
-  const chainOptions: ChainOption[] = readChainOptions(state?.config);
 
   const navItems = NAV_ITEMS.map((item) =>
     item.id === "sources" && state
@@ -816,7 +831,8 @@ export function App() {
         version={state?.app.version ?? ""}
         onLogout={DEMO_MODE ? undefined : () => void handleLogout().catch(() => {})}
         navItems={state ? navItems : undefined}
-        activeNav={page}
+        activeNav={page === "config" ? "subscriptions" : page}
+        pageKey={page}
         onNavigate={navigate}
         onRefresh={state ? () => void handleRefresh().catch(() => {}) : undefined}
         refreshing={refreshing || refreshingTarget !== null}
@@ -863,7 +879,6 @@ export function App() {
             {page === "subscriptions" ? (
               <SubscriptionsPanel
                 state={state}
-                chains={chainOptions}
                 onCreate={handleCreateSubscription}
                 onReorder={handleReorderSubscriptions}
                 onUpdate={handleUpdateSubscription}
@@ -895,9 +910,11 @@ export function App() {
                 subscriptionId={route.configSubscriptionId}
                 onSectionChange={handleConfigSectionChange}
                 onTargetChange={handleConfigTargetChange}
-                onSave={handleSaveConfig}
-                onSaveSubscription={handleUpdateSubscription}
-                onReset={handleResetConfig}
+                onNavigateSubscriptions={() => {
+                  void navigate("subscriptions");
+                }}
+                onSaveSubscription={handleSaveSubscriptionConfig}
+                onResetSubscription={handleResetSubscriptionConfig}
                 onPreview={handlePreviewConfig}
                 onDirtyChange={handleConfigDirtyChange}
                 onLoadNodes={handleLoadNodes}

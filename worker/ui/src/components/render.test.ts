@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.27.0" },
+  app: { name: "SubBoost Lite", version: "1.28.0" },
   sources: [
     {
       id: "s1",
@@ -47,17 +47,14 @@ const STATE: AppState = {
       name: "默认订阅",
       sourceIds: [],
       sourceMode: "all",
-      chainIds: [],
       monitorNodeIds: [],
-      customConfigEnabled: false,
+      config: { mixedPort: 7897 },
       link: "https://worker.example.com/sub/tokenvalue",
       ageLink: "https://worker.example.com/age/agetokenvalue",
       createdAt: "2026-10-01T00:00:00.000Z",
       updatedAt: "2026-10-01T00:00:00.000Z",
     },
   ],
-  config: { mixedPort: 7897 },
-  configIsDefault: true,
   status: {
     lastRunAt: "2026-10-12T00:00:00.000Z",
     lastTrigger: "cron",
@@ -95,7 +92,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.27.0");
+    expect(html).toContain("v1.28.0");
     expect(html).toContain("content");
   });
 
@@ -290,7 +287,7 @@ describe("admin UI rendering", () => {
         onDelete: noopAsync,
       })
     );
-    expect(html).toContain("订阅链接");
+    expect(html).toContain("订阅配置");
     expect(html).toContain("默认订阅");
     expect(html).toContain("https://worker.example.com/sub/tokenvalue");
     expect(html).toContain("分享 默认订阅 二维码");
@@ -418,13 +415,12 @@ describe("admin UI rendering", () => {
         onDelete: noopAsync,
       })
     );
-    expect(html).toContain("默认订阅 的 age 加密订阅");
+    expect(html).toContain("分享 默认订阅 二维码");
+    expect(html).toContain("更多操作（默认订阅）");
     // 「一键导入」已并入分享订阅弹窗，卡片上不再保留这个独立入口
     expect(html).not.toContain("一键导入");
-    // age 按钮排在二维码按钮之前：DOM 顺序即视觉顺序（往二维码左边加）
-    expect(html.indexOf("默认订阅 的 age 加密订阅")).toBeLessThan(
-      html.indexOf("分享 默认订阅 二维码")
-    );
+    // 卡片上不再直接铺开七个纯图标按钮，age 加密收纳在更多操作菜单内
+    expect(html).not.toContain("默认订阅 的 age 加密订阅");
   });
 
   it("renders the shared import and age sections", () => {
@@ -606,20 +602,15 @@ describe("admin UI rendering", () => {
       React.createElement(ConfigPanel, {
         state: STATE,
         section: "rules",
+        subscriptionId: "sub1",
         onSectionChange: () => {},
-        onSave: noopAsync,
-        onReset: noopAsync,
+        onSaveSubscription: noopAsync,
+        onResetSubscription: noopAsync,
       })
     );
-    expect(html).toContain("生成配置");
-    // 「默认配置」是这份全局配置的名字，不能再写「当前使用默认配置」，否则与订阅跟随默认配置混为一谈
-    expect(html).toContain("默认配置");
-    expect(html).toContain("尚未修改，等于内置默认值");
-    expect(html).not.toContain("当前使用默认配置");
-    // 规则与高级 JSON 是同一页上的两个子页
-    expect(html).toContain('aria-label="生成配置分区"');
+    expect(html).toContain("「默认订阅」的输出配置");
+    expect(html).toContain('aria-label="输出配置分区"');
     expect(html).toContain("高级 JSON");
-    // 规则与规则集设置 + 分流代理组 + 自定义代理组 + 自定义规则集 + 自定义完整规则 + 只读预览
     expect(html).toContain("规则与规则集设置");
     expect(html).toContain('aria-label="规则集 URL"');
     expect(html).toContain("分流代理组");
@@ -629,65 +620,46 @@ describe("admin UI rendering", () => {
     expect(html).toContain("自定义代理组");
     expect(html).toContain("自定义规则集");
     expect(html).toContain('aria-label="自定义完整规则"');
-    // 最终规则预览默认收起，不渲染规则行
     expect(html).toContain("最终规则预览");
     expect(html).not.toContain("MATCH,🐟 漏网之鱼");
-    // 没有修改时不挂载保存条
     expect(html).not.toContain("data-config-save-bar");
-    // 默认配置这一侧没有「自定义配置」开关，可编辑对象通过「配置对象」下拉切换
-    expect(html).toContain('aria-label="配置对象"');
-    expect(html).not.toContain(">自定义配置</span>");
+    expect(html).not.toContain('aria-label="当前订阅"');
+    expect(html).toContain("恢复内置默认</button>");
   });
 
-  it("renders a subscription that follows the default config as read-only with the custom switch off", () => {
+  it("renders empty state when there are no subscriptions", () => {
     const html = renderToStaticMarkup(
       React.createElement(ConfigPanel, {
-        state: STATE,
+        state: { ...STATE, subscriptions: [] },
         section: "rules",
-        subscriptionId: "sub1",
         onSectionChange: () => {},
-        onSave: noopAsync,
-        onReset: noopAsync,
+        onSaveSubscription: noopAsync,
+        onResetSubscription: noopAsync,
       })
     );
-    expect(html).toContain("「默认订阅」的生成配置");
-    expect(html).toContain("当前使用默认配置");
-    // 跟随默认配置时没有可编辑的分区：只有打开开关后才会出现
-    expect(html).not.toContain('aria-label="生成配置分区"');
-    expect(html).not.toContain("分流代理组");
-    expect(html).toContain("这条订阅正在使用默认配置");
-    // 页面上唯一的开关就是「自定义配置」，处于关闭状态
-    expect(html).toContain(">自定义配置</span>");
-    expect(html.match(/role="switch"/gu)).toHaveLength(1);
-    expect(html).toMatch(/role="switch"[^>]*aria-checked="false"/u);
-    expect(html).not.toContain("data-config-save-bar");
+    expect(html).toContain("还没有订阅");
+    expect(html).not.toContain('aria-label="输出配置分区"');
   });
 
-  it("renders a subscription with its own config from that config, not from the default one", () => {
+  it("renders a subscription using its own independent config", () => {
     const customConfig = { mixedPort: 7001, enabledGroups: ["select", "final"], ruleOrder: [] };
     const html = renderToStaticMarkup(
       React.createElement(ConfigPanel, {
         state: {
           ...STATE,
-          config: { mixedPort: 7897 },
-          subscriptions: [{ ...STATE.subscriptions[0], customConfigEnabled: true, customConfig }],
+          subscriptions: [{ ...STATE.subscriptions[0], config: customConfig }],
         },
         section: "base",
         subscriptionId: "sub1",
         onSectionChange: () => {},
-        onSave: noopAsync,
-        onReset: noopAsync,
+        onSaveSubscription: noopAsync,
+        onResetSubscription: noopAsync,
       })
     );
-    expect(html).toContain("当前使用自定义配置");
-    // 混合端口读的是订阅自己的配置，不是默认配置的 7897
+    expect(html).toContain("已保存独立配置");
     expect(html).toContain('value="7001"');
     expect(html).not.toContain('value="7897"');
-    // 「自定义配置」开关排在分区前面，是页面上的第一个开关
-    const firstSwitch = html.indexOf('role="switch"');
-    expect(html.slice(firstSwitch, html.indexOf(">", firstSwitch))).toContain('aria-checked="true"');
-    // 默认配置那侧的「恢复默认」会删除整份配置；订阅这一侧换成只覆盖草稿的「重新加载默认配置」
-    expect(html).toContain("重新加载默认配置</button>");
+    expect(html).toContain("恢复内置默认</button>");
   });
 
   it("renders the config base & DNS section", () => {
@@ -695,9 +667,10 @@ describe("admin UI rendering", () => {
       React.createElement(ConfigPanel, {
         state: STATE,
         section: "base",
+        subscriptionId: "sub1",
         onSectionChange: () => {},
-        onSave: noopAsync,
-        onReset: noopAsync,
+        onSaveSubscription: noopAsync,
+        onResetSubscription: noopAsync,
       })
     );
     expect(html).toContain("基础运行参数");
@@ -712,12 +685,13 @@ describe("admin UI rendering", () => {
       React.createElement(ConfigPanel, {
         state: STATE,
         section: "json",
+        subscriptionId: "sub1",
         onSectionChange: () => {},
-        onSave: noopAsync,
-        onReset: noopAsync,
+        onSaveSubscription: noopAsync,
+        onResetSubscription: noopAsync,
       })
     );
-    expect(html).toContain('aria-label="生成配置 JSON"');
+    expect(html).toContain('aria-label="输出配置 JSON"');
     expect(html).toContain("mixedPort");
     expect(html).not.toContain("分流代理组");
   });

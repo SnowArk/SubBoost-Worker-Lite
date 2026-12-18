@@ -3,6 +3,7 @@ import * as React from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Toaster } from "@subboost/ui/components/ui/toaster";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildDefaultUserConfig } from "@subboost/core/config/defaults";
 import { App } from "./app";
 import { ADMIN_TOKEN_STORAGE_KEY } from "./lib/admin-token";
 import type { AppState, StatusRecord } from "./lib/types";
@@ -23,6 +24,8 @@ const SOURCE: AppState["sources"][number] = {
   updatedAt: "2026-10-01T00:00:00.000Z",
 };
 
+const DEFAULT_CONFIG = buildDefaultUserConfig("standard") as unknown as Record<string, unknown>;
+
 const STATE: AppState = {
   // 版本号只是占位：这条用例不断言版本，避免版本升级时跟着红
   app: { name: "SubBoost Lite", version: "0.0.0" },
@@ -33,17 +36,14 @@ const STATE: AppState = {
       name: "默认订阅",
       sourceIds: ["s1"],
       sourceMode: "explicit",
-      chainIds: [],
       monitorNodeIds: [],
-      customConfigEnabled: false,
+      config: DEFAULT_CONFIG,
       link: "https://worker.example.com/sub/tokenvalue",
       ageLink: "https://worker.example.com/age/agetokenvalue",
       createdAt: "2026-10-01T00:00:00.000Z",
       updatedAt: "2026-10-01T00:00:00.000Z",
     },
   ],
-  config: {},
-  configIsDefault: true,
   status: null,
 };
 
@@ -141,19 +141,24 @@ function stubApi(
         },
       });
     }
-    // 修改订阅：与 Worker 一致，把开关与配置内容落到这条订阅上并整条带回
-    const patchSubscription = /^\/api\/subscriptions\/([^/]+)$/.exec(path);
-    if (patchSubscription && method === "PATCH") {
-      const body = JSON.parse(String(init?.body ?? "{}")) as {
-        customConfigEnabled?: boolean;
-        customConfig?: Record<string, unknown>;
-      };
-      const current = state.subscriptions.find((item) => item.id === patchSubscription[1]);
+    // 保存某条订阅的生成配置
+    const subConfigMatch = /^\/api\/subscriptions\/([^/]+)\/config$/.exec(path);
+    if (subConfigMatch && method === "PUT") {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      const current = state.subscriptions.find((item) => item.id === subConfigMatch[1]);
       return jsonResponse({
         subscription: {
           ...current,
-          customConfigEnabled: body.customConfigEnabled ?? current?.customConfigEnabled,
-          customConfig: body.customConfig ?? current?.customConfig,
+          config: body,
+        },
+      });
+    }
+    if (subConfigMatch && method === "DELETE") {
+      const current = state.subscriptions.find((item) => item.id === subConfigMatch[1]);
+      return jsonResponse({
+        subscription: {
+          ...current,
+          config: DEFAULT_CONFIG,
         },
       });
     }
@@ -311,9 +316,10 @@ describe("删除源后订阅绑定立即同步", () => {
     fireEvent.click(within(confirm).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(screen.queryByText("示例源 A")).toBeNull());
 
-    // 切到「订阅链接」：不需要刷新页面，绑定已经按保存响应同步更新
-    fireEvent.click(screen.getAllByRole("tab", { name: /订阅链接/u })[0]);
-    fireEvent.click(await screen.findByRole("button", { name: "修改 默认订阅 的源" }));
+    // 切到「订阅配置」：不需要刷新页面，绑定已经按保存响应同步更新
+    fireEvent.click(screen.getAllByRole("tab", { name: /订阅配置/u })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "更多操作（默认订阅）" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "修改名称与源" }));
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).queryByText(/已被删除的源/u)).toBeNull();
@@ -354,34 +360,41 @@ describe("刷新状态页面单独刷新与全部刷新", () => {
   });
 });
 
-describe("订阅自己的生成配置", () => {
-  it("订阅卡片上的配置按钮打开这条订阅的生成配置页", async () => {
+describe("订阅独立的输出配置", () => {
+  it("主导航不再包含独立的「生成配置」Tab，进入订阅输出配置后仍高亮「订阅配置」并支持返回", async () => {
     window.location.hash = "#/subscriptions";
     stubApi();
     render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "编辑 默认订阅 的生成配置" }));
+    const nav = await screen.findByRole("tablist", { name: "主导航" });
+    expect(within(nav).queryByRole("tab", { name: /生成配置/u })).toBeNull();
+    expect(within(nav).getByRole("tab", { name: /订阅配置/u })).toBeTruthy();
+
+    fireEvent.click(await screen.findByRole("button", { name: "编辑 默认订阅 的输出配置" }));
 
     await waitFor(() => expect(window.location.hash).toBe("#/config/rules/sub1"));
-    expect(await screen.findByText("「默认订阅」的生成配置")).toBeTruthy();
-    // 跟随默认配置的订阅：页面上只有「自定义配置」开关，还没有可编辑的分区
-    expect(screen.getByText("当前使用默认配置")).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: "规则" })).toBeNull();
+    expect(await screen.findByText("「默认订阅」的输出配置")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "规则" })).toBeTruthy();
+    expect(within(nav).getByRole("tab", { name: /订阅配置/u }).getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "返回订阅列表" }));
+    await waitFor(() => expect(window.location.hash).toBe("#/subscriptions"));
   });
 
-  it("打开自定义配置并保存时走修改订阅接口，不碰默认配置", async () => {
+  it("修改并保存订阅配置时调用 PUT /api/subscriptions/:id/config", async () => {
     window.location.hash = "#/config/rules/sub1";
     const api = stubApi();
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("switch", { name: "自定义配置" }));
-    await screen.findByRole("tab", { name: "规则" });
+    const cnIpSwitch = await screen.findByRole("switch", {
+      name: "国内 IP 规则跳过 DNS 解析（no-resolve）",
+    });
+    fireEvent.click(cnIpSwitch);
     fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]);
 
     await waitFor(() =>
-      expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/subscriptions/sub1" })
+      expect(api.calls).toContainEqual({ method: "PUT", path: "/api/subscriptions/sub1/config" })
     );
-    // 默认配置的保存与重置接口都不该出现：这次保存只属于这一条订阅
     expect(api.calls.filter((call) => call.path === "/api/config")).toHaveLength(0);
-    await waitFor(() => expect(screen.getByText("当前使用自定义配置")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("已保存独立配置")).toBeTruthy());
   });
 });

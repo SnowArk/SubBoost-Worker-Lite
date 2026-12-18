@@ -55,11 +55,6 @@ export type ConfigChainsSectionProps = {
   sources: SourceDto[];
   /** 服务端预览里每条链的状态；还没预览过就不传 */
   previewChains?: ConfigPreviewChain[];
-  /**
-   * 编辑某条订阅自己的配置时传：这条订阅勾选了哪些链。
-   * 没勾选的链不会生成到当前订阅，试生成里也没有它的状态，卡片上要单独说明，不能显示成「正常」。
-   */
-  subscriptionChainIds?: string[];
   /** 读取某个源的节点（链的节点就是从这里挑的） */
   onLoadNodes?: (sourceId: string) => Promise<SourceNodesResponse>;
   onChange: (next: ConfigRecord) => void;
@@ -84,38 +79,15 @@ function chainDomId(id: string): string {
   return `chain-${id}`;
 }
 
-/** 一条链两侧各自「正在查看的源」：前置单选，落地可多选 */
-type SideSources = { relay: string | null; landing: string[] };
-
-function initialSideSources(chain: ProxyChain): SideSources {
-  const unique = (refs: ChainNodeRef[]) => [...new Set(refs.map((ref) => ref.sourceId))];
-  return {
-    relay: unique(chain.relayNodes)[0] ?? null,
-    landing: unique(chain.landingNodes),
-  };
-}
-
 export function ConfigChainsSection({
   config,
   sources,
   previewChains,
-  subscriptionChainIds,
   onLoadNodes,
   onChange,
 }: ConfigChainsSectionProps) {
   const chains = React.useMemo(() => readChains(config), [config]);
-  const scopedChainIds = React.useMemo(
-    () => (subscriptionChainIds ? new Set(subscriptionChainIds) : null),
-    [subscriptionChainIds]
-  );
-  const merged = React.useMemo(
-    () =>
-      mergePreviewStatus(
-        chains,
-        scopedChainIds ? previewChains?.filter((entry) => scopedChainIds.has(entry.id)) : previewChains
-      ),
-    [chains, previewChains, scopedChainIds]
-  );
+  const merged = React.useMemo(() => mergePreviewStatus(chains, previewChains), [chains, previewChains]);
   const legacyGroups = React.useMemo(() => readLegacyDialerGroups(config), [config]);
   const enabledSources = React.useMemo(() => sources.filter((source) => source.enabled), [sources]);
   const sourceNames = React.useMemo(
@@ -244,7 +216,7 @@ export function ConfigChainsSection({
     const confirmed = await confirmDialog({
       title: `删除「${name}」？`,
       description:
-        "这条链的出口组与前置组都会从生成结果里移除，勾选了它的订阅也不再生成它，指过来的规则会回退到兜底分组。此操作不可撤销，保存后生效。",
+        "这条链的出口组与前置组都会从当前订阅的生成结果里移除，指过来的规则会回退到默认分组。此操作不可撤销，保存后生效。",
       confirmText: "删除",
       variant: "destructive",
     });
@@ -262,7 +234,7 @@ export function ConfigChainsSection({
             <p className="text-xs leading-relaxed text-fg-45">
               {[
                 "每条链先选源、再挑具体节点当「前置 → 落地」，同一个源的不同节点也可以成链。",
-                "建好的链在订阅里就是一个源：勾选它的订阅才会生成，落地节点只能经出口组到达。",
+                "链归属于当前订阅，启用并保存后即会生成出口组与前置组，落地节点只能经出口组到达。",
               ].join("")}
             </p>
           </div>
@@ -284,7 +256,6 @@ export function ConfigChainsSection({
                   total={merged.length}
                   validation={validateChain(chain, chains, reservedGroupNames)}
                   preview={preview}
-                  unselected={scopedChainIds !== null && !scopedChainIds.has(chain.id)}
                   sources={sources}
                   enabledSources={enabledSources}
                   sourceNames={sourceNames}
@@ -349,8 +320,6 @@ type ChainCardProps = {
   total: number;
   validation: ReturnType<typeof validateChain>;
   preview: ConfigPreviewChain | null;
-  /** 订阅维度编辑时：这条链没有在「修改订阅」里勾选，不会生成到当前订阅 */
-  unselected: boolean;
   /** 全部源：已停用的也要能显示名字与「已停用」提示 */
   sources: SourceDto[];
   enabledSources: SourceDto[];
@@ -385,7 +354,6 @@ function ChainCard({
   total,
   validation,
   preview,
-  unselected,
   sources,
   enabledSources,
   sourceNames,
@@ -494,24 +462,13 @@ function ChainCard({
 
       {/* 状态行常驻：收起的卡片也要能看出这条链为什么不生成；桌面端左侧与链名对齐 */}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 pb-3 text-xs sm:pl-14" role="status">
-        {unselected ? (
-          <>
-            <Badge variant="secondary">未勾选</Badge>
-            <span className="text-fg-45">
-              这条链没有在「订阅链接 → 修改订阅」里勾选，不会生成到当前订阅。
-            </span>
-          </>
-        ) : (
-          <>
-            <Badge variant={TONE_BADGE[status.tone]}>{status.label}</Badge>
-            {preview ? (
-              <span className="tabular-nums text-fg-60">
-                {`前置 ${preview.relayCount} 个节点 · 落地 ${preview.landingCount} 个节点`}
-              </span>
-            ) : null}
-            <span className="text-fg-45">{status.description}</span>
-          </>
-        )}
+        <Badge variant={TONE_BADGE[status.tone]}>{status.label}</Badge>
+        {preview ? (
+          <span className="tabular-nums text-fg-60">
+            {`前置 ${preview.relayCount} 个节点 · 落地 ${preview.landingCount} 个节点`}
+          </span>
+        ) : null}
+        <span className="text-fg-45">{status.description}</span>
         {preview?.error ? (
           <InlineNote variant="plain" alert>
             {preview.error}
@@ -548,7 +505,7 @@ function ChainCard({
       {/* 正文按需挂载：收起后 DOM 里不留两段选择器与十几个输入框 */}
       <MotionReveal open={expanded} id={bodyId}>
         <div aria-labelledby={headerId} className="space-y-3 border-t border-ink/10 p-3">
-          <FormField label="链名（也就是它在订阅里作为源的名字）" className="sm:max-w-sm" error={validation.nameError}>
+          <FormField label="链名（出口组名称）" className="sm:max-w-sm" error={validation.nameError}>
             <Input
               value={chain.name}
               onChange={(event) => onPatch({ name: event.target.value })}
@@ -625,7 +582,7 @@ type NodeSidePanelProps = {
 /**
  * 一侧（前置或落地）的选择器：先选源，再挑该源里的节点。
  *
- * 前置是单选源（一次只挑一个源的节点），落地可多选源（跨源组合，也支持同源不同节点）。
+ * 两侧统一按单源切换浏览节点列表，已选节点支持跨多个源累加并展示在下方已选区。
  * 两侧都允许先选停用的源：链可能引用停用源的节点，能否生成由预览的「引用失效」状态说明。
  */
 function NodeSidePanel({
@@ -634,7 +591,6 @@ function NodeSidePanel({
   hint,
   chain,
   sources,
-  enabledSources,
   sourceNames,
   nodeStateOf,
   onLoadNodes,
@@ -646,51 +602,30 @@ function NodeSidePanel({
   onMoveNode,
 }: NodeSidePanelProps) {
   const selected = chainNodesOf(chain, side);
-  const [sideSources, setSideSources] = React.useState<SideSources>(() => initialSideSources(chain));
-  const activeSourceIds = React.useMemo(
-    () => (side === "relay" ? (sideSources.relay ? [sideSources.relay] : []) : sideSources.landing),
-    [side, sideSources]
+  const [activeSourceId, setActiveSourceId] = React.useState<string | null>(
+    () => selected[0]?.sourceId ?? null
   );
 
-  // 选中的源一出现就按需拉节点：用户不必再点一次「加载」
+  // 当前查看的源与已选节点引用的源都按需拉取快照，避免切换源后已选芯片失去展示名
   React.useEffect(() => {
     if (!onLoadNodes) return;
-    for (const sourceId of activeSourceIds) onLoadNodes(sourceId);
-  }, [activeSourceIds, onLoadNodes]);
+    const toLoad = new Set<string>();
+    if (activeSourceId) toLoad.add(activeSourceId);
+    for (const ref of selected) toLoad.add(ref.sourceId);
+    for (const sourceId of toLoad) onLoadNodes(sourceId);
+  }, [activeSourceId, selected, onLoadNodes]);
 
-  // 已选节点的源如果不在当前查看列表里（改过配置、或刚展开），补进来，否则看不到高亮
+  // 刚展开且尚未选定查看源时，默认定位到首个已选节点所在的源
   React.useEffect(() => {
-    const used = [...new Set(selected.map((ref) => ref.sourceId))];
-    if (used.length === 0) return;
-    setSideSources((current) => {
-      if (side === "relay") {
-        const next = current.relay ?? used[0];
-        return next === current.relay ? current : { ...current, relay: next };
-      }
-      const missing = used.filter((id) => !current.landing.includes(id));
-      return missing.length === 0 ? current : { ...current, landing: [...current.landing, ...missing] };
-    });
-  }, [selected, side]);
+    if (activeSourceId || selected.length === 0) return;
+    setActiveSourceId(selected[0].sourceId);
+  }, [activeSourceId, selected]);
 
   const staleCount = selected.filter((ref) => labelOfRef(ref) === undefined).length;
   const atLimit = selected.length >= MAX_CHAIN_NODES;
-  // 已停用的源也要能选，所以列表用全部源；名字从 sourceNames 兜底（含已删除的源 id）
+  // 已停用的源也要能选，所以列表用全部源
   const visibleSources = sources;
   const scope = side === "relay" ? "前置" : "落地";
-
-  const toggleSource = (sourceId: string) => {
-    setSideSources((current) => {
-      if (side === "relay") return { ...current, relay: sourceId };
-      const has = current.landing.includes(sourceId);
-      if (!has) return { ...current, landing: [...current.landing, sourceId] };
-      // 收起正在查看的源时，只从查看列表里移除，已选节点保留
-      return { ...current, landing: current.landing.filter((id) => id !== sourceId) };
-    });
-  };
-
-  const removeSourceView = (sourceId: string) => {
-    setSideSources((current) => ({ ...current, landing: current.landing.filter((id) => id !== sourceId) }));
-  };
 
   return (
     <section aria-label={title} className="space-y-2.5 rounded-xl border border-ink/10 bg-ink/5 p-3">
@@ -711,7 +646,7 @@ function NodeSidePanel({
       ) : (
         <div role="group" aria-label={`${scope}可选的源`} className="flex flex-wrap gap-1.5">
           {visibleSources.map((source) => {
-            const checked = activeSourceIds.includes(source.id);
+            const checked = activeSourceId === source.id;
             return (
               <Button
                 key={source.id}
@@ -719,7 +654,7 @@ function NodeSidePanel({
                 size="sm"
                 variant={checked ? "default" : "secondary"}
                 aria-pressed={checked}
-                onClick={() => toggleSource(source.id)}
+                onClick={() => setActiveSourceId(source.id)}
                 title={source.enabled ? source.name : `${source.name}（已停用）`}
               >
                 <span className="break-all">{source.name}</span>
@@ -730,43 +665,20 @@ function NodeSidePanel({
         </div>
       )}
 
-      {/* 落地可多选源：已展开查看的源列成 chips，便于逐个收起 */}
-      {side === "landing" && sideSources.landing.length > 0 ? (
-        <ul aria-label="正在查看的源" className="flex flex-wrap gap-1.5">
-          {sideSources.landing.map((sourceId) => (
-            <li key={sourceId}>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => removeSourceView(sourceId)}
-                aria-label={`收起源 ${sourceNames.get(sourceId) ?? sourceId}`}
-              >
-                <span className="break-all">{sourceNames.get(sourceId) ?? sourceId}</span>
-              </Button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-
       <div className="space-y-2">
-        {activeSourceIds.length === 0 ? (
-          <EmptyState className="px-3 py-5 text-xs">
-            {`先选${side === "relay" ? "一个" : "至少一个"}源，再从它的节点里挑。`}
-          </EmptyState>
+        {!activeSourceId ? (
+          <EmptyState className="px-3 py-5 text-xs">先选一个源，再从它的节点里挑。</EmptyState>
         ) : (
-          activeSourceIds.map((sourceId) => (
-            <ChainNodePicker
-              key={sourceId}
-              sourceId={sourceId}
-              sourceName={sourceNames.get(sourceId) ?? sourceId}
-              state={nodeStateOf(sourceId)}
-              selected={selected}
-              disabled={atLimit}
-              onToggle={onToggleNode}
-              onRetry={onLoadNodes ? () => onLoadNodes(sourceId, true) : undefined}
-            />
-          ))
+          <ChainNodePicker
+            key={activeSourceId}
+            sourceId={activeSourceId}
+            sourceName={sourceNames.get(activeSourceId) ?? activeSourceId}
+            state={nodeStateOf(activeSourceId)}
+            selected={selected}
+            disabled={atLimit}
+            onToggle={onToggleNode}
+            onRetry={onLoadNodes ? () => onLoadNodes(activeSourceId, true) : undefined}
+          />
         )}
       </div>
 

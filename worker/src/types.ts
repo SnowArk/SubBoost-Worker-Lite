@@ -245,30 +245,29 @@ export type StoredSubscription = {
   sourceIds: string[];
   /** 源绑定方式；早期记录没有该字段，按 `resolveSourceMode` 推断 */
   sourceMode?: SubscriptionSourceMode;
-  /** 勾选的链（链在这条订阅里充当「一个源」）：只有点名的链才会生成 */
-  chainIds: string[];
   /**
-   * 勾选的监控信息节点（节点名），只在 `monitor` 源上生效。
-   *
-   * 监控源里一台服务器就是一个节点，用户常常只想把其中几台放进某条订阅。
-   * 空数组 = 该源的全部监控节点。它与 `monitorConfig.serverIds` 是两层白名单：
-   * 前者决定「这个源拉哪些服务器」，这里决定「这条订阅用哪些节点」，取交集。
+   * 历史字段：早期版本用于从全局配置中勾选要生成的链。
+   * 现改为每条订阅独立配置，仅在首次迁移历史记录时用于过滤旧链，迁移完成后移除。
+   */
+  chainIds?: string[];
+  /**
+   * 勾选的监控信息节点（服务器 id 或旧展示名），只在 `monitor` 源上生效。
+   * 空数组表示使用该源的全部监控节点。
    */
   monitorNodeIds?: string[];
   /**
-   * 是否使用订阅自己的生成配置；缺省表示跟随默认配置。
-   *
-   * 配置内容不放在这条记录里，而是单独存一个 KV 键（见 `subscriptionConfigKey`）：
-   * 订阅列表在客户端每次拉取时都要整份解析，配置跟着一起放会让所有订阅的读取都变慢。
+   * 历史字段：早期版本标识是否启用自定义配置，仅在迁移历史记录时读取。
    */
   customConfigEnabled?: boolean;
+  /** 是否已完成按订阅独立配置的迁移；缺省表示历史记录，需按旧规则迁移 */
+  configMigrated?: boolean;
   createdAt: string;
   updatedAt: string;
   // 已生成的短链码（不加密：随机生成的公开定位符，不是秘密材料）
   shortCode?: string;
 };
 
-/** 生成配置的 JSON 对象形态，与 `meta:config` 里保存的内容同构 */
+/** 订阅独立的生成配置 JSON 对象 */
 export type SubscriptionConfig = Record<string, unknown>;
 
 
@@ -277,16 +276,13 @@ export type SubscriptionDto = {
   name: string;
   sourceIds: string[];
   sourceMode: SubscriptionSourceMode;
-  chainIds: string[];
   link: string;
   /** 独立凭据的 age 密文订阅地址：`${origin}/age/${ageToken}` */
   ageLink: string;
-  /** 订阅级监控节点白名单；空 = 该源全部监控节点 */
+  /** 订阅级监控节点白名单；空数组表示使用该源的全部监控节点 */
   monitorNodeIds: string[];
-  /** 是否使用订阅自己的生成配置；false 表示跟随默认配置 */
-  customConfigEnabled: boolean;
-  /** 订阅自己的生成配置；只在 `customConfigEnabled` 为 true 时有值 */
-  customConfig?: SubscriptionConfig;
+  /** 这条订阅独立的生成配置 */
+  config: SubscriptionConfig;
   // 已生成短链时才有值：`${origin}/s/${shortCode}`
   shortLink?: string;
   createdAt: string;
@@ -294,17 +290,32 @@ export type SubscriptionDto = {
 };
 
 /**
- * 订阅实际参与生成的配置：开启自定义配置且读得到时用它自己的，否则用默认配置。
- *
- * 自定义配置读不到（记录损坏或被误删）时回退默认配置，订阅照常生成，
- * 不会因为少了一份配置就对客户端返回错误。
+ * 过滤历史配置中的链式代理，仅保留该订阅原先勾选的链。
+ * 避免迁移后把旧全局配置里未勾选的链带进当前订阅。
  */
-export function resolveSubscriptionConfig(
-  sub: Pick<StoredSubscription, "customConfigEnabled">,
-  defaultConfig: SubscriptionConfig,
-  customConfig: SubscriptionConfig | null | undefined
+export function filterConfigChainsByLegacyIds(
+  config: SubscriptionConfig,
+  legacyChainIds?: readonly string[]
 ): SubscriptionConfig {
-  return sub.customConfigEnabled && customConfig ? customConfig : defaultConfig;
+  if (!Array.isArray(config.proxyChains)) return config;
+  const allowed = new Set(
+    Array.isArray(legacyChainIds)
+      ? legacyChainIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+      : []
+  );
+  const filtered = config.proxyChains.filter((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+    const id = (item as { id?: unknown }).id;
+    return typeof id === "string" && allowed.has(id);
+  });
+  if (filtered.length === config.proxyChains.length) return config;
+  const next = { ...config };
+  if (filtered.length > 0) {
+    next.proxyChains = filtered;
+  } else {
+    delete next.proxyChains;
+  }
+  return next;
 }
 
 export type SnapshotRecord = {

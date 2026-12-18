@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as React from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppState } from "../lib/types";
 import { SubscriptionsPanel } from "./subscriptions-panel";
@@ -36,17 +36,14 @@ const STATE: AppState = {
       name: "默认订阅",
       sourceIds: ["s1", DANGLING_SOURCE_ID],
       sourceMode: "explicit",
-      chainIds: [],
       monitorNodeIds: [],
-      customConfigEnabled: false,
+      config: {},
       link: "https://worker.example.com/sub/tokenvalue",
       ageLink: "https://worker.example.com/age/agetokenvalue",
       createdAt: "2026-10-01T00:00:00.000Z",
       updatedAt: "2026-10-01T00:00:00.000Z",
     },
   ],
-  config: {},
-  configIsDefault: true,
   status: null,
 };
 
@@ -85,7 +82,8 @@ describe("SubscriptionsPanel 修改订阅的绑定源", () => {
       })
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "修改 默认订阅 的源" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作（默认订阅）" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "修改名称与源" }));
 
     // 弹窗要说明这个订阅还挂着已删除的源，而不是让用户面对一串看不见的 id
     expect(await screen.findByText(/1 个已被删除的源/)).toBeTruthy();
@@ -97,8 +95,7 @@ describe("SubscriptionsPanel 修改订阅的绑定源", () => {
       name: "默认订阅",
       sourceIds: ["s1"],
       sourceMode: "explicit",
-      chainIds: [],
-    monitorNodeIds: [],
+      monitorNodeIds: [],
     });
   });
 
@@ -115,7 +112,8 @@ describe("SubscriptionsPanel 修改订阅的绑定源", () => {
 
     expect(screen.getByText("默认订阅")).toBeTruthy();
     expect(screen.queryByText(/请先添加源/)).toBeNull();
-    expect(screen.getByRole("button", { name: "修改 默认订阅 的源" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "更多操作（默认订阅）" }));
+    expect(screen.getByRole("menuitem", { name: "修改名称与源" })).toBeTruthy();
   });
 
   it("没有残留源时不存在误导性提示", async () => {
@@ -132,7 +130,8 @@ describe("SubscriptionsPanel 修改订阅的绑定源", () => {
       })
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "修改 默认订阅 的源" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作（默认订阅）" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "修改名称与源" }));
     expect(await screen.findByRole("button", { name: "保存修改" })).toBeTruthy();
     expect(screen.queryByText(/已被删除的源/)).toBeNull();
   });
@@ -173,7 +172,8 @@ describe("SubscriptionsPanel 没有可用绑定源", () => {
       })
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "修改 默认订阅 的源" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作（默认订阅）" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "修改名称与源" }));
     fireEvent.click(await screen.findByRole("switch", { name: /聚合全部启用源/ }));
     // 一个源都没勾：必须明说只会剩一个提示节点，而不是悄悄回到全部启用源
     expect(await screen.findByText(/没有勾选任何源/)).toBeTruthy();
@@ -184,32 +184,20 @@ describe("SubscriptionsPanel 没有可用绑定源", () => {
       name: "默认订阅",
       sourceIds: [],
       sourceMode: "explicit",
-      chainIds: [],
-    monitorNodeIds: [],
+      monitorNodeIds: [],
     });
   });
 });
 
-describe("SubscriptionsPanel 订阅自己的生成配置", () => {
-  const DEFAULT_CHAINS = [{ id: "c-default", name: "默认链", enabled: true }];
-  const CUSTOM_CONFIG = {
-    proxyChains: [{ id: "c-custom", name: "自定义链", enabled: true }],
-  };
-
-  function customSubscription() {
-    return {
-      ...STATE.subscriptions[0],
-      customConfigEnabled: true,
-      customConfig: CUSTOM_CONFIG,
-      chainIds: ["c-custom"],
-    };
-  }
-
-  it("卡片只给用了自定义配置的订阅打标记，配置按钮上报这条订阅", () => {
+describe("SubscriptionsPanel 打开订阅独立输出配置", () => {
+  it("卡片上的配置按钮上报对应订阅 id", () => {
     const onEditConfig = vi.fn();
     render(
       React.createElement(SubscriptionsPanel, {
-        state: { ...STATE, subscriptions: [{ ...customSubscription(), id: "own", name: "自己的配置" }, STATE.subscriptions[0]] },
+        state: {
+          ...STATE,
+          subscriptions: [{ ...STATE.subscriptions[0], id: "own", name: "自己的配置" }, STATE.subscriptions[0]],
+        },
         onCreate: noopAsync,
         onRotate: noopAsync,
         onDelete: noopAsync,
@@ -217,80 +205,32 @@ describe("SubscriptionsPanel 订阅自己的生成配置", () => {
       })
     );
 
-    expect(screen.getAllByText("自定义配置")).toHaveLength(1);
-    // 链名取自订阅自己生效的配置：默认配置里没有这条链，不能显示成「已删除的链」
-    expect(screen.getByText("自定义链")).toBeTruthy();
-    expect(screen.queryByText("已删除的链")).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "编辑 自己的配置 的生成配置" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑 自己的配置 的输出配置" }));
     expect(onEditConfig).toHaveBeenCalledWith("own");
   });
 
-  it("修改弹窗里打开自定义生成配置并保存，只在开关变化时提交开关", async () => {
-    const onUpdate = vi.fn(noopAsync);
+  it("更多操作菜单展示完整中文项，并支持按 Escape 关闭", () => {
     render(
       React.createElement(SubscriptionsPanel, {
         state: STATE,
-        chains: DEFAULT_CHAINS,
         onCreate: noopAsync,
         onRotate: noopAsync,
         onDelete: noopAsync,
-        onUpdate,
+        onUpdate: noopAsync,
+        onEditConfig: () => {},
       })
     );
-    fireEvent.click(screen.getByRole("button", { name: "修改 默认订阅 的源" }));
-    fireEvent.click(await screen.findByRole("switch", { name: /自定义生成配置/ }));
-    // 打开后告诉用户去哪里改这条订阅自己的配置
-    expect(await screen.findByText(/点这条订阅卡片上的配置按钮/u)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
 
-    await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1));
-    expect(onUpdate).toHaveBeenCalledWith("sub1", {
-      name: "默认订阅",
-      sourceIds: ["s1"],
-      sourceMode: "explicit",
-      chainIds: [],
-      monitorNodeIds: [],
-      customConfigEnabled: true,
-    });
-  });
+    const trigger = screen.getByRole("button", { name: "更多操作（默认订阅）" });
+    fireEvent.click(trigger);
+    expect(screen.getByRole("menuitem", { name: "修改名称与源" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "age 加密订阅" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "轮换 Token" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "删除订阅" })).toBeTruthy();
 
-  it("开了自定义配置的订阅，弹窗里的链取它自己配置里的；关掉后换回默认配置的链并说明丢失", async () => {
-    const onUpdate = vi.fn(noopAsync);
-    render(
-      React.createElement(SubscriptionsPanel, {
-        state: { ...STATE, subscriptions: [customSubscription()] },
-        chains: DEFAULT_CHAINS,
-        onCreate: noopAsync,
-        onRotate: noopAsync,
-        onDelete: noopAsync,
-        onUpdate,
-      })
-    );
-    fireEvent.click(screen.getByRole("button", { name: "修改 默认订阅 的源" }));
-    const dialog = await screen.findByRole("dialog");
-
-    // 后端按订阅生效的配置校验链：把默认配置里的链放进来反而会被 400
-    const customChain = await within(dialog).findByText("自定义链");
-    expect(within(dialog).queryByText("默认链")).toBeNull();
-    expect(customChain.closest("button")?.getAttribute("aria-pressed")).toBe("true");
-
-    fireEvent.click(within(dialog).getByRole("switch", { name: /自定义生成配置/ }));
-    await within(dialog).findByText("默认链");
-    expect(within(dialog).queryByText("自定义链")).toBeNull();
-    expect(within(dialog).getByText(/关掉后改用的默认配置里没有这些已勾选的链/u)).toBeTruthy();
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "保存修改" }));
-    await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1));
-    // 默认配置里没有的链不再提交，否则保存会被「链不存在」拒绝
-    expect(onUpdate).toHaveBeenCalledWith("sub1", {
-      name: "默认订阅",
-      sourceIds: ["s1"],
-      sourceMode: "explicit",
-      chainIds: [],
-      monitorNodeIds: [],
-      customConfigEnabled: false,
-    });
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 });
 
@@ -324,7 +264,9 @@ describe("SubscriptionsPanel 首屏不加载分享弹窗", () => {
     );
 
     expect(screen.queryByText("age 加密订阅")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "默认订阅 的 age 加密订阅" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作（默认订阅）" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "age 加密订阅" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
     expect(await screen.findByText("age 加密订阅")).toBeTruthy();
   });
 

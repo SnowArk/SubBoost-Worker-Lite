@@ -395,6 +395,33 @@ describe("编辑操作", () => {
     ]);
   });
 
+  it("落地切换不同源时不再重复渲染第二排源按钮，且跨源已选节点均保留", async () => {
+    const changes: Record<string, unknown>[] = [];
+    render(<StatefulSection onChange={(next) => changes.push(next)} />);
+    const card = cards(document.body)[0];
+    expandCard(card);
+    const landing = sidePanel(card, "② 落地（最终出口的节点）");
+
+    fireEvent.click(landing.getByRole("button", { name: /示例源 A/u }));
+    expect(landing.queryByRole("list", { name: "正在查看的源" })).toBeNull();
+    expect(landing.getAllByRole("button", { name: /示例源 A/u })).toHaveLength(1);
+    fireEvent.click(await landing.findByRole("button", { name: /key-landing/u }));
+
+    fireEvent.click(landing.getByRole("button", { name: /示例源 B/u }));
+    expect(landing.getAllByRole("button", { name: /示例源 B/u })).toHaveLength(1);
+    expect(landing.getByRole("button", { name: /示例源 A/u }).getAttribute("aria-pressed")).toBe("false");
+    expect(landing.getByRole("button", { name: /示例源 B/u }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(await landing.findByRole("button", { name: /key-b/u }));
+
+    const chains = (changes.at(-1)?.proxyChains ?? []) as Array<{
+      landingNodes: Array<{ sourceId: string; nodeKey: string }>;
+    }>;
+    expect(chains[0].landingNodes.map((ref) => `${ref.sourceId}:${ref.nodeKey}`)).toEqual([
+      "s1:key-landing",
+      "s2:key-b",
+    ]);
+  });
+
   it("前置可与落地重叠时给出落地优先的提示", async () => {
     const { container } = renderSection({
       config: {
@@ -545,18 +572,6 @@ describe("状态文案", () => {
     const [first] = cards(container).map((card) => within(card));
     expect(first.getByRole("status").textContent).toContain("未预览");
     expect(first.getByRole("status").textContent).not.toContain("个节点");
-  });
-
-  it("编辑某条订阅自己的配置时，没勾选的链不显示成可用，改为说明未勾选", () => {
-    const { container } = renderSection({ subscriptionChainIds: ["c1"] });
-    const [first, second] = cards(container).map((card) => within(card));
-    // 勾选的链照常显示试生成结果
-    expect(first.getByRole("status").textContent).toContain("正常");
-    expect(first.getByRole("status").textContent).toContain("落地 2 个节点");
-    // 试生成只算勾选的链：c2 不在结果里，预览数据带着它也不能当成这条订阅的状态
-    expect(second.getByRole("status").textContent).toContain("未勾选");
-    expect(second.getByRole("status").textContent).toContain("修改订阅");
-    expect(second.getByRole("status").textContent).not.toContain("已停用");
   });
 
   it("本地校验与预览互不替代：没选落地就在状态行报错", () => {

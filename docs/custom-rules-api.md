@@ -1,8 +1,8 @@
 # 自定义规则与分流组对外接口文档
 
-- **文档版本**：`v1.2.0`
-- **适用服务端版本**：`SubBoost Worker Lite >= 1.20.0`（`subscriptionId` 查询参数自 `1.23.0` 起支持；`NETWORK` / `AND` / `OR` / `NOT` 自 `1.24.0` 起支持）
-- **最后更新**：`2026-12-10`
+- **文档版本**：`v2.0.0`
+- **适用服务端版本**：`SubBoost Worker Lite >= 1.28.0`（自 `1.28.0` 起已移除全局默认配置，所有 `/api/config/*` 接口必须通过 `subscriptionId` 指定目标订阅）
+- **最后更新**：`2026-12-18`
 
 本文档面向浏览器扩展、桌面脚本及其他第三方集成方，说明如何通过 HTTP API 查询分流组、增删改查自定义完整规则、清理重复规则以及查询网址命中的显式规则。
 
@@ -70,20 +70,18 @@ Authorization: Bearer <ADMIN_TOKEN>
 | `429` | `RATE_LIMITED` | 超出请求频率或鉴权失败次数限制（响应头含 `Retry-After`） |
 | `503` | `CONFIGURATION_ERROR` | 服务端未配置管理端访问令牌 |
 
-### 6. 操作对象：默认配置或某条订阅的配置
+### 6. 操作对象：必须指定目标订阅
 
-本文档中的全部接口默认操作**默认配置**：没有单独设置生成配置的订阅都按它生成。
-
-自服务端 `1.23.0` 起，每条订阅可以打开自己的生成配置（下称「订阅配置」）。在任一接口上加查询参数 `subscriptionId`，即可改为操作该订阅的配置：
+每条订阅维护各自独立的生成配置，系统不再存在全局默认配置。调用本文档中的任意接口，都必须通过查询参数 `subscriptionId` 指定要操作的订阅：
 
 | 参数 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `subscriptionId` | string | 否 | 订阅 ID，取自 `GET /api/state` 返回的 `subscriptions[].id`。不传时操作默认配置 |
+| `subscriptionId` | string | **是** | 订阅 ID，取自 `GET /api/state` 返回的 `subscriptions[].id`。缺失或为空时返回 `400 VALIDATION_ERROR` |
 
-- **读取**（`GET /api/config/proxy-groups`、`GET /api/config/custom-rules`、`match`）：返回这条订阅当前实际生效的配置。订阅没有打开自定义配置时，它生效的就是默认配置，返回内容与不带参数时相同。
-- **写入**（`POST`、`DELETE`、`POST /api/config/custom-rules/dedupe`）：先读出这条订阅当前生效的配置，在其上完成修改，再保存为这条订阅自己的配置并打开它的自定义开关。默认配置不会被修改，其它订阅不受影响。
+- **读取**（`GET /api/config/proxy-groups`、`GET /api/config/custom-rules`、`match`）：读取该订阅独立的生成配置。
+- **写入**（`POST`、`DELETE`、`POST /api/config/custom-rules/dedupe`）：直接修改并保存该订阅独立的生成配置，同时清空该订阅缓存，不影响其他订阅。
+- `subscriptionId` 缺失或为空时返回 `400 VALIDATION_ERROR`，错误体为 `{"error":"请提供 subscriptionId 查询参数","code":"VALIDATION_ERROR"}`。
 - `subscriptionId` 指向的订阅不存在时返回 `404 NOT_FOUND`，错误体为 `{"error":"订阅不存在","code":"NOT_FOUND"}`。
-- 写入后这条订阅不再跟随默认配置的后续修改。要让它回到默认配置，在管理端「修改订阅」弹窗里关闭「自定义生成配置」。
 
 ---
 
@@ -91,15 +89,15 @@ Authorization: Bearer <ADMIN_TOKEN>
 
 | 接口路径 | 方法 | 用途 |
 | --- | --- | --- |
-| `/api/config/proxy-groups` | `GET` | 获取当前所有分流组、内置策略与可选规则目标 |
-| `/api/config/custom-rules` | `GET` | 查询全部自定义规则、文本行与当前可选目标 |
-| `/api/config/custom-rules` | `POST` | 新增或按条件覆盖更新自定义规则，默认置顶生效 |
-| `/api/config/custom-rules/dedupe` | `POST` | 一键清理重复或被前方覆盖的冲突规则 |
-| `/api/config/custom-rules` | `DELETE` | 按 `id` 列表、类型与值或规则行文本批量删除规则 |
-| `/api/config/custom-rules/:id` | `DELETE` | 按规则 `id` 删除单条自定义规则 |
-| `/api/config/custom-rules/match` | `GET` / `POST` | 按网址或主机名检查命中的显式规则与未判定规则集 |
+| `/api/config/proxy-groups?subscriptionId=<id>` | `GET` | 获取目标订阅当前所有分流组、内置策略与可选规则目标 |
+| `/api/config/custom-rules?subscriptionId=<id>` | `GET` | 查询目标订阅全部自定义规则、文本行与当前可选目标 |
+| `/api/config/custom-rules?subscriptionId=<id>` | `POST` | 新增或按条件覆盖更新目标订阅的自定义规则，默认置顶生效 |
+| `/api/config/custom-rules/dedupe?subscriptionId=<id>` | `POST` | 一键清理目标订阅中重复或被前方覆盖的冲突规则 |
+| `/api/config/custom-rules?subscriptionId=<id>` | `DELETE` | 按 `id` 列表、类型与值或规则行文本批量删除目标订阅规则 |
+| `/api/config/custom-rules/:id?subscriptionId=<id>` | `DELETE` | 按规则 `id` 删除目标订阅中的单条自定义规则 |
+| `/api/config/custom-rules/match?subscriptionId=<id>` | `GET` / `POST` | 按网址或主机名检查目标订阅命中的显式规则与未判定规则集 |
 
-以上接口都支持 `subscriptionId` 查询参数，用来改为操作某一条订阅自己的配置，规则与实测示例见「一、通用约定 → 6. 操作对象」与「三、接口详情 → 7. 指定某条订阅写入规则」。
+以上接口均要求提供 `subscriptionId` 查询参数，详见「一、通用约定 → 6. 操作对象」与「三、接口详情 → 7. 指定某条订阅写入规则」。
 
 ---
 
@@ -723,15 +721,16 @@ Content-Type: application/json
 }
 ```
 
-写入后，不带参数的 `GET /api/config/custom-rules` 返回的默认配置规则与写入前相同，新增的这条规则只在带 `subscriptionId` 的查询里出现。
+写入后，新增的规则仅出现在目标订阅的独立配置中，其他订阅不受影响。
 
 ---
 
 ## 四、浏览器扩展推荐接入流程
 
-1. **定期同步分流组下拉列表**：后台或弹出弹窗时调用 `GET /api/config/proxy-groups`，使用 `data.targets` 渲染下拉框（选项显示用 `item.name`，提交值用 `item.value`）。
-2. **检测当前标签页规则状态**：弹窗打开时将当前标签页 URL 传给 `GET /api/config/custom-rules/match?url=...`，展示当前匹配的显式规则或提示需结合本地规则库判断。
-3. **一键新增或切换分流组**：用户选中目标分流组并提交时调用 `POST /api/config/custom-rules`，传入：
+1. **读取订阅列表并选定目标订阅**：调用 `GET /api/state` 读取 `subscriptions`，让用户选择要管理规则的目标订阅并保存其 `id`。
+2. **定期同步分流组下拉列表**：后台或弹出弹窗时调用 `GET /api/config/proxy-groups?subscriptionId=<id>`，使用 `data.targets` 渲染下拉框（选项显示用 `item.name`，提交值用 `item.value`）。
+3. **检测当前标签页规则状态**：弹窗打开时将当前标签页 URL 传给 `GET /api/config/custom-rules/match?subscriptionId=<id>&url=...`，展示当前匹配的显式规则或提示需结合本地规则库判断。
+4. **一键新增或切换分流组**：用户选中目标分流组并提交时调用 `POST /api/config/custom-rules?subscriptionId=<id>`，传入：
    ```json
    {
      "rule": {
@@ -743,7 +742,7 @@ Content-Type: application/json
      "position": "top"
    }
    ```
-   服务端会自动替换已有同域名规则（如不存在则新增）并置顶到第 1 行；随后本地 Clash 客户端刷新订阅即可生效。
+   服务端会自动替换该订阅已有同域名规则（如不存在则新增）并置顶到第 1 行；随后本地 Clash 客户端刷新订阅即可生效。
 
 ---
 
@@ -751,6 +750,7 @@ Content-Type: application/json
 
 | 版本 | 日期 | 变更说明 |
 | --- | --- | --- |
+| `v2.0.0` | `2026-12-18` | 移除全局默认配置，所有 `/api/config/*` 接口改为强制要求 `subscriptionId` 查询参数（缺失返回 `400 VALIDATION_ERROR`） |
 | `v1.2.0` | `2026-12-10` | 自定义规则新增支持 `NETWORK` 与 `AND` / `OR` / `NOT` 复合逻辑规则，同步更新字段校验与 `match` 判定说明 |
 | `v1.1.0` | `2026-12-10` | 全部接口新增 `subscriptionId` 查询参数，用来读写某一条订阅自己的配置；补充操作对象说明、`404` 的适用情形与实测示例 |
 | `v1.0.0` | `2026-12-08` | 初始版本，整理 `proxy-groups`、`custom-rules` 增删改查、`dedupe` 去重与 `match` 匹配接口说明及实测示例 |

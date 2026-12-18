@@ -263,7 +263,7 @@ export function DashboardPanel({
               onClick={() => onNavigate("subscriptions")}
               className="w-full sm:w-auto"
             >
-              订阅链接
+              订阅配置
               <Icon icon={ArrowRight} />
             </Button>
           </div>
@@ -288,7 +288,7 @@ export function DashboardPanel({
         />
         <StatCard
           className="animate-rise stagger-2"
-          label="订阅链接"
+          label="订阅配置"
           value={totalSubscriptions}
           icon={<Icon icon={Link2} size="md" />}
           accent="text-indigo-300"
@@ -526,11 +526,11 @@ export function DashboardPanel({
           </Button>
           <Button variant="secondary" onClick={() => onNavigate("subscriptions")}>
             <Icon icon={Link2} />
-            创建订阅链接
+            管理订阅配置
           </Button>
-          <Button variant="secondary" onClick={() => onNavigate("config")}>
-            <Icon icon={Sparkles} />
-            调整生成配置
+          <Button variant="secondary" onClick={() => onNavigate("status")}>
+            <Icon icon={Activity} />
+            查看刷新状态
           </Button>
         </CardContent>
       </SpotlightCard>

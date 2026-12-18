@@ -1,18 +1,21 @@
 import * as React from "react";
-import { Braces, CircleCheck, LoaderCircle, RotateCcw, Save, Settings, TriangleAlert, Undo2 } from "lucide-react";
+import {
+  ArrowLeft,
+  Braces,
+  CircleCheck,
+  LoaderCircle,
+  RotateCcw,
+  Save,
+  Settings,
+  TriangleAlert,
+  Undo2,
+} from "lucide-react";
+import { buildDefaultUserConfig } from "@subboost/core/config/defaults";
 import { Icon } from "@subboost/ui/components/ui/icon";
 import { Button } from "@subboost/ui/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@subboost/ui/components/ui/card";
 import { EmptyState } from "@subboost/ui/components/ui/empty-state";
 import { confirmDialog } from "@subboost/ui/components/ui/confirm-dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@subboost/ui/components/ui/select";
-import { SwitchField } from "@subboost/ui/components/ui/switch-field";
 import { Textarea } from "@subboost/ui/components/ui/textarea";
 import { useToast } from "@subboost/ui/components/ui/toaster";
 import { LoadingButton } from "@subboost/ui/motion/loading-button";
@@ -23,6 +26,7 @@ import type { ConfigSection } from "../lib/routes";
 import type {
   AppState,
   ConfigPreview,
+  SourceDto,
   SourceNodesResponse,
   SubscriptionDto,
   SubscriptionNodesResponse,
@@ -32,35 +36,46 @@ import { ConfigChainsSection } from "./config-chains-section";
 import { ConfigNodesSection } from "./config-nodes-section";
 import { ConfigRulesSection } from "./config-rules-section";
 
-/** 「配置对象」下拉里默认配置那一项的取值；订阅 id 是 22 位随机串，不会与它相同 */
-const DEFAULT_CONFIG_TARGET = "default";
+const CONFIG_TARGET_STORAGE_KEY = "subboost-config-subscription-id";
+const BUILTIN_DEFAULT_CONFIG: ConfigRecord = buildDefaultUserConfig("standard") as unknown as ConfigRecord;
 
-/** 保存某条订阅的生成配置：开关必填，配置内容只在开启时提交 */
-export type SubscriptionConfigPatch = {
-  customConfigEnabled: boolean;
-  customConfig?: Record<string, unknown>;
-};
+function readRememberedSubscriptionId(): string {
+  try {
+    return typeof window !== "undefined" ? window.localStorage.getItem(CONFIG_TARGET_STORAGE_KEY) ?? "" : "";
+  } catch {
+    return "";
+  }
+}
+
+function saveRememberedSubscriptionId(id: string): void {
+  try {
+    if (typeof window === "undefined") return;
+    if (id) window.localStorage.setItem(CONFIG_TARGET_STORAGE_KEY, id);
+    else window.localStorage.removeItem(CONFIG_TARGET_STORAGE_KEY);
+  } catch {
+    // 隐私模式或存储受限时忽略记忆写入
+  }
+}
 
 export type ConfigPanelProps = {
   state: AppState;
   section: ConfigSection;
-  /** 正在编辑哪条订阅的生成配置；空值表示默认配置 */
+  /** 正在编辑哪条订阅的输出配置；缺省时自动定位到上次编辑或第一条订阅 */
   subscriptionId?: string;
   onSectionChange: (section: ConfigSection) => void;
-  /** 切换编辑对象；空串表示默认配置 */
+  /** 切换正在编辑的订阅 */
   onTargetChange?: (subscriptionId: string) => void;
-  onSave: (config: Record<string, unknown>) => Promise<void>;
-  onReset: () => Promise<void>;
-  /** 保存某条订阅的生成配置；不传时订阅维度下无法保存 */
-  onSaveSubscription?: (subscriptionId: string, patch: SubscriptionConfigPatch) => Promise<void>;
-  /** 用草稿试生成（只读、不抓上游）；带 subscriptionId 时按这条订阅的节点范围试生成 */
-  onPreview?: (
-    config: Record<string, unknown>,
-    options?: { subscriptionId?: string }
-  ) => Promise<ConfigPreview>;
+  /** 返回订阅列表页 */
+  onNavigateSubscriptions?: () => void;
+  /** 保存某条订阅独立的输出配置 */
+  onSaveSubscription: (subscriptionId: string, config: Record<string, unknown>) => Promise<void>;
+  /** 将某条订阅的输出配置恢复为内置默认值 */
+  onResetSubscription: (subscriptionId: string) => Promise<void>;
+  /** 用草稿按该订阅的节点范围试生成（只读、不抓上游） */
+  onPreview?: (config: Record<string, unknown>, subscriptionId: string) => Promise<ConfigPreview>;
   /** 有未保存的修改（含 JSON 语法错误）时通知上层，用于离开页面前确认 */
   onDirtyChange?: (dirty: boolean) => void;
-  /** 读取某个源的节点：链式代理里「先选源、再挑节点」要用 */
+  /** 读取某个源的节点：链式代理与规则预览用 */
   onLoadNodes?: (sourceId: string) => Promise<SourceNodesResponse>;
   /** 读取某条订阅合并后的节点：节点排序画布用；`order: "source"` 用于重置为源顺序 */
   onLoadSubscriptionNodes?: (
@@ -110,24 +125,59 @@ function parseJsonDraft(text: string): { ok: true; config: ConfigRecord } | { ok
 }
 
 /**
- * 生成配置页。
- *
- * 编辑对象是默认配置，或某条订阅自己的配置（见下方「自定义配置」开关）。两种对象共用同一套编辑器：
- * 「规则」与「高级 JSON」共用同一份草稿，只有一个保存：可视化只改自己负责的字段，其余字段原样保留；
- * JSON 写坏时不能切回可视化，也不能保存。
- *
- * 外层只负责找出编辑对象：对象变化时整个编辑器换一个实例重新挂载，草稿、JSON 文本与校验状态一并重置。
+ * 订阅输出配置编辑器：每条订阅各自维护一份独立的规则、节点排序、链式代理与基础配置。
+ * 切换订阅时通过 key 重新挂载编辑器实例，草稿、JSON 文本与校验状态一并重置。
  */
 export function ConfigPanel(props: ConfigPanelProps) {
-  const { state, subscriptionId = "", onTargetChange } = props;
-  const subscription = subscriptionId
-    ? state.subscriptions.find((item) => item.id === subscriptionId) ?? null
-    : null;
-  // 订阅已被删除：回到默认配置，页面不能停在一个不存在的编辑对象上
+  const { state, subscriptionId = "", onTargetChange, onNavigateSubscriptions } = props;
+  const subscription = React.useMemo(() => {
+    if (state.subscriptions.length === 0) return null;
+    if (subscriptionId) {
+      const exact = state.subscriptions.find((item) => item.id === subscriptionId);
+      if (exact) return exact;
+    }
+    const remembered = readRememberedSubscriptionId();
+    if (remembered) {
+      const found = state.subscriptions.find((item) => item.id === remembered);
+      if (found) return found;
+    }
+    return state.subscriptions[0];
+  }, [state.subscriptions, subscriptionId]);
+
   React.useEffect(() => {
-    if (subscriptionId && !subscription) onTargetChange?.("");
+    if (subscription) saveRememberedSubscriptionId(subscription.id);
+    // 路由指向已删除的订阅时自动纠正到现存订阅
+    if (subscriptionId && subscription && subscription.id !== subscriptionId) {
+      onTargetChange?.(subscription.id);
+    } else if (subscriptionId && !subscription) {
+      onTargetChange?.("");
+    }
   }, [subscriptionId, subscription, onTargetChange]);
-  return <ConfigEditor key={subscription?.id ?? ""} {...props} subscription={subscription} />;
+
+  if (!subscription) {
+    return (
+      <Card>
+        <CardHeader className="space-y-1">
+          <CardTitle>输出配置</CardTitle>
+          <p className="text-xs text-fg-45">每条订阅维护各自独立的规则、节点排序、链式代理与基础配置。</p>
+        </CardHeader>
+        <CardContent>
+          <EmptyState icon={<Icon icon={Settings} size="xl" />}>
+            <div className="space-y-3">
+              <p>还没有订阅。请先创建一条订阅，再编辑它的输出配置。</p>
+              {onNavigateSubscriptions ? (
+                <Button variant="secondary" size="sm" onClick={onNavigateSubscriptions}>
+                  前往订阅配置
+                </Button>
+              ) : null}
+            </div>
+          </EmptyState>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return <ConfigEditor key={subscription.id} {...props} subscription={subscription} />;
 }
 
 function ConfigEditor({
@@ -135,25 +185,17 @@ function ConfigEditor({
   section,
   subscription,
   onSectionChange,
-  onTargetChange,
-  onSave,
+  onNavigateSubscriptions,
   onSaveSubscription,
-  onReset,
+  onResetSubscription,
   onPreview,
   onDirtyChange,
   onLoadNodes,
   onLoadSubscriptionNodes,
-}: ConfigPanelProps & { subscription: SubscriptionDto | null }) {
+}: ConfigPanelProps & { subscription: SubscriptionDto }) {
   const { toast } = useToast();
-  const defaultConfig = state.config;
-  const savedCustomEnabled = subscription?.customConfigEnabled === true;
-  // 已保存的生效配置：订阅开了自定义配置就是它自己的，否则是默认配置
-  const baseline: ConfigRecord =
-    subscription && savedCustomEnabled && subscription.customConfig ? subscription.customConfig : defaultConfig;
-  /** 草稿里的「自定义配置」开关；默认配置这一侧没有开关可谈，恒为 true */
-  const settledEnabled = subscription ? savedCustomEnabled : true;
+  const baseline: ConfigRecord = subscription.config;
   const [draft, setDraft] = React.useState<ConfigRecord>(baseline);
-  const [customEnabled, setCustomEnabled] = React.useState(settledEnabled);
   const [jsonText, setJsonText] = React.useState(() => prettyJson(baseline));
   const [jsonError, setJsonError] = React.useState<string | null>(null);
   const [sectionNotice, setSectionNotice] = React.useState("");
@@ -162,41 +204,30 @@ function ConfigEditor({
   const [preview, setPreview] = React.useState<PreviewState>({ status: "idle" });
 
   const baselineRef = React.useRef(baseline);
-  const settledEnabledRef = React.useRef(settledEnabled);
   const draftRef = React.useRef(draft);
-  const customEnabledRef = React.useRef(customEnabled);
   const jsonErrorRef = React.useRef(jsonError);
   const discardOnNextBaselineRef = React.useRef(false);
 
   React.useEffect(() => {
     draftRef.current = draft;
-    customEnabledRef.current = customEnabled;
     jsonErrorRef.current = jsonError;
-  }, [draft, customEnabled, jsonError]);
+  }, [draft, jsonError]);
 
   // 上层重新拉取状态时配置是一个新对象：没有未保存的修改就跟随它，
   // 有修改就保留草稿，免得「保存源」之类的刷新把正在编辑的内容冲掉
   React.useEffect(() => {
     const previous = baselineRef.current;
-    const previousEnabled = settledEnabledRef.current;
-    if (previous === baseline && previousEnabled === settledEnabled) return;
+    if (previous === baseline) return;
     baselineRef.current = baseline;
-    settledEnabledRef.current = settledEnabled;
     const discard = discardOnNextBaselineRef.current;
     discardOnNextBaselineRef.current = false;
-    if (
-      !discard &&
-      (jsonErrorRef.current ||
-        customEnabledRef.current !== previousEnabled ||
-        isConfigChanged(draftRef.current, previous))
-    ) {
+    if (!discard && (jsonErrorRef.current || isConfigChanged(draftRef.current, previous))) {
       return;
     }
     setDraft(baseline);
-    setCustomEnabled(settledEnabled);
     setJsonText(prettyJson(baseline));
     setJsonError(null);
-  }, [baseline, settledEnabled]);
+  }, [baseline]);
 
   // 进入 JSON 子页时按当前草稿重排一遍文本（可视化里的修改要能在这里看到）
   React.useEffect(() => {
@@ -208,19 +239,16 @@ function ConfigEditor({
     if (jsonError && section !== "json") onSectionChange("json");
   }, [jsonError, section, onSectionChange]);
 
-  // 草稿里的开关与已保存的不同，只在订阅维度下才算未保存的修改
-  const enabledChanged = subscription !== null && customEnabled !== savedCustomEnabled;
-  const configChanged = enabledChanged || isConfigChanged(draft, baseline);
+  const configChanged = isConfigChanged(draft, baseline);
   const dirty = jsonError !== null || configChanged;
   React.useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
   React.useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
-  const subscriptionId = subscription?.id;
+  const subscriptionId = subscription.id;
   React.useEffect(() => {
-    // 跟随默认配置时没有可试生成的草稿，上一份校验结果一并清掉
-    if (!onPreview || jsonError || !customEnabled) {
+    if (!onPreview || jsonError) {
       setPreview({ status: "idle" });
       return;
     }
@@ -232,7 +260,7 @@ function ConfigEditor({
         : { status: "loading" }
     );
     const timer = setTimeout(() => {
-      onPreview(draft, subscriptionId ? { subscriptionId } : undefined).then(
+      onPreview(draft, subscriptionId).then(
         (data) => {
           if (!cancelled) setPreview({ status: "ready", data });
         },
@@ -247,7 +275,7 @@ function ConfigEditor({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [draft, jsonError, onPreview, customEnabled, subscriptionId]);
+  }, [draft, jsonError, onPreview, subscriptionId]);
 
   const applyVisual = React.useCallback((next: ConfigRecord) => {
     setDraft(reconcileWithBaseline(next, baselineRef.current));
@@ -283,49 +311,11 @@ function ConfigEditor({
     onSectionChange(next);
   };
 
-  /** 切换编辑对象：当前草稿有修改时先确认放弃，确认后由外层换一个编辑器实例 */
-  const handleTargetSelect = async (value: string) => {
-    const nextId = value === DEFAULT_CONFIG_TARGET ? "" : value;
-    if (nextId === (subscription?.id ?? "")) return;
-    if (dirty) {
-      const confirmed = await confirmDialog({
-        title: "放弃未保存的配置修改？",
-        description: "切换编辑对象会丢弃当前还没保存的修改。",
-        confirmText: "放弃并切换",
-        cancelText: "留在本页",
-        variant: "warning",
-      });
-      if (!confirmed) return;
-    }
-    onTargetChange?.(nextId);
-  };
-
-  const handleCustomToggle = async (checked: boolean) => {
-    if (checked) {
-      // 重新打开时恢复已保存的那份，关掉再打开不该丢掉内容；从没开过的订阅复制一份当前的默认配置
-      replaceDraft(savedCustomEnabled && subscription?.customConfig ? subscription.customConfig : { ...defaultConfig });
-      setCustomEnabled(true);
-      return;
-    }
-    if (savedCustomEnabled) {
-      const confirmed = await confirmDialog({
-        title: "关闭自定义配置？",
-        description:
-          "保存后这条订阅会改用默认配置，已保存的自定义配置会被删除；之后再打开会重新复制一份默认配置。",
-        confirmText: "关闭自定义配置",
-        variant: "warning",
-      });
-      if (!confirmed) return;
-    }
-    setCustomEnabled(false);
-    setJsonError(null);
-  };
-
   const handleSave = async () => {
-    if (jsonError || saving || (subscription && !onSaveSubscription)) return;
+    if (jsonError || saving) return;
     if (preview.status === "error") {
       const confirmed = await confirmDialog({
-        title: "生成校验未通过，仍要保存？",
+        title: "输出校验未通过，仍要保存？",
         description: `${preview.message}\n\n保存后订阅会继续使用上一次成功生成的结果，直到配置修正。`,
         confirmText: "仍然保存",
         variant: "warning",
@@ -334,20 +324,12 @@ function ConfigEditor({
     }
     setSaving(true);
     try {
-      if (subscription) {
-        await onSaveSubscription?.(subscription.id, {
-          customConfigEnabled: customEnabled,
-          ...(customEnabled ? { customConfig: draft } : {}),
-        });
-        if (customEnabled) {
-          toast({ variant: "success", title: "已保存自定义配置", description: "只有这条订阅按新配置生成，下次被拉取时生效。" });
-        } else {
-          toast({ variant: "success", title: "已改用默认配置", description: "这条订阅下次被拉取时按默认配置生成。" });
-        }
-      } else {
-        await onSave(draft);
-        toast({ variant: "success", title: "已保存配置", description: "订阅下次被拉取时按新配置重新生成。" });
-      }
+      await onSaveSubscription(subscription.id, draft);
+      toast({
+        variant: "success",
+        title: "已保存配置",
+        description: `「${subscription.name}」下次被拉取时按新配置重新生成。`,
+      });
     } catch (err) {
       toast({
         variant: "destructive",
@@ -368,13 +350,12 @@ function ConfigEditor({
     });
     if (!confirmed) return;
     replaceDraft(baseline);
-    setCustomEnabled(settledEnabled);
   };
 
   const handleReset = async () => {
     const confirmed = await confirmDialog({
-      title: "恢复默认配置？",
-      description: `${dirty ? "当前未保存的修改会被丢弃，" : ""}已保存的配置会被删除并恢复为默认值：自定义规则、规则集、分流组开关与顺序调整都会清空。此操作不可撤销。`,
+      title: "恢复内置默认配置？",
+      description: `${dirty ? "当前未保存的修改会被丢弃，" : ""}「${subscription.name}」的自定义规则、规则集、节点排序、链式代理与基础配置都会重置为源无关的内置默认值。此操作不可撤销。`,
       confirmText: "恢复默认",
       variant: "destructive",
     });
@@ -382,8 +363,8 @@ function ConfigEditor({
     setResetting(true);
     discardOnNextBaselineRef.current = true;
     try {
-      await onReset();
-      toast({ variant: "success", title: "已恢复默认配置" });
+      await onResetSubscription(subscription.id);
+      toast({ variant: "success", title: "已恢复内置默认配置" });
     } catch (err) {
       discardOnNextBaselineRef.current = false;
       toast({
@@ -396,44 +377,29 @@ function ConfigEditor({
     }
   };
 
-  /** 订阅维度下「重新加载默认配置」：把草稿换成默认配置的副本，仍然要点保存才生效 */
-  const handleReloadDefault = async () => {
-    const confirmed = await confirmDialog({
-      title: "用默认配置覆盖当前配置？",
-      description: "草稿会变成默认配置的副本，需要点保存才生效。保存后这条订阅仍然使用自定义配置，不会跟随默认配置的后续修改。",
-      confirmText: "覆盖为默认配置",
-      variant: "warning",
-    });
-    if (!confirmed) return;
-    replaceDraft({ ...defaultConfig });
-  };
+  const isBuiltinDefault = React.useMemo(
+    () => !isConfigChanged(baseline, BUILTIN_DEFAULT_CONFIG),
+    [baseline]
+  );
 
-  const currentTargetValue = subscription?.id ?? DEFAULT_CONFIG_TARGET;
-  const canSave = subscription ? Boolean(onSaveSubscription) : true;
+  /** 当前订阅实际绑定的启用源：用于规则页分流组成员预览 */
+  const subscriptionSources = React.useMemo<SourceDto[]>(() => {
+    const enabled = state.sources.filter((source) => source.enabled);
+    if (subscription.sourceMode === "all") return enabled;
+    const byId = new Map(enabled.map((source) => [source.id, source]));
+    return subscription.sourceIds
+      .map((id) => byId.get(id))
+      .filter((source): source is SourceDto => Boolean(source));
+  }, [state.sources, subscription.sourceMode, subscription.sourceIds]);
+
   const statusText = [
-    subscription
-      ? customEnabled !== savedCustomEnabled
-        ? customEnabled
-          ? "保存后启用自定义配置"
-          : "保存后改用默认配置"
-        : customEnabled
-          ? "当前使用自定义配置"
-          : "当前使用默认配置"
-      : state.configIsDefault
-        ? "尚未修改，等于内置默认值"
-        : "已保存过修改",
+    isBuiltinDefault ? "当前等于内置默认配置" : "已保存独立配置",
     configChanged ? "有未保存的修改" : "",
   ]
     .filter(Boolean)
     .join(" · ");
   const saveBarText =
-    jsonError !== null
-      ? "JSON 有语法错误，修正后才能保存"
-      : subscription && !customEnabled && savedCustomEnabled
-        ? "保存后这条订阅改用默认配置"
-        : subscription && customEnabled && !savedCustomEnabled
-          ? "保存后这条订阅启用自定义配置"
-          : "有未保存的修改";
+    jsonError !== null ? "JSON 有语法错误，修正后才能保存" : "有未保存的修改";
 
   // 预览里的逐条链状态：还没跑完第一次校验、或校验直接失败时没有这层数据
   const previewChains =
@@ -443,49 +409,44 @@ function ConfigEditor({
   const sectionOptions = SECTION_OPTIONS.map((option) =>
     option.id === "chains" && chainCount > 0 ? { ...option, badge: chainCount } : option
   );
-  /** 节点排序画布：订阅维度下只铺这一条订阅的节点，数组保持稳定引用，避免每次渲染都重跑选择同步 */
-  const nodeSubscriptions = React.useMemo(
-    () => (subscription ? [subscription] : state.subscriptions),
-    [subscription, state.subscriptions]
-  );
 
   return (
     <div className="space-y-4 sm:space-y-6">
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
           <div className="space-y-1">
-            <CardTitle>{subscription ? `「${subscription.name}」的生成配置` : "默认配置"}</CardTitle>
+            {onNavigateSubscriptions ? (
+              <div className="pb-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={onNavigateSubscriptions}
+                  className="-ml-2.5 text-fg-60 hover:text-fg"
+                >
+                  <Icon icon={ArrowLeft} />
+                  返回订阅列表
+                </Button>
+              </div>
+            ) : null}
+            <CardTitle>{`「${subscription.name}」的输出配置`}</CardTitle>
             <p className="text-xs text-fg-45">{statusText}</p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            {subscription ? (
-              customEnabled ? (
-                <Button
-                  variant="ghost"
-                  onClick={() => void handleReloadDefault()}
-                  disabled={saving || resetting || (!jsonError && !isConfigChanged(draft, defaultConfig))}
-                  className="flex-1 sm:flex-none"
-                >
-                  <Icon icon={RotateCcw} />
-                  重新加载默认配置
-                </Button>
-              ) : null
-            ) : (
-              <Button
-                variant="ghost"
-                onClick={() => void handleReset()}
-                disabled={saving || resetting || (state.configIsDefault && !dirty)}
-                className="flex-1 sm:flex-none"
-              >
-                <Icon icon={RotateCcw} />
-                恢复默认
-              </Button>
-            )}
+            <Button
+              variant="ghost"
+              onClick={() => void handleReset()}
+              disabled={saving || resetting || (isBuiltinDefault && !dirty)}
+              className="flex-1 sm:flex-none"
+            >
+              <Icon icon={RotateCcw} />
+              恢复内置默认
+            </Button>
             <LoadingButton
               onClick={() => void handleSave()}
               loading={saving}
               loadingLabel="保存中…"
-              disabled={!dirty || jsonError !== null || resetting || !canSave}
+              disabled={!dirty || jsonError !== null || resetting}
               className="flex-1 sm:flex-none"
             >
               <Icon icon={Save} />
@@ -494,168 +455,109 @@ function ConfigEditor({
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between lg:gap-6">
-            <div className="w-full max-w-sm space-y-1.5">
-              <p className="text-sm font-medium text-fg-80">配置对象</p>
-              <Select
-                value={currentTargetValue}
-                onValueChange={(value) => void handleTargetSelect(value)}
-                disabled={!onTargetChange || saving || resetting || state.subscriptions.length === 0}
-              >
-                <SelectTrigger className="w-full" aria-label="配置对象">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={DEFAULT_CONFIG_TARGET}>默认配置</SelectItem>
-                  {state.subscriptions.map((item) => (
-                    <SelectItem key={item.id} value={item.id}>
-                      {item.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="min-w-0 flex-1">
-              {subscription ? (
-                <SwitchField
-                  checked={customEnabled}
-                  onCheckedChange={(checked) => void handleCustomToggle(checked)}
-                  disabled={saving || resetting}
-                  label="自定义配置"
-                  description={
-                    customEnabled
-                      ? "这条订阅按它自己的配置生成，修改只影响它，也不再跟随默认配置的变化。"
-                      : "打开后可以为这条订阅单独设置规则、节点排序、链式代理与基础配置；打开时会复制一份当前的默认配置。"
-                  }
-                />
-              ) : (
-                <p className="text-xs leading-relaxed text-fg-45">
-                  {state.subscriptions.length === 0
-                    ? "还没有订阅。创建后默认都按这份配置生成，也可以在订阅卡片上单独打开自定义配置。"
-                    : "没有打开自定义配置的订阅都按这份配置生成。"}
-                </p>
-              )}
-            </div>
+          {/* 分区切换与输出校验放同一行：切换的同时就能看到这份草稿能不能生成 */}
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between lg:gap-6">
+            <SegmentedControl
+              label="输出配置分区"
+              layoutGroupId="config-sections"
+              options={sectionOptions}
+              activeId={activeSection}
+              onSelect={selectSection}
+              className="self-start"
+            />
+            {sectionNotice ? (
+              <p className="text-xs text-danger-note-fg" role="alert">
+                {sectionNotice}
+              </p>
+            ) : null}
+            {onPreview && !sectionNotice ? <PreviewStatusLine preview={preview} /> : null}
           </div>
 
-          {!customEnabled ? (
-            <EmptyState icon={<Icon icon={Settings} size="xl" />}>
-              这条订阅正在使用默认配置，修改默认配置会一并影响它。打开「自定义配置」后可以为它单独设置。
-            </EmptyState>
-          ) : (
-            <>
-              {/* 分区切换与生成校验放同一行：切换的同时就能看到这份草稿能不能生成 */}
-              <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between lg:gap-6">
-                <SegmentedControl
-                  label="生成配置分区"
-                  layoutGroupId="config-sections"
-                  options={sectionOptions}
-                  activeId={activeSection}
-                  onSelect={selectSection}
-                  className="self-start"
-                />
-                {sectionNotice ? (
-                  <p className="text-xs text-danger-note-fg" role="alert">
-                    {sectionNotice}
-                  </p>
-                ) : null}
-                {onPreview && !sectionNotice ? <PreviewStatusLine preview={preview} /> : null}
-              </div>
-
-              {/* 子页切换与顶层切页同一套入场：只淡入，按分区重新挂载 */}
-              <div
-                key={activeSection}
-                role="tabpanel"
-                aria-label={SECTION_LABELS[activeSection]}
-                className="animate-page-in space-y-4 sm:space-y-6"
-              >
-                {activeSection === "rules" ? (
-                  <ConfigRulesSection
-                    config={draft}
-                    sources={state.sources}
-                    onLoadNodes={onLoadNodes}
-                    onChange={applyVisual}
+          {/* 子页切换与顶层切页同一套入场：只淡入，按分区重新挂载 */}
+          <div
+            key={activeSection}
+            role="tabpanel"
+            aria-label={SECTION_LABELS[activeSection]}
+            className="animate-page-in space-y-4 sm:space-y-6"
+          >
+            {activeSection === "rules" ? (
+              <ConfigRulesSection
+                config={draft}
+                sources={subscriptionSources}
+                onLoadNodes={onLoadNodes}
+                onChange={applyVisual}
+              />
+            ) : null}
+            {activeSection === "nodes" ? (
+              <ConfigNodesSection
+                config={draft}
+                subscription={subscription}
+                onLoadSubscriptionNodes={onLoadSubscriptionNodes}
+                onChange={applyVisual}
+              />
+            ) : null}
+            {activeSection === "chains" ? (
+              <ConfigChainsSection
+                config={draft}
+                sources={state.sources}
+                previewChains={previewChains}
+                onLoadNodes={onLoadNodes}
+                onChange={applyVisual}
+              />
+            ) : null}
+            {activeSection === "base" ? (
+              <ConfigBaseSection
+                config={draft}
+                previewError={preview.status === "error" ? preview.message : null}
+                onChange={applyVisual}
+              />
+            ) : null}
+            {activeSection === "json" ? (
+              <Card>
+                <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                  <div className="space-y-1">
+                    <CardTitle>高级 JSON</CardTitle>
+                    <p className="text-xs leading-relaxed text-fg-45">
+                      与「规则」「节点排序」「链式代理」「基础和 DNS」共用同一份草稿：日常配置无需修改这里，仅用于查看原始 JSON 或调整暂未提供界面的字段。JSON 写坏时不能切回可视化，也不能保存。
+                    </p>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setJsonText(prettyJson(draft))}
+                    disabled={jsonError !== null}
+                    className="shrink-0 self-end sm:self-auto"
+                  >
+                    <Icon icon={Braces} />
+                    格式化
+                  </Button>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {/* 窄屏降低最小高度：320px 以上的编辑器在手机上会占满两屏 */}
+                  <Textarea
+                    value={jsonText}
+                    onChange={(event) => handleJsonChange(event.target.value)}
+                    className="min-h-[240px] resize-y font-mono text-xs sm:min-h-[420px]"
+                    spellCheck={false}
+                    aria-label="输出配置 JSON"
+                    aria-invalid={jsonError !== null}
+                    aria-describedby={jsonError ? "config-json-error" : undefined}
                   />
-                ) : null}
-                {activeSection === "nodes" ? (
-                  <ConfigNodesSection
-                    config={draft}
-                    subscriptions={nodeSubscriptions}
-                    fixedSubscriptionId={subscription?.id}
-                    onLoadSubscriptionNodes={onLoadSubscriptionNodes}
-                    onChange={applyVisual}
-                  />
-                ) : null}
-                {activeSection === "chains" ? (
-                  <ConfigChainsSection
-                    config={draft}
-                    sources={state.sources}
-                    previewChains={previewChains}
-                    subscriptionChainIds={subscription?.chainIds}
-                    onLoadNodes={onLoadNodes}
-                    onChange={applyVisual}
-                  />
-                ) : null}
-                {activeSection === "base" ? (
-                  <ConfigBaseSection
-                    config={draft}
-                    previewError={preview.status === "error" ? preview.message : null}
-                    onChange={applyVisual}
-                  />
-                ) : null}
-                {activeSection === "json" ? (
-                  <Card>
-                    <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-                      <div className="space-y-1">
-                        <CardTitle>高级 JSON</CardTitle>
-                        <p className="text-xs leading-relaxed text-fg-45">
-                          与「规则」「节点排序」「链式代理」「基础和 DNS」共用同一份草稿：日常配置无需修改这里，仅用于查看原始 JSON 或调整暂未提供界面的字段。JSON 写坏时不能切回可视化，也不能保存。
-                        </p>
-                      </div>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => setJsonText(prettyJson(draft))}
-                        disabled={jsonError !== null}
-                        className="shrink-0 self-end sm:self-auto"
-                      >
-                        <Icon icon={Braces} />
-                        格式化
-                      </Button>
-                    </CardHeader>
-                    <CardContent className="space-y-3">
-                      {/* 窄屏降低最小高度：320px 以上的编辑器在手机上会占满两屏 */}
-                      <Textarea
-                        value={jsonText}
-                        onChange={(event) => handleJsonChange(event.target.value)}
-                        className="min-h-[240px] resize-y font-mono text-xs sm:min-h-[420px]"
-                        spellCheck={false}
-                        aria-label="生成配置 JSON"
-                        aria-invalid={jsonError !== null}
-                        aria-describedby={jsonError ? "config-json-error" : undefined}
-                      />
-                      {jsonError ? (
-                        <p id="config-json-error" className="text-sm text-danger-note-fg" role="alert">
-                          {jsonError}
-                        </p>
-                      ) : null}
-                    </CardContent>
-                  </Card>
-                ) : null}
-              </div>
-            </>
-          )}
+                  {jsonError ? (
+                    <p id="config-json-error" className="text-sm text-danger-note-fg" role="alert">
+                      {jsonError}
+                    </p>
+                  ) : null}
+                </CardContent>
+              </Card>
+            ) : null}
+          </div>
         </CardContent>
       </Card>
 
       {/* 保存条是 fixed 的：留出等高空白，最后一张卡不会被它挡住 */}
       {dirty ? <div aria-hidden="true" className="h-16" /> : null}
 
-      {/*
-        未保存时才挂载的保存条：规则列表很长，滚到中间改完不必再回到顶部保存。
-        常驻覆盖层的约定同吸顶工具条——不用 translate / transition，只跑只驱动 opacity 的入场关键帧，
-        表面用不透明 bg-header；移动端坐在底部 tab 栏之上。
-      */}
       {dirty ? (
         <div
           data-config-save-bar="true"
@@ -675,7 +577,7 @@ function ConfigEditor({
                 onClick={() => void handleSave()}
                 loading={saving}
                 loadingLabel="保存中…"
-                disabled={jsonError !== null || resetting || !canSave}
+                disabled={jsonError !== null || resetting}
               >
                 <Icon icon={Save} />
                 保存
@@ -694,7 +596,7 @@ function PreviewStatusLine({ preview }: { preview: PreviewState }) {
     return (
       <p className="flex items-start gap-1.5 text-xs text-danger-note-fg" role="alert">
         <Icon icon={TriangleAlert} size="sm" className="mt-px shrink-0" />
-        <span>生成校验未通过：{preview.message}</span>
+        <span>输出校验未通过：{preview.message}</span>
       </p>
     );
   }
@@ -709,7 +611,7 @@ function PreviewStatusLine({ preview }: { preview: PreviewState }) {
         className={loading ? "animate-spin" : "animate-icon-pop text-success-note-fg"}
       />
       <span className="font-medium text-fg-70">
-        {loading ? (data ? "正在重新校验…" : "正在按草稿试生成…") : "生成校验通过"}
+        {loading ? (data ? "正在重新校验…" : "正在按草稿校验…") : "输出校验通过"}
       </span>
       {data ? (
         <>
