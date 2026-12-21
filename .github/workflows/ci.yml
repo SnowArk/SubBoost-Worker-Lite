@@ -3,10 +3,15 @@ name: CI
 on:
   workflow_dispatch:
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
   push:
     branches:
       - main
-      - dev
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
 
 # 同一分支的新提交取消旧任务，避免排队浪费 CI 额度
 concurrency:
