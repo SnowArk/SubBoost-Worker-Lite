@@ -246,6 +246,7 @@ export function SourcesPanel({
   const [drawerTab, setDrawerTab] = React.useState<DrawerTab>("connection");
   const [draft, setDraft] = React.useState<Draft>(emptyDraft());
   const [initialDraftSnapshot, setInitialDraftSnapshot] = React.useState<string>("");
+  const initialRenamesRef = React.useRef<string>("{}");
   const [urlRevealed, setUrlRevealed] = React.useState(false);
   const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
   const [saving, setSaving] = React.useState(false);
@@ -282,6 +283,7 @@ export function SourcesPanel({
       const nextDraft = toDraft(source);
       setDraft(nextDraft);
       setInitialDraftSnapshot(JSON.stringify(nextDraft));
+      initialRenamesRef.current = JSON.stringify(nextDraft.nodeRenames);
       setUrlRevealed(false);
       setEditingIndex(state.sources.findIndex((item) => item.id === source.id));
       setDrawerTab(tab);
@@ -373,7 +375,18 @@ export function SourcesPanel({
       setFilteredNodesState({ loading: true, data: null, error: "" });
       onLoadNodes(draft.id).then(
         (data) => {
-          if (!cancelled) setFilteredNodesState({ loading: false, data, error: "" });
+          if (!cancelled) {
+            setFilteredNodesState({ loading: false, data, error: "" });
+            const canonicalRenames = data.source.nodeRenames ?? {};
+            const canonicalJson = JSON.stringify(canonicalRenames);
+            if (canonicalJson !== initialRenamesRef.current) {
+              setDraft((current) => {
+                if (current.id !== data.source.id) return current;
+                if (JSON.stringify(current.nodeRenames) !== initialRenamesRef.current) return current;
+                return { ...current, nodeRenames: { ...canonicalRenames } };
+              });
+            }
+          }
         },
         (err: unknown) => {
           if (!cancelled) {
@@ -398,6 +411,7 @@ export function SourcesPanel({
     const nextDraft = emptyDraft();
     setDraft(nextDraft);
     setInitialDraftSnapshot(JSON.stringify(nextDraft));
+    initialRenamesRef.current = JSON.stringify(nextDraft.nodeRenames);
     setUrlRevealed(true);
     setEditingIndex(null);
     setDrawerTab("connection");

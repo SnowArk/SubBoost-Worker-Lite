@@ -10,6 +10,8 @@ import {
   Sparkles,
 } from "lucide-react";
 import { resolveNodeNameFilter } from "@subboost/core/subscription/node-name-filter";
+import { NODE_ORDER_ENTRY_SEPARATOR } from "@subboost/core/subscription/node-order";
+import { infoNodeKeyCore } from "@subboost/core/subscription/info-node-name";
 import type { ParsedNode } from "@subboost/core/types/node";
 import { Badge } from "@subboost/ui/components/ui/badge";
 import { Button } from "@subboost/ui/components/ui/button";
@@ -167,7 +169,12 @@ export function ConfigNodesSection({
   const loadedNodes = React.useMemo(() => response?.nodes ?? [], [response]);
   // 画布身份不等于内容指纹：监控信息节点指纹相同，一台服务器一张卡（见 canvasNodeId）
   const loadedRefs = React.useMemo(
-    () => loadedNodes.map((node) => ({ id: canvasNodeId(node), key: node.key })),
+    () =>
+      loadedNodes.map((node) => ({
+        id: canvasNodeId(node),
+        key: node.key,
+        ...(node.legacyKey ? { legacyKey: node.legacyKey } : {}),
+      })),
     [loadedNodes]
   );
   const loadedSignature = loadedRefs.map((ref) => ref.id).join(",");
@@ -220,9 +227,44 @@ export function ConfigNodesSection({
     }
   }, [displayNodes, nodeFilter]);
 
+  const normalizedDisabledInfoMap = React.useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const item of disabledEntries) {
+      const separator = item.lastIndexOf(NODE_ORDER_ENTRY_SEPARATOR);
+      if (separator <= 0) continue;
+      const core = infoNodeKeyCore(item.slice(0, separator));
+      const keyPart = item.slice(separator + 1);
+      if (!core || !keyPart) continue;
+      const normalized = `${core}${NODE_ORDER_ENTRY_SEPARATOR}${keyPart}`;
+      const list = map.get(normalized);
+      if (list) list.push(item);
+      else map.set(normalized, [item]);
+    }
+    return map;
+  }, [disabledEntries]);
+
+  const removeDisabledEntriesForNode = React.useCallback(
+    (next: Set<string>, node: CanvasNodeSummary) => {
+      const id = canvasNodeId(node);
+      next.delete(id);
+      next.delete(node.key);
+      if (node.legacyKey) next.delete(node.legacyKey);
+      for (const raw of normalizedDisabledInfoMap.get(id) ?? []) next.delete(raw);
+    },
+    [normalizedDisabledInfoMap]
+  );
+
   const isManuallyDisabled = React.useCallback(
-    (node: CanvasNodeSummary) => disabledSet.has(canvasNodeId(node)) || disabledSet.has(node.key),
-    [disabledSet]
+    (node: CanvasNodeSummary) => {
+      const id = canvasNodeId(node);
+      return (
+        disabledSet.has(id) ||
+        disabledSet.has(node.key) ||
+        (Boolean(node.legacyKey) && disabledSet.has(node.legacyKey!)) ||
+        normalizedDisabledInfoMap.has(id)
+      );
+    },
+    [disabledSet, normalizedDisabledInfoMap]
   );
 
   const isNodeEffectiveEnabled = React.useCallback(
@@ -279,14 +321,13 @@ export function ConfigNodesSection({
       const id = canvasNodeId(node);
       updateDisabledSet((next) => {
         if (checked) {
-          next.delete(id);
-          next.delete(node.key);
+          removeDisabledEntriesForNode(next, node);
         } else {
           next.add(id);
         }
       });
     },
-    [updateDisabledSet]
+    [updateDisabledSet, removeDisabledEntriesForNode]
   );
 
   const handleEnableOnlyMatched = () => {
@@ -295,8 +336,7 @@ export function ConfigNodesSection({
       for (const node of displayNodes) {
         const id = canvasNodeId(node);
         if (matchedIds.has(id)) {
-          next.delete(id);
-          next.delete(node.key);
+          removeDisabledEntriesForNode(next, node);
         } else {
           next.add(id);
         }
@@ -309,8 +349,7 @@ export function ConfigNodesSection({
       for (const node of queryMatchedNodes) {
         const id = canvasNodeId(node);
         if (enabled) {
-          next.delete(id);
-          next.delete(node.key);
+          removeDisabledEntriesForNode(next, node);
         } else {
           next.add(id);
         }
@@ -321,8 +360,7 @@ export function ConfigNodesSection({
   const handleEnableAll = () => {
     updateDisabledSet((next) => {
       for (const node of displayNodes) {
-        next.delete(canvasNodeId(node));
-        next.delete(node.key);
+        removeDisabledEntriesForNode(next, node);
       }
     });
   };
@@ -363,9 +401,13 @@ export function ConfigNodesSection({
   };
 
   const handleReset = async () => {
-    // 旧格式的纯指纹条目在画布上表现为「该指纹对应的卡片」，同样算已显示
+    // 旧格式的纯指纹条目以及 Reality 旧指纹条目在画布上均对应已有卡片，不计入隐藏条目
     const loadedEntries = new Set(loadedRefs.map((ref) => ref.id));
-    const loadedKeys = new Set(loadedRefs.map((ref) => ref.key));
+    const loadedKeys = new Set<string>();
+    for (const ref of loadedRefs) {
+      loadedKeys.add(ref.key);
+      if (ref.legacyKey) loadedKeys.add(ref.legacyKey);
+    }
     const hiddenSaved = savedOrder.filter(
       (entry) => !loadedEntries.has(entry) && !loadedKeys.has(entry)
     ).length;

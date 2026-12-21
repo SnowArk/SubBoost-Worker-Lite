@@ -163,10 +163,15 @@ export type SourceInput = {
 export type NodeSummary = {
   key: string;
   /**
-   * 改名表的键：普通节点等于 `key`，监控信息节点是「原名 + 指纹」。
-   * 信息节点指纹相同，用 `key` 改名会一次改掉整源所有服务器；编辑器必须用这个字段。
+   * 改名表的键：普通节点等于 `key`，监控节点是 `monitor:<服务器 id>`，
+   * 其他信息节点是归一化名称主体加指纹。信息节点指纹可能相同，编辑器必须使用该字段。
    */
   renameKey?: string;
+  /**
+   * 升级前的旧指纹（将 Reality 轮换握手字段计入内容）。
+   * 仅在带 Reality 或 xhttp 结构且新旧指纹不同时存在，用于识别历史改名、排序、停用与链引用。
+   */
+  legacyKey?: string;
   name: string;
   originName: string;
   type: string;

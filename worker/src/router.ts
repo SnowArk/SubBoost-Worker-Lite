@@ -47,7 +47,14 @@ import {
 } from "./pipeline";
 import { buildDashboardStats } from "./dashboard";
 import { ensureIpCountryReady } from "@subboost/core/geo/ip-country";
-import { collectNodeSummaries, countRenamedNodes, getResolvedNodeName, resolveNodeNames, sanitizeNodeRenames } from "./node-renames";
+import {
+  canonicalizeNodeRenames,
+  collectNodeSummaries,
+  countRenamedNodes,
+  getResolvedNodeName,
+  resolveNodeNames,
+  sanitizeNodeRenames,
+} from "./node-renames";
 import { monitorServerIdOf } from "@subboost/core/subscription/node-order";
 import { monitorNameCore } from "@subboost/core/subscription/info-node-name";
 import { validateNodeNameTemplate } from "@subboost/core/node-name-template";
@@ -957,6 +964,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     const outputNodes = useRaw ? rawNodes : filterResult.effectiveNodes;
 
     await ensureIpCountryReady();
+    // 按当前源的完整快照将历史改名键迁移为稳定键，编辑框按稳定键读取才不会显示空
+    const renames = canonicalizeNodeRenames(rawNodes, source.nodeRenames);
     return json({
       source: {
         id: source.id,
@@ -964,7 +973,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
         kind: source.kind,
         enabled: source.enabled,
         refreshEnabled: source.refreshEnabled ?? source.enabled,
-        nodeRenames: source.nodeRenames ?? {},
+        nodeRenames: renames ?? {},
         nodeNameTemplate: source.nodeNameTemplate ?? "",
         ...(source.nodeNameFilter ? { nodeNameFilter: source.nodeNameFilter } : {}),
       },
@@ -972,8 +981,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       nodeCount: outputNodes.length,
       rawNodeCount: filterResult.rawCount,
       excludedCount: filterResult.excludedCount,
-      renamedCount: countRenamedNodes(outputNodes, source.nodeRenames, source.nodeNameTemplate, source.name),
-      nodes: collectNodeSummaries(outputNodes, source.nodeRenames, source.nodeNameTemplate, source.name),
+      renamedCount: countRenamedNodes(outputNodes, renames, source.nodeNameTemplate, source.name),
+      nodes: collectNodeSummaries(outputNodes, renames, source.nodeNameTemplate, source.name),
       parseErrors,
     });
   }

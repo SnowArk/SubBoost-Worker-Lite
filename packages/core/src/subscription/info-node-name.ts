@@ -77,3 +77,34 @@ export function monitorNameCore(name: string): string {
   const index = trimmed.indexOf("｜");
   return (index >= 0 ? trimmed.slice(0, index) : trimmed).trim();
 }
+
+/** 流量比值（`67.7G/250G` / `111.52GB/300GB`）：先整体去掉，避免留下孤立的 `/` */
+const TRAFFIC_RATIO_RE =
+  /\d+(?:\.\d+)?\s*(?:[KMGTP]i?B|[BKMGTPE])\s*\/\s*\d+(?:\.\d+)?\s*(?:[KMGTP]i?B|[BKMGTPE])(?![A-Za-z])/gi;
+/** 单独的流量数字（`111.52GB` / `300G` / `800M`）：不匹配 `01` 这类序号 */
+const TRAFFIC_AMOUNT_TOKEN_RE = /\d+(?:\.\d+)?\s*(?:[KMGTP]i?B|[BKMGTPE])(?![A-Za-z])/gi;
+/** 使用率（`45%`） */
+const TRAFFIC_PERCENT_RE = /\d+(?:\.\d+)?\s*%/g;
+/** 剩余天数（`343D` / `12天` / `3日`） */
+const REMAINING_DAYS_RE = /\d+\s*(?:天|日|[Dd])(?![A-Za-z])/g;
+
+/**
+ * 信息节点名称的稳定主体，用作改名键与排序条目里的名称部分。
+ *
+ * 第三方订阅的信息节点或带流量的节点，名称里会包含每次刷新都会变化的流量数值与剩余天数。
+ * 这里去掉动态数值后保留稳定主体；如果全部内容都被去掉，则退回名称主体或原字符串。
+ */
+export function infoNodeKeyCore(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "";
+  const body = monitorNameCore(trimmed);
+  const cleaned = body
+    .replace(TRAFFIC_RATIO_RE, " ")
+    .replace(TRAFFIC_AMOUNT_TOKEN_RE, " ")
+    .replace(TRAFFIC_PERCENT_RE, " ")
+    .replace(REMAINING_DAYS_RE, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s|｜/:：,，·.\-_]+|[\s|｜/:：,，·.\-_]+$/g, "")
+    .trim();
+  return cleaned || body || trimmed;
+}

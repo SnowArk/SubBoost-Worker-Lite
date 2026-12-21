@@ -104,6 +104,18 @@ export function ChainNodePicker({
   const nodes = state.data.nodes;
   const visible = nodes.filter((node) => matchesQuery(node, normalizedQuery));
   const shown = visible.slice(0, limit);
+  const findMatchedRef = (node: NodeSummary): ChainNodeRef | undefined =>
+    selectedRefs.find(
+      (ref) =>
+        ref.nodeKey === node.key ||
+        (Boolean(node.legacyKey) && ref.nodeKey === node.legacyKey) ||
+        sameChainNode(ref, {
+          sourceId: nodeSource.id,
+          nodeKey: node.key,
+          nodeName: node.originName,
+        })
+    );
+  const selectedCount = nodes.reduce((count, node) => count + (findMatchedRef(node) ? 1 : 0), 0);
 
   return (
     <div className="space-y-2">
@@ -115,7 +127,7 @@ export function ChainNodePicker({
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-2xs text-fg-45">
-          {`共 ${nodes.length} 个节点 · 已选 ${selectedRefs.length} 个`}
+          {`共 ${nodes.length} 个节点 · 已选 ${selectedCount} 个`}
           {state.data.nodeCount > nodes.length ? `（仅列出前 ${nodes.length} 个）` : ""}
         </p>
         {nodes.length > 6 ? (
@@ -146,13 +158,8 @@ export function ChainNodePicker({
         // 选中态只改颜色，不位移：列表在滚动容器里，位移会让文字发虚
         <ul className="max-h-56 space-y-1 overflow-y-auto pr-1">
           {shown.map((node) => {
-            const checked = selectedRefs.some((ref) =>
-              sameChainNode(ref, {
-                sourceId: nodeSource.id,
-                nodeKey: node.key,
-                nodeName: node.originName,
-              })
-            );
+            const matchedRef = findMatchedRef(node);
+            const checked = Boolean(matchedRef);
             return (
               <li key={node.key}>
                 <button
@@ -160,7 +167,11 @@ export function ChainNodePicker({
                   disabled={disabled}
                   aria-pressed={checked}
                   onClick={() =>
-                    onToggle({ sourceId: nodeSource.id, nodeKey: node.key, nodeName: node.originName })
+                    onToggle(
+                      matchedRef
+                        ? matchedRef
+                        : { sourceId: nodeSource.id, nodeKey: node.key, nodeName: node.originName }
+                    )
                   }
                   className={cn(
                     "flex w-full items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs transition-[border-color,background-color] duration-200",

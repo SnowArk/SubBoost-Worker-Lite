@@ -1,4 +1,4 @@
-import { nodeRenameKey } from "../node-rename-key";
+import { legacyNodeRenameKey, nodeRenameKey } from "../node-rename-key";
 import type { ChainNodeRef, ProxyChain, ProxyGroupGroupType } from "../types/config";
 import { isProxyGroupGroupType } from "../types/config";
 import type { ParsedNode } from "../types/node";
@@ -100,26 +100,31 @@ export function resolveChainNodes(
   getNodeKey: (node: ParsedNode) => string = nodeRenameKey
 ): ChainNodeSelection {
   const byRef = new Map<string, ParsedNode[]>();
+  const byLegacyRef = new Map<string, ParsedNode[]>();
   const byName = new Map<string, ParsedNode[]>();
+  const index = (map: Map<string, ParsedNode[]>, indexKey: string, node: ParsedNode) => {
+    const list = map.get(indexKey);
+    if (list) list.push(node);
+    else map.set(indexKey, [node]);
+  };
   for (const node of nodes) {
     const name = typeof node.name === "string" ? node.name : "";
     if (!name) continue;
     // 先按 (源, 指纹) 建索引：同一内容在多源里各有一份，引用必须精确到源
     let nodeKey: string;
+    let legacyKey: string | null = null;
     try {
       nodeKey = getNodeKey(node);
+      if (getNodeKey === nodeRenameKey) {
+        legacyKey = legacyNodeRenameKey(node);
+      }
     } catch {
       continue;
     }
     for (const sourceId of getNodeSourceIds(node)) {
-      const indexKey = `${sourceId}\u0000${nodeKey}`;
-      const list = byRef.get(indexKey);
-      if (list) list.push(node);
-      else byRef.set(indexKey, [node]);
-      const nameKey = `${sourceId}\u0000${getNodeOriginName(node)}`;
-      const nameList = byName.get(nameKey);
-      if (nameList) nameList.push(node);
-      else byName.set(nameKey, [node]);
+      index(byRef, `${sourceId}\u0000${nodeKey}`, node);
+      if (legacyKey) index(byLegacyRef, `${sourceId}\u0000${legacyKey}`, node);
+      index(byName, `${sourceId}\u0000${getNodeOriginName(node)}`, node);
     }
   }
 
@@ -134,7 +139,8 @@ export function resolveChainNodes(
   const collect = (refs: ChainNodeRef[]): string[] => {
     const out: string[] = [];
     for (const ref of refs) {
-      let hit = byRef.get(`${ref.sourceId}\u0000${ref.nodeKey}`)?.[0];
+      const refKey = `${ref.sourceId}\u0000${ref.nodeKey}`;
+      let hit = byRef.get(refKey)?.[0] ?? byLegacyRef.get(refKey)?.[0];
       if (!hit && ref.nodeName) {
         const sameName = byName.get(`${ref.sourceId}\u0000${ref.nodeName}`) ?? [];
         if (sameName.length === 1) {

@@ -7,7 +7,7 @@ import {
   normalizeNodeNameFilterConfig,
   type NodeNameFilterConfig,
 } from "@subboost/core/subscription/node-name-filter";
-import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
+import { infoNodeKeyCore, isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
 import { REGION_PRESETS, detectNodeRegion } from "@subboost/core/proxy-group-advanced";
 import type { CanvasNodeSummary } from "./types";
 
@@ -142,13 +142,17 @@ export function writeSubscriptionNodeFilter(
 export function mergeOrderWithCanvas(
   savedOrder: string[],
   canvasOrder: string[],
-  loadedNodes: Array<{ id: string; key: string }> = []
+  loadedNodes: Array<{ id: string; key: string; legacyKey?: string }> = []
 ): string[] {
   const canvasEntries = readEntryList(canvasOrder);
   const canvasSet = new Set(canvasEntries);
   const idByKey = new Map<string, string>();
+  const rememberKey = (key: string, id: string) => {
+    if (!idByKey.has(key)) idByKey.set(key, id);
+  };
   for (const node of loadedNodes) {
-    if (!idByKey.has(node.key)) idByKey.set(node.key, node.id);
+    rememberKey(node.key, node.id);
+    if (node.legacyKey) rememberKey(node.legacyKey, node.id);
   }
   /** 条目在画布上对应的卡片 id；null 表示这次没显示 */
   const canvasAnchor = (entry: string): string | null => {
@@ -260,10 +264,10 @@ export function canvasNodeId(node: {
 }): string {
   // 后端算好的身份优先：监控节点用它携带的服务器 id，刷新流量或改名都不变
   if (node.renameKey) return node.renameKey;
-  // 用源里的原名而不是当前显示名：改名不改变卡片身份（与 core 的 nodeOrderEntry 同口径）
+  // 用源里原名的归一化主体而不是当前显示名：改名与流量数字变化都不改变卡片身份
   const name = (node.originName ?? node.name).trim();
   return isSubscriptionInfoNodeName(name)
-    ? `${name}${NODE_ORDER_ENTRY_SEPARATOR}${node.key}`
+    ? `${infoNodeKeyCore(name)}${NODE_ORDER_ENTRY_SEPARATOR}${node.key}`
     : node.key;
 }
 
@@ -286,7 +290,7 @@ export function canvasOrderToEntries(displayOrder: string[]): string[] {
  */
 export function rebuildCanvasOrder(
   current: string[],
-  loadedNodes: Array<{ id: string; key: string }>,
+  loadedNodes: Array<{ id: string; key: string; legacyKey?: string }>,
   savedOrder: string[]
 ): string[] {
   const byId = new Set<string>();
@@ -294,9 +298,13 @@ export function rebuildCanvasOrder(
   const loadedIds: string[] = [];
   for (const node of loadedNodes) {
     byId.add(node.id);
-    const group = idsByKey.get(node.key);
-    if (group) group.push(node.id);
-    else idsByKey.set(node.key, [node.id]);
+    const rememberKey = (key: string) => {
+      const group = idsByKey.get(key);
+      if (group) group.push(node.id);
+      else idsByKey.set(key, [node.id]);
+    };
+    rememberKey(node.key);
+    if (node.legacyKey) rememberKey(node.legacyKey);
     loadedIds.push(node.id);
   }
 

@@ -46,3 +46,19 @@ export function isRenameKey(value: unknown): value is string {
 export function nodeRenameKey(node: ParsedNode): string {
   return hashNodeKey(buildNodeContentKey(node));
 }
+
+/**
+ * 升级前的节点指纹，将 Reality 轮换握手字段一并计入内容。
+ * 仅在带 Reality 或 xhttp 结构且新旧结果不同时返回值，供改名、排序、停用与链引用回退兼容。
+ */
+export function legacyNodeRenameKey(node: ParsedNode): string | null {
+  const record = node as unknown as Record<string, unknown>;
+  const hasObjectField = (key: string): boolean => {
+    const value = record[key];
+    return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  };
+  if (!hasObjectField("reality-opts") && !hasObjectField("xhttp-opts")) return null;
+  const stable = nodeRenameKey(node);
+  const exact = hashNodeKey(buildNodeContentKey(node, { includeRealityRotation: true }));
+  return exact === stable ? null : exact;
+}

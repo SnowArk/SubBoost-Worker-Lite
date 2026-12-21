@@ -163,7 +163,7 @@ export function ConfigChainsSection({
     const state = nodeCache.current.get(ref.sourceId);
     if (!state || state.status !== "ready") return undefined;
     const node =
-      state.data.nodes.find((item) => item.key === ref.nodeKey) ??
+      state.data.nodes.find((item) => item.key === ref.nodeKey || item.legacyKey === ref.nodeKey) ??
       state.data.nodes.find((item) =>
         sameChainNode(ref, { sourceId: ref.sourceId, nodeKey: item.key, nodeName: item.originName })
       );

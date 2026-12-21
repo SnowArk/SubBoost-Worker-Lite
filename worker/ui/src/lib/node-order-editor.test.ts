@@ -111,6 +111,21 @@ describe("mergeOrderWithCanvas", () => {
     ];
     expect(mergeOrderWithCanvas([A, B, C], [C, A], loaded)).toEqual([B, C, A]);
   });
+
+  it("升级前保存的 Reality 旧指纹条目命中同一张卡，不再插一遍", () => {
+    const legacy = "e".repeat(16);
+    const loaded = [
+      { id: A, key: A, legacyKey: legacy },
+      { id: B, key: B },
+    ];
+    expect(mergeOrderWithCanvas([legacy, B], [A, B], loaded)).toEqual([A, B]);
+    expect(mergeOrderWithCanvas([legacy], [B, A], loaded)).toEqual([B, A]);
+    expect(mergeOrderWithCanvas([legacy, B], [A, B], [{ id: A, key: A }, { id: B, key: B }])).toEqual([
+      A,
+      legacy,
+      B,
+    ]);
+  });
 });
 
 describe("applyVisibleOrder", () => {
@@ -174,24 +189,34 @@ describe("rebuildCanvasOrder", () => {
     ];
     expect(rebuildCanvasOrder([], monitor, [`旧名字\u0000${A}`])).toEqual(["sg", "hk", B]);
   });
+
+  it("升级前保存的 Reality 旧指纹条目落在同一张卡上", () => {
+    const legacy = "e".repeat(16);
+    const loaded = [
+      { id: A, key: A, legacyKey: legacy },
+      { id: B, key: B },
+    ];
+    expect(rebuildCanvasOrder([], loaded, [legacy])).toEqual([A, B]);
+    expect(rebuildCanvasOrder([B], loaded, [legacy, B])).toEqual([A, B]);
+  });
 });
 
 describe("canvasNodeId", () => {
-  it("信息节点把名称算进身份，普通节点直接用内容指纹", () => {
+  it("信息节点把名称主体算进身份，普通节点直接用内容指纹", () => {
     expect(canvasNodeId({ name: "香港 01", key: A })).toBe(A);
     expect(canvasNodeId({ name: "🇸🇬 SG 三网优化 ｜ 69.9G/250G", key: A })).toBe(
-      `🇸🇬 SG 三网优化 ｜ 69.9G/250G\u0000${A}`
+      `🇸🇬 SG 三网优化\u0000${A}`
     );
   });
 
-  it("用源里的原名而不是显示名：改名不改变卡片身份", () => {
+  it("用源里的原名主体而不是显示名：改名与流量变化不改变卡片身份", () => {
     expect(
       canvasNodeId({
         name: "🇸🇬 新加坡 01 ｜ 69.9G/250G",
         originName: "🇸🇬 SG 三网优化 ｜ 69.9G/250G",
         key: A,
       })
-    ).toBe(`🇸🇬 SG 三网优化 ｜ 69.9G/250G\u0000${A}`);
+    ).toBe(`🇸🇬 SG 三网优化\u0000${A}`);
   });
 });
 

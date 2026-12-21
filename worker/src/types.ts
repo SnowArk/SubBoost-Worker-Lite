@@ -333,7 +333,7 @@ export type CacheRecord = {
   /**
    * v2ray 系分享链接订阅正文（`?format=b64`）：一行一个 `ss://` / `vmess://` / … 链接，
    * 整体 Base64。生成时与 YAML 一起算好，保证两路输出永远是同一批节点。
-   * 一个节点都表达不了（wireguard / 占位 direct 等）时是空串，路由层据此回 503。
+   * 一个节点都表达不了（wireguard / 占位信息节点等）时是空串，路由层据此回 503。
    */
   shareLinks?: string;
   /**
@@ -400,8 +400,8 @@ export type UpdateCheckRecord = {
 };
 
 /**
- * 节点显示名覆盖表：key 由 nodeRenameKey(node) 生成（节点内容指纹，不含名称），
- * value 是用户为这个节点设置的显示名。保存后立即作用于订阅生成与节点列表。
+ * 节点显示名覆盖表：key 由 `nodeOrderEntry(node)` 生成，普通节点为内容指纹，
+ * 信息节点另带去除动态流量与剩余天数后的稳定名称主体。
  */
 export type NodeRenames = Record<string, string>;
 
@@ -409,10 +409,15 @@ export type NodeSummary = {
   // 稳定的节点标识（内容指纹哈希），供链式代理等按内容匹配的逻辑使用
   key: string;
   /**
-   * 改名表的键（`nodeOrderEntry`）：普通节点等于 `key`，监控信息节点是「原名 + 指纹」。
-   * 信息节点指纹完全相同，只有用这个键才能逐台命名；前端改名编辑器回写时必须用它。
+   * 改名表的键（`nodeOrderEntry`）：普通节点等于 `key`，监控节点用 `monitor:<服务器 id>`，
+   * 其他信息节点用归一化名称主体加指纹。前端改名编辑器回写时必须使用该字段。
    */
   renameKey: string;
+  /**
+   * 升级前的旧指纹（将 Reality 轮换握手字段计入内容）。
+   * 仅在带 Reality 或 xhttp 结构且新旧指纹不同时存在，用于识别历史改名、排序、停用与链引用。
+   */
+  legacyKey?: string;
   // 最终展示名（已应用重命名）
   name: string;
   // 解析出来的原始名称（未应用重命名）

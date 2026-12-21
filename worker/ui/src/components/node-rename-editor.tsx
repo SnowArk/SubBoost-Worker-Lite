@@ -66,7 +66,19 @@ export function NodeRenameEditor({
    * 失焦时再收敛回空。
    */
   const [draft, setDraft] = React.useState<Record<string, string>>({});
-  const valueOf = (key: string): string => draft[key] ?? renames[key] ?? "";
+  const savedRenameOf = React.useCallback(
+    (node: NodeSummary): string | undefined => {
+      const key = renameKeyOf(node);
+      if (renames[key] !== undefined) return renames[key];
+      if (node.legacyKey && renames[node.legacyKey] !== undefined) return renames[node.legacyKey];
+      return undefined;
+    },
+    [renames]
+  );
+  const valueOf = (node: NodeSummary): string => {
+    const key = renameKeyOf(node);
+    return draft[key] ?? savedRenameOf(node) ?? "";
+  };
   const normalizedQuery = query.trim().toLowerCase();
   const visible = React.useMemo(
     () => nodes.filter((node) => matchesQuery(node, normalizedQuery)),
@@ -75,8 +87,8 @@ export function NodeRenameEditor({
   const pagedVisible = React.useMemo(() => visible.slice(0, limit), [visible, limit]);
   const hiddenByPage = Math.max(0, visible.length - pagedVisible.length);
   const renamedCount = React.useMemo(
-    () => nodes.filter((node) => Boolean(renames[renameKeyOf(node)])).length,
-    [nodes, renames]
+    () => nodes.filter((node) => Boolean(savedRenameOf(node))).length,
+    [nodes, savedRenameOf]
   );
 
   const setName = (node: NodeSummary, rawValue: string) => {
@@ -84,6 +96,7 @@ export function NodeRenameEditor({
     setDraft((current) => ({ ...current, [key]: rawValue }));
     const value = rawValue.trim();
     const next: NodeRenames = { ...renames };
+    if (node.legacyKey && node.legacyKey !== key) delete next[node.legacyKey];
     // 等于原名等价于没改：不写进 renames，但草稿保留，用户还能继续编辑
     if (!value || value === node.originName.trim()) delete next[key];
     else next[key] = value;
@@ -164,7 +177,7 @@ export function NodeRenameEditor({
         >
           {pagedVisible.map((node) => {
             const renameKey = renameKeyOf(node);
-            const renamed = Boolean(renames[renameKey]);
+            const renamed = Boolean(savedRenameOf(node));
             // 服务端的 renamed 也包含规则改名：规则命中的节点同样要显示「原名」，
             // 否则用户在列表里只看到一个空输入框，不知道当前生效的是什么名字。
             const showsOrigin = node.renamed || renamed;
@@ -207,7 +220,7 @@ export function NodeRenameEditor({
                     ) : null}
                   </div>
                   <Input
-                    value={valueOf(renameKey)}
+                    value={valueOf(node)}
                     onChange={(event) => setName(node, event.target.value)}
                     onBlur={() => commitDraft(node)}
                     placeholder={

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nodeRenameKey } from "../node-rename-key";
+import { legacyNodeRenameKey, nodeRenameKey } from "../node-rename-key";
 import type { ChainNodeRef, ProxyChain } from "../types/config";
 import type { ParsedNode } from "../types/node";
 import {
@@ -386,5 +386,39 @@ describe("resolveProxyChains 引用按名称重新匹配", () => {
 
     expect(chain.status).toBe("empty-landing");
     expect(chain.reboundRefs).toBe(0);
+  });
+
+  it("Reality 节点轮换握手参数后仍能按稳定键与旧指纹键命中链引用", () => {
+    const reality = {
+      name: "Reality-落地",
+      type: "vless",
+      server: "198.51.100.20",
+      port: 443,
+      uuid: "11111111-1111-1111-1111-111111111111",
+      tls: true,
+      servername: "sni-a.example.com",
+      "reality-opts": { "public-key": "FAKE_PUBLIC_KEY_AAAAAAAAAAAAAAAA", "short-id": "aa11" },
+      _sourceIds: [LANDING_SRC],
+    } as unknown as ParsedNode;
+    const rotated = {
+      ...reality,
+      servername: "sni-b.example.com",
+      "reality-opts": { "public-key": "FAKE_PUBLIC_KEY_AAAAAAAAAAAAAAAA", "short-id": "bb22" },
+    } as unknown as ParsedNode;
+
+    const legacyKey = legacyNodeRenameKey(reality)!;
+    expect(legacyKey).toBeTruthy();
+
+    const [byLegacy] = resolveProxyChains({
+      chains: [{ ...base, landingNodes: [{ sourceId: LANDING_SRC, nodeKey: legacyKey }] }],
+      nodes: [...NODES, reality],
+    });
+    expect(byLegacy).toMatchObject({ status: "ok", active: true, landingNodes: ["Reality-落地"], reboundRefs: 0 });
+
+    const [byStable] = resolveProxyChains({
+      chains: [{ ...base, landingNodes: [{ sourceId: LANDING_SRC, nodeKey: nodeRenameKey(reality) }] }],
+      nodes: [...NODES, rotated],
+    });
+    expect(byStable).toMatchObject({ status: "ok", active: true, landingNodes: ["Reality-落地"], reboundRefs: 0 });
   });
 });

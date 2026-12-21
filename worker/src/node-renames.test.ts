@@ -3,14 +3,17 @@ import type { ParsedNode } from "@subboost/core/types/node";
 import { nodeOrderEntry, NODE_ORDER_ENTRY_SEPARATOR } from "@subboost/core/subscription/node-order";
 import {
   applyNodeRenames,
+  canonicalizeNodeRenames,
   collectNodeSummaries,
   countRenamedNodes,
   getResolvedNodeName,
   hashNodeKey,
   isRenameKey,
+  legacyNodeRenameKey,
   nodeRenameKey,
   protocolBreakdown,
   sanitizeNodeRenames,
+  toCanvasNodeSummary,
   toNodeSummary,
   resolveNodeNames,
 } from "./node-renames";
@@ -330,5 +333,81 @@ describe("命名模板的 {index}", () => {
   it("keeps {index} out of the missing list for real sources", () => {
     const [summary] = collectNodeSummaries([ssNode("甲")], undefined, "{index}-{protocol}");
     expect(summary).toMatchObject({ name: "1-ss", renamed: true, renameSource: "template" });
+  });
+});
+
+describe("信息节点与 Reality 轮换改名兼容", () => {
+  function realityNode(patch: Record<string, unknown> = {}): ParsedNode {
+    return {
+      name: "Reality 演示节点 | 12.3G",
+      type: "vless",
+      server: "203.0.113.50",
+      port: 443,
+      uuid: "11111111-1111-1111-1111-111111111111",
+      tls: true,
+      servername: "sni-a.example.com",
+      sni: "sni-a.example.com",
+      "client-fingerprint": "chrome",
+      flow: "xtls-rprx-vision",
+      network: "tcp",
+      "reality-opts": {
+        "public-key": "FAKE_PUBLIC_KEY_AAAAAAAAAAAAAAAA",
+        "short-id": "0a1b",
+        "_spider-x": "/spider-a",
+      },
+      ...patch,
+    } as unknown as ParsedNode;
+  }
+
+  const rotated = (): ParsedNode =>
+    realityNode({
+      name: "Reality 演示节点 | 13.8G",
+      servername: "sni-b.example.com",
+      sni: "sni-b.example.com",
+      "reality-opts": {
+        "public-key": "FAKE_PUBLIC_KEY_AAAAAAAAAAAAAAAA",
+        "short-id": "ffee",
+        "_spider-x": "/spider-b",
+      },
+    });
+
+  it("keeps info node alias across traffic and remaining-day updates and migrates legacy keys", () => {
+    const first = { name: "剩余流量：111.52GB", type: "direct" } as ParsedNode;
+    const refreshed = { name: "剩余流量：98.40GB", type: "direct" } as ParsedNode;
+    const legacyKey = `${first.name}${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(first)}`;
+    const renames = { [legacyKey]: "本月剩余流量" };
+
+    expect(applyNodeRenames(refreshed, renames).name).toBe("本月剩余流量");
+    const migrated = canonicalizeNodeRenames([refreshed], renames);
+    expect(migrated).toEqual({ [nodeOrderEntry(refreshed)]: "本月剩余流量" });
+  });
+
+  it("keeps Reality node alias across handshake rotation and migrates legacy fingerprint", () => {
+    const before = realityNode();
+    const after = rotated();
+    const renames = { [nodeRenameKey(before)]: "我的落地机" };
+
+    expect(nodeRenameKey(after)).toBe(nodeRenameKey(before));
+    expect(applyNodeRenames(after, renames).name).toBe("我的落地机");
+    expect(countRenamedNodes([after], renames)).toBe(1);
+
+    const legacyKey = legacyNodeRenameKey(after);
+    expect(legacyKey).not.toBeNull();
+    const legacyRenames = { [legacyKey!]: "旧键改名", ["0".repeat(16)]: "孤儿" };
+    expect(applyNodeRenames(after, legacyRenames).name).toBe("旧键改名");
+
+    const migrated = canonicalizeNodeRenames([after], legacyRenames);
+    expect(migrated).toEqual({ [nodeRenameKey(after)]: "旧键改名", ["0".repeat(16)]: "孤儿" });
+
+    const summary = toNodeSummary(after, migrated);
+    expect(summary.legacyKey).toBe(legacyKey);
+    expect(summary.name).toBe("旧键改名");
+
+    const canvas = toCanvasNodeSummary(after, {
+      sourceNames: new Map([["source-a", "演示源"]]),
+      chainLandingKeys: new Set([legacyKey!]),
+    });
+    expect(canvas.chainLanding).toBe(true);
+    expect(canvas.legacyKey).toBe(legacyKey);
   });
 });

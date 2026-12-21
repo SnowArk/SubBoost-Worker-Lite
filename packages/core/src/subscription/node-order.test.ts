@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { nodeRenameKey } from "../node-rename-key";
+import { legacyNodeRenameKey, nodeRenameKey } from "../node-rename-key";
 import type { ParsedNode } from "../types/node";
-import { MAX_NODE_ORDER_ENTRIES, applyNodeOrder, normalizeNodeOrder, nodeOrderEntry, isNodeOrderEntry, NODE_ORDER_ENTRY_SEPARATOR } from "./node-order";
+import {
+  MAX_NODE_ORDER_ENTRIES,
+  applyNodeOrder,
+  filterDisabledNodes,
+  normalizeNodeOrder,
+  nodeOrderEntry,
+  isNodeOrderEntry,
+  NODE_ORDER_ENTRY_SEPARATOR,
+} from "./node-order";
 
 function node(name: string, patch: Record<string, unknown> = {}): ParsedNode {
   return {
@@ -57,11 +65,11 @@ describe("isNodeOrderEntry", () => {
 });
 
 describe("nodeOrderEntry", () => {
-  it("uses the content key for proxy nodes and name + key for information nodes", () => {
+  it("uses the content key for proxy nodes and name core + key for information nodes", () => {
     expect(nodeOrderEntry(node("香港 01"))).toBe(nodeRenameKey(node("香港 01")));
     const info = { name: "🇸🇬 SG 演示 ｜ 67.7G/250G", type: "direct" } as ParsedNode;
     expect(nodeOrderEntry(info)).toBe(
-      `🇸🇬 SG 演示 ｜ 67.7G/250G${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(info)}`
+      `🇸🇬 SG 演示${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(info)}`
     );
   });
 
@@ -72,8 +80,24 @@ describe("nodeOrderEntry", () => {
       _originName: "🇸🇬 SG 演示 ｜ 67.7G/250G",
     } as unknown as ParsedNode;
     expect(nodeOrderEntry(renamed)).toBe(
-      `🇸🇬 SG 演示 ｜ 67.7G/250G${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(renamed)}`
+      `🇸🇬 SG 演示${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(renamed)}`
     );
+  });
+
+  it("ignores traffic and remaining-day numbers so refresh keeps the same entry", () => {
+    const first = {
+      name: "GreenCloud-日本软银-300G-年付 | 📊111.52GB|⏳343D",
+      type: "direct",
+    } as unknown as ParsedNode;
+    const refreshed = {
+      name: "GreenCloud-日本软银-300G-年付 | 📊113.02GB|⏳342D",
+      type: "direct",
+    } as unknown as ParsedNode;
+    expect(nodeOrderEntry(refreshed)).toBe(nodeOrderEntry(first));
+
+    const sg = { name: "🇸🇬 SG 演示 01 ｜ 67.7G/250G", type: "direct" } as ParsedNode;
+    const hk = { name: "🇭🇰 HK 演示 02 ｜ 9.4G/1T", type: "direct" } as ParsedNode;
+    expect(nodeOrderEntry(sg)).not.toBe(nodeOrderEntry(hk));
   });
 
   it("prefers the monitor server id, which survives traffic refreshes", () => {
@@ -174,5 +198,56 @@ describe("applyNodeOrder", () => {
       "🇸🇬 SG 演示 01 ｜ 67.7G/250G",
       "🇭🇰 HK 演示 02 ｜ 9.4G/1T",
     ]);
+  });
+
+  it("matches Reality nodes via legacy fingerprint and survives rotation", () => {
+    const reality = {
+      name: "日本 Reality",
+      type: "vless",
+      server: "198.51.100.10",
+      port: 443,
+      uuid: "11111111-2222-3333-4444-555555555555",
+      servername: "a.example.com",
+      "reality-opts": { "public-key": "pubkey-demo-123", "short-id": "aa11" },
+    } as unknown as ParsedNode;
+    const rotated = {
+      ...reality,
+      servername: "b.example.com",
+      "reality-opts": { "public-key": "pubkey-demo-123", "short-id": "bb22" },
+    } as unknown as ParsedNode;
+    const legacy = legacyNodeRenameKey(reality);
+    expect(legacy).not.toBeNull();
+    expect(applyNodeOrder([a, reality, b], [legacy!]).map((item) => item.name)).toEqual([
+      "日本 Reality",
+      "A",
+      "B",
+    ]);
+    expect(applyNodeOrder([a, rotated, b], [nodeRenameKey(reality)]).map((item) => item.name)).toEqual([
+      "日本 Reality",
+      "A",
+      "B",
+    ]);
+  });
+});
+
+describe("filterDisabledNodes", () => {
+  it("keeps disabled Reality nodes and info nodes disabled via legacy keys", () => {
+    const reality = {
+      name: "日本 Reality",
+      type: "vless",
+      server: "198.51.100.10",
+      port: 443,
+      uuid: "11111111-2222-3333-4444-555555555555",
+      servername: "a.example.com",
+      "reality-opts": { "public-key": "pubkey-demo-123", "short-id": "aa11" },
+    } as unknown as ParsedNode;
+    const infoOld = { name: "剩余流量：111.52GB", type: "direct" } as ParsedNode;
+    const infoNew = { name: "剩余流量：99.10GB", type: "direct" } as ParsedNode;
+    const keep = node("香港 01");
+    const legacyRealityKey = legacyNodeRenameKey(reality)!;
+    const legacyInfoKey = `${infoOld.name}${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(infoOld)}`;
+
+    const filtered = filterDisabledNodes([keep, reality, infoNew], [legacyRealityKey, legacyInfoKey]);
+    expect(filtered.map((item) => item.name)).toEqual(["香港 01"]);
   });
 });
