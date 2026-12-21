@@ -233,7 +233,7 @@ describe("refreshSource monitor", () => {
       expect.objectContaining({ userAgent: "mihomo/default" })
     );
     expect(result.snapshot.nodes).toHaveLength(2);
-    expect(result.snapshot.nodes.every((node) => node.type === "direct")).toBe(true);
+    expect(result.snapshot.nodes.every((node) => node.type === "ss")).toBe(true);
     expect(result.snapshot.nodes[0].name).toContain("｜");
     // 监控源不参与 subscription-userinfo 聚合
     expect(result.snapshot.userInfo).toBeUndefined();

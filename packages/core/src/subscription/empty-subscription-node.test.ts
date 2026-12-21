@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { isMihomoSupportedProxyNode } from "../mihomo/proxy-sanitizer";
 import { createEmptySubscriptionNode, EMPTY_SUBSCRIPTION_NODE_NAME } from "./empty-subscription-node";
+import { isInfoNodePlaceholder } from "./info-node-placeholder";
 
 describe("createEmptySubscriptionNode", () => {
-  it("输出一个能通过生成链路的 direct 占位节点", () => {
+  it("输出一个客户端都能识别的占位 ss 节点", () => {
     const node = createEmptySubscriptionNode();
     expect(node.name).toBe(EMPTY_SUBSCRIPTION_NODE_NAME);
     expect(node.name).toBe("当前订阅暂无绑定源");
-    expect(node.type).toBe("direct");
-    // 生成器会先按 mihomo 支持的类型过滤一遍，占位节点被过滤掉就等于什么都没输出
+    expect(node.type).toBe("ss");
+    expect(isInfoNodePlaceholder(node)).toBe(true);
     expect(isMihomoSupportedProxyNode(node)).toBe(true);
   });
 

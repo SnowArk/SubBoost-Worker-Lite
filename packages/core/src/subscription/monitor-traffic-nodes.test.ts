@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { isSubscriptionInfoNodeName, monitorNameCore } from "./info-node-name";
+import { isInfoNodePlaceholder } from "./info-node-placeholder";
+import { isMihomoSupportedProxyNode } from "../mihomo/proxy-sanitizer";
 import {
   buildMonitorTrafficNodes,
   computeTrafficUsageBytes,
@@ -228,13 +230,18 @@ describe("buildMonitorTrafficNodes", () => {
     { id: "c", name: "无数据" },
   ];
 
-  it("emits one direct node per server, in upstream order", () => {
+  it("emits one compatible ss placeholder node per server, in upstream order", () => {
     const nodes = buildMonitorTrafficNodes(servers);
     expect(nodes).toHaveLength(2);
-    expect(nodes.map((node) => node.type)).toEqual(["direct", "direct"]);
+    expect(nodes.map((node) => node.type)).toEqual(["ss", "ss"]);
     expect(nodes[0].name).toContain("服务器 A");
     expect(nodes[1].name).toContain("服务器 B");
-    for (const node of nodes) expect(isSubscriptionInfoNodeName(node.name)).toBe(true);
+    for (const node of nodes) {
+      expect(isSubscriptionInfoNodeName(node.name)).toBe(true);
+      expect(isMihomoSupportedProxyNode(node)).toBe(true);
+      expect(isInfoNodePlaceholder(node)).toBe(true);
+      expect(node).toMatchObject({ server: "127.0.0.1", port: 1, cipher: "aes-128-gcm" });
+    }
   });
 
   it("filters by serverIds", () => {

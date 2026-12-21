@@ -1,4 +1,5 @@
 import type { ParsedNode } from "../types/node";
+import { createInfoNodePlaceholder } from "./info-node-placeholder";
 
 /**
  * 「服务器监控」源（`kind: "monitor"`）的流量节点生成。
@@ -354,8 +355,7 @@ export function buildMonitorTrafficNodes(
 
     const serverId = typeof server.id === "string" ? server.id.trim() : "";
     const node = {
-      name,
-      type: "direct",
+      ...createInfoNodePlaceholder(name),
       ...(serverId ? { [MONITOR_SERVER_ID_KEY]: serverId } : {}),
       // 以下字段只给命名模板取值，`_` 前缀保证不进订阅与指纹
       [MONITOR_SERVER_NAME_KEY]: monitorServerLabel(server, index, options.fallbackName),

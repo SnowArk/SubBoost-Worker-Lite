@@ -47,6 +47,7 @@ import { configToYaml } from "./yaml";
 import { isMihomoSupportedProxyNode, normalizeMihomoVlessForGeneration } from "../mihomo/proxy-sanitizer";
 import { getValidDialerRelayGroupNames } from "../subscription/dialer-relay-group-names";
 import { activeProxyChains, resolveProxyChains, type ResolvedProxyChain } from "../subscription/chain-nodes";
+import { toClientCompatibleInfoNode } from "../subscription/info-node-placeholder";
 import { chooseFallbackPolicyTarget, withBuiltinPolicyTargets } from "./policy-targets";
 import { resolveGroupListenerEntries, type GroupListenerTargetResolution } from "./group-listeners";
 
@@ -472,7 +473,7 @@ export function generateClashConfig(
       ...proxyGroups.map((group) => group.name),
       ...proxyProviderNames,
     ])
-  );
+  ).map((node) => toClientCompatibleInfoNode(node));
 
   const availablePolicyTargets = withBuiltinPolicyTargets([
     ...proxyGroups.map((group) => group.name),
