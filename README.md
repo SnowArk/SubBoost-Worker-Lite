@@ -16,7 +16,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Cloudflare%20Workers%20%2B%20KV-4B5563?style=flat-square" alt="平台：Cloudflare Workers + KV">
-  <img src="https://img.shields.io/badge/version-1.30.0-F59E0B?style=flat-square" alt="Version 1.30.0">
+  <img src="https://img.shields.io/badge/version-1.30.1-F59E0B?style=flat-square" alt="Version 1.30.1">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-22C55E?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.23.4-3776AB?style=flat-square" alt="Node 版本要求">
 </p>
@@ -267,6 +267,7 @@ npx vite --config worker/ui/vite.config.ts --configLoader runner --port 5273
 | [docs/implementation/cf-worker-lite-build.md](./docs/implementation/cf-worker-lite-build.md) | 移植记录、冲突处理与验收说明 |
 | [docs/frontend-guidelines.md](./docs/frontend-guidelines.md) | 管理端分层、主题令牌、组件规范与动效约束 |
 | [docs/CONTRIBUTING.md](./docs/CONTRIBUTING.md) | Issue / PR 规范与本地质量门检查 |
+| [docs/upstream-sync.md](./docs/upstream-sync.md) | 上游仓库同步基线（已同步至的提交号）与适配记录 |
 | [docs/THIRD_PARTY_NOTICES.md](./docs/THIRD_PARTY_NOTICES.md) | 第三方依赖与生态归属声明 |
 
 ## 社区与致谢
