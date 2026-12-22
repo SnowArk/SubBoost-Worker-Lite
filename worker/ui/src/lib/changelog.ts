@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.32.2",
+    date: "2026-12-22",
+    title: "修复 flowercloud-fetcher 调用触发 Illegal invocation 的问题",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "修复在 Cloudflare Workers 运行时通过 `flowercloud-fetcher` 激活订阅时因 `fetch` 的 `this` 绑定错误导致 `Illegal invocation` 的问题。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.32.1",
     date: "2026-12-22",
     title: "补充 flowercloud-fetcher 失败错误日志并开启 invocation logs",
