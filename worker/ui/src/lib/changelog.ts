@@ -37,6 +37,32 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.31.0",
+    date: "2026-12-22",
+    title: "花云自动激活支持选择 Byparr 或 FlareSolverr 处理人机认证",
+    sections: [
+      {
+        label: "新增",
+        items: [
+          "远程源的「刷新前自动激活（FlowerCloud）」新增「Cloudflare 人机认证处理」选项，可在不使用（Worker 直连）、FlareSolverr 与 Byparr 之间选择，两个服务地址只能填一个；已保存的 FlareSolverr 地址无需改动。",
+          "选择 Byparr 时填写自建的 Byparr 端点（`POST /v1`），端点受 Cloudflare Access 保护时沿用 `CF_ACCESS_CLIENT_ID` 与 `CF_ACCESS_CLIENT_SECRET`。Byparr 只支持 GET 且不保留会话，SubBoost 只用它打开登录页取得 cf_clearance 与 User-Agent，随后的登录与激活由 Worker 带着这组 Cookie 直连完成，登录凭据不会发给 Byparr。",
+        ],
+      },
+      {
+        label: "修复",
+        items: [
+          "站点开启 Cloudflare JavaScript detections 后，正常页面也会带探测脚本，此前会被误判为仍停在人机认证页；现在直连登录页与 Byparr 返回的页面都不再因此误报。",
+        ],
+      },
+      {
+        label: "升级注意",
+        items: [
+          "cf_clearance 与出口 IP、User-Agent 绑定：Byparr 模式要求 Worker 与 Byparr 使用同一出口 IP，否则 Worker 打开登录页时会再次命中人机认证并停止，报错会提示这一点；登录页自带 Turnstile 人机验证组件时 Byparr 模式无法代为登录，请改用 FlareSolverr。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.30.1",
     date: "2026-12-21",
     title: "同步上游稳定性修复：Reality 指纹稳定、信息节点键防抖与 sing-box 占位兼容",
