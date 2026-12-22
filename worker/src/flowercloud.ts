@@ -181,6 +181,19 @@ function containsAnyMarker(bodyText: string, markers: string[]): boolean {
   return markers.some((marker) => lowerBody.includes(marker));
 }
 
+/**
+ * 去掉 Cloudflare 往正常页面注入的 JavaScript detections 探测脚本。
+ *
+ * 站点开启该功能后，每个正常页面都带有 cdn-cgi/challenge-platform 下的探测脚本，
+ * 判定是否停在认证页之前先把它去掉，避免把已经过了认证的页面误判为仍在认证。
+ */
+function stripJsDetectionScript(html: string): string {
+  return html.replace(
+    /<script\b[^>]*cdn-cgi\/challenge-platform\/[^\s"'<>]*\/jsd\/[^\s"'<>]*[^>]*>\s*<\/script>/gi,
+    ""
+  );
+}
+
 type CloudflareBlock = {
   message: string;
   /** 页面自身带人机验证组件（如登录表单的 Turnstile），与停在认证页不是一回事。 */
@@ -197,8 +210,9 @@ function detectCloudflareBlock(response: Response, bodyText?: string): Cloudflar
   }
 
   if (bodyText) {
-    const onChallengePage = containsAnyMarker(bodyText, CLOUDFLARE_CHALLENGE_PAGE_MARKERS);
-    const hasTurnstile = bodyText.toLowerCase().includes(CLOUDFLARE_TURNSTILE_MARKER);
+    const pageHtml = stripJsDetectionScript(bodyText);
+    const onChallengePage = containsAnyMarker(pageHtml, CLOUDFLARE_CHALLENGE_PAGE_MARKERS);
+    const hasTurnstile = pageHtml.toLowerCase().includes(CLOUDFLARE_TURNSTILE_MARKER);
     if (onChallengePage || hasTurnstile) {
       return {
         message: `触发 Cloudflare 人机认证或拦截页（HTTP ${response.status}），已主动停止本次刷新`,
@@ -770,7 +784,10 @@ function readByparrClearance(
   solution: ChallengeSolverSolution,
   baseUrl: string
 ): ({ ok: true } & ByparrClearance) | { ok: false; error: string; cloudflareBlocked?: boolean } {
-  const onPage = containsAnyMarker(solution.response ?? "", CLOUDFLARE_CHALLENGE_PAGE_MARKERS);
+  const onPage = containsAnyMarker(
+    stripJsDetectionScript(solution.response ?? ""),
+    CLOUDFLARE_CHALLENGE_PAGE_MARKERS
+  );
   if (onPage) {
     return {
       ok: false,

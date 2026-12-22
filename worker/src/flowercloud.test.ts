@@ -877,3 +877,66 @@ describe("Cloudflare page detection", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Cloudflare JavaScript detections script", () => {
+  // 站点开启 JavaScript detections 后，Cloudflare 会把这段探测脚本注入每个正常页面
+  const JSD_SCRIPT =
+    '<script defer src="https://panel.example.com/cdn-cgi/challenge-platform/scripts/jsd/main.js" data-cf-beacon=\'{"rayId":"localtest-ray"}\'></script>';
+  const credentials = {
+    sourceId: "s1",
+    productUrl: PRODUCT_URL,
+    username: "user@example.com",
+    password: "localtest-password",
+  };
+
+  it("no longer counts as a challenge page in the Byparr result and the direct login page", async () => {
+    const relay = createRelayFetch((call) => {
+      if (call.url === BYPARR_ENDPOINT) {
+        return byparrOk({ ...BYPARR_LOGIN_PAGE, response: JSD_SCRIPT + BYPARR_LOGIN_PAGE.response });
+      }
+      if (call.url === CLIENTAREA_URL) {
+        return new Response(JSD_SCRIPT + `<input name="token" value="${TOKEN_HEX}">`, {
+          status: 200,
+          headers: [["set-cookie", "WHMCSrelay=sess1; path=/"]],
+        });
+      }
+      return panelHandler(call);
+    });
+    await expect(
+      activateFlowerCloudSubscription({ ...credentials, byparrUrl: BYPARR_ENDPOINT }, { fetchImpl: relay.fetchImpl })
+    ).resolves.toEqual({ ok: true, cachedSession: false });
+    expect(relay.calls).toHaveLength(4);
+
+    const direct = createRelayFetch((call) =>
+      call.url === CLIENTAREA_URL
+        ? new Response(JSD_SCRIPT + `<input name="token" value="${TOKEN_HEX}">`, { status: 200 })
+        : panelHandler(call)
+    );
+    await expect(activateFlowerCloudSubscription(credentials, { fetchImpl: direct.fetchImpl })).resolves.toEqual({
+      ok: true,
+      cachedSession: false,
+    });
+    expect(direct.calls).toHaveLength(3);
+  });
+
+  it("still stops when the page really is a challenge page", async () => {
+    const { fetchImpl, calls } = createRelayFetch(() =>
+      byparrOk({
+        ...BYPARR_LOGIN_PAGE,
+        response: `${JSD_SCRIPT}<html><head><title>Just a moment...</title></head><script>window._cf_chl_opt = {};</script></html>`,
+      })
+    );
+
+    const result = await activateFlowerCloudSubscription(
+      { ...credentials, byparrUrl: BYPARR_ENDPOINT },
+      { fetchImpl }
+    );
+
+    expect(result).toEqual({
+      ok: false,
+      cloudflareBlocked: true,
+      error: "Byparr 返回的仍是 Cloudflare 认证页，未能通过人机认证，已停止本次刷新",
+    });
+    expect(calls).toHaveLength(1);
+  });
+});
