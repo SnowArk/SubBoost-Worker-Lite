@@ -433,6 +433,26 @@ type FetcherResponseBody = {
   cachedSession?: boolean;
 };
 
+const MAX_FETCHER_LOG_BODY_CHARS = 2000;
+
+function logFetcherFailure(details: {
+  event: "flowercloud-fetcher-failed" | "flowercloud-fetcher-error";
+  url: string;
+  status?: number;
+  body?: string;
+  error?: string;
+}): void {
+  console.error(
+    JSON.stringify({
+      event: details.event,
+      url: details.url,
+      ...(details.status !== undefined ? { status: details.status } : {}),
+      ...(details.body !== undefined ? { body: details.body.slice(0, MAX_FETCHER_LOG_BODY_CHARS) } : {}),
+      ...(details.error !== undefined ? { error: details.error } : {}),
+    })
+  );
+}
+
 /**
  * 经 flowercloud-fetcher 服务完成登录与激活。
  *
@@ -482,6 +502,12 @@ async function activateViaFetcher(
     }
 
     if (response.status === 401) {
+      logFetcherFailure({
+        event: "flowercloud-fetcher-failed",
+        url: solver.url,
+        status: response.status,
+        body: bodyText,
+      });
       return {
         ok: false,
         error: `${solver.label} 鉴权失败（HTTP 401），请检查部署环境是否已配置 FLOWERCLOUD_FETCHER_TOKEN`,
@@ -491,11 +517,22 @@ async function activateViaFetcher(
       return { ok: true, cachedSession: true };
     }
     if (response.status !== 200 || !parsed?.ok) {
+      logFetcherFailure({
+        event: "flowercloud-fetcher-failed",
+        url: solver.url,
+        status: response.status,
+        body: bodyText,
+      });
       const reason = parsed?.message?.trim() || `返回异常状态 HTTP ${response.status}`;
       return { ok: false, error: `${solver.label} 激活失败：${reason}` };
     }
     return { ok: true, cachedSession: Boolean(parsed.cachedSession) };
   } catch (err) {
+    logFetcherFailure({
+      event: "flowercloud-fetcher-error",
+      url: solver.url,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return solverFlowFailure(err, solver.label);
   }
 }

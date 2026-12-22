@@ -983,6 +983,60 @@ describe("activateFlowerCloudSubscription with fetcherUrl", () => {
     }
     expect(calls).toHaveLength(0);
   });
+
+  it("logs target URL, status, and body when the fetcher returns a failure response", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const { fetchImpl: nonOkFetch } = createRelayFetch(() => new Response("<html>bad gateway</html>", { status: 502 }));
+      await activateFlowerCloudSubscription(input, {
+        fetchImpl: nonOkFetch,
+        solverFetcherToken: "localtest-fetcher-token",
+      });
+      expect(errorSpy).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: "flowercloud-fetcher-failed",
+          url: FETCHER_ENDPOINT,
+          status: 502,
+          body: "<html>bad gateway</html>",
+        })
+      );
+
+      errorSpy.mockClear();
+      const { fetchImpl: unauthFetch } = createRelayFetch(() =>
+        fetcherJson({ ok: false, code: "unauthorized" }, 401)
+      );
+      await activateFlowerCloudSubscription(input, {
+        fetchImpl: unauthFetch,
+        solverFetcherToken: "localtest-fetcher-token",
+      });
+      expect(errorSpy).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: "flowercloud-fetcher-failed",
+          url: FETCHER_ENDPOINT,
+          status: 401,
+          body: JSON.stringify({ ok: false, code: "unauthorized" }),
+        })
+      );
+
+      errorSpy.mockClear();
+      const { fetchImpl: thrownFetch } = createRelayFetch(() => {
+        throw new Error("network reset");
+      });
+      await activateFlowerCloudSubscription(input, {
+        fetchImpl: thrownFetch,
+        solverFetcherToken: "localtest-fetcher-token",
+      });
+      expect(errorSpy).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: "flowercloud-fetcher-error",
+          url: FETCHER_ENDPOINT,
+          error: "network reset",
+        })
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });
 
 describe("Cloudflare page detection", () => {
