@@ -25,8 +25,8 @@ import pkg from "../package.json";
 import { sha256Hex } from "./crypto";
 import {
   activateFlowerCloudSubscription,
-  FLARESOLVERR_MIN_ACTIVATION_BUDGET_MS,
-  type FlareSolverrAccessCredentials,
+  CHALLENGE_SOLVER_MIN_ACTIVATION_BUDGET_MS,
+  type ChallengeSolverAccessCredentials,
 } from "./flowercloud";
 import { recordMetric } from "./metrics";
 import { refreshSource, sanitizeErrorMessage, type RefreshSourceDeps, type RefreshSourceResult } from "./sources";
@@ -66,8 +66,8 @@ export type PipelineDeps = {
   store: Store;
   fetchText: typeof fetchText;
   activationFetchImpl?: typeof fetch;
-  /** FlareSolverr 端点的 Cloudflare Access Service Token，来自部署级 Secret。 */
-  activationFlareSolverrAccess?: FlareSolverrAccessCredentials;
+  /** 认证处理服务端点的 Cloudflare Access Service Token，来自部署级 Secret。 */
+  activationSolverAccess?: ChallengeSolverAccessCredentials;
   now: () => Date;
   defaultUserAgent: string;
   /** 可选运行环境，仅用于旁路指标记录 */
@@ -85,13 +85,10 @@ function createRefreshSourceDeps(deps: PipelineDeps): RefreshSourceDeps {
       if (!credentials) {
         return { ok: false, error: "花云自动激活配置或密码缺失，请在源管理中重新保存" };
       }
-      // FlareSolverr 无头浏览器流程耗时以十秒计，剩余激活预算装不下时直接跳过激活照常拉取
+      // 认证处理服务要用无头浏览器过人机认证，流程耗时以十秒计，剩余激活预算装不下时直接跳过激活照常拉取
       const activationBudgetMs = options.activationTimeoutMs ?? options.timeoutMs;
-      if (
-        credentials.flaresolverrUrl &&
-        typeof activationBudgetMs === "number" &&
-        activationBudgetMs < FLARESOLVERR_MIN_ACTIVATION_BUDGET_MS
-      ) {
+      const usesSolver = Boolean(credentials.flaresolverrUrl || credentials.byparrUrl);
+      if (usesSolver && typeof activationBudgetMs === "number" && activationBudgetMs < CHALLENGE_SOLVER_MIN_ACTIVATION_BUDGET_MS) {
         return { ok: true };
       }
       const result = await activateFlowerCloudSubscription(
@@ -101,16 +98,13 @@ function createRefreshSourceDeps(deps: PipelineDeps): RefreshSourceDeps {
           username: credentials.username,
           password: credentials.password,
           ...(credentials.flaresolverrUrl ? { flaresolverrUrl: credentials.flaresolverrUrl } : {}),
+          ...(credentials.byparrUrl ? { byparrUrl: credentials.byparrUrl } : {}),
         },
         {
           ...(deps.activationFetchImpl ? { fetchImpl: deps.activationFetchImpl } : {}),
           now: deps.now,
-          ...(options.timeoutMs !== undefined && !credentials.flaresolverrUrl
-            ? { timeoutMs: options.timeoutMs }
-            : {}),
-          ...(deps.activationFlareSolverrAccess
-            ? { flaresolverrAccess: deps.activationFlareSolverrAccess }
-            : {}),
+          ...(options.timeoutMs !== undefined && !usesSolver ? { timeoutMs: options.timeoutMs } : {}),
+          ...(deps.activationSolverAccess ? { solverAccess: deps.activationSolverAccess } : {}),
           sessionStore: {
             get: (id) => deps.store.getActivationSession(id),
             put: (id, record) => deps.store.putActivationSession(id, record),

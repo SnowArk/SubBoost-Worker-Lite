@@ -3,7 +3,7 @@ import * as React from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmDialogHost } from "@subboost/ui/components/ui/confirm-dialog";
-import type { AppState, ParseNodesResponse, SourceInput, SourceNodesResponse } from "../lib/types";
+import type { AppState, FlowerCloudActivationDto, ParseNodesResponse, SourceInput, SourceNodesResponse } from "../lib/types";
 import { SourcesPanel } from "./sources-panel";
 
 class ResizeObserverStub {
@@ -14,6 +14,8 @@ class ResizeObserverStub {
 
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  // Radix Select 打开下拉时会把选中项滚进可视区，jsdom 没有实现这个方法
+  Element.prototype.scrollIntoView = () => {};
 });
 
 afterEach(() => {
@@ -21,7 +23,9 @@ afterEach(() => {
   cleanup();
 });
 
-function buildState(): AppState {
+const PRODUCT_URL = "https://panel.example.com/clientarea.php?action=productdetails&id=123456";
+
+function buildState(activation?: FlowerCloudActivationDto): AppState {
   return {
     app: { name: "SubBoost Lite", version: "0.0.0" },
     sources: [
@@ -32,6 +36,7 @@ function buildState(): AppState {
         url: "https://example.com/sub?token=<token>",
         enabled: true,
         refreshEnabled: false,
+        ...(activation ? { activation } : {}),
         createdAt: "2026-10-01T00:00:00.000Z",
         updatedAt: "2026-10-01T00:00:00.000Z",
       },
@@ -196,17 +201,22 @@ describe("SourcesPanel 刷新与订阅双开关", () => {
     const activateSwitch = await screen.findByRole("switch", { name: "刷新前自动激活（FlowerCloud）" });
     fireEvent.click(activateSwitch);
 
+    // 默认不使用认证处理服务，地址输入框要选了具体服务才出现
+    expect(screen.queryByPlaceholderText("https://flaresolverr.example.com/v1")).toBeNull();
+    fireEvent.click(screen.getByRole("combobox", { name: "Cloudflare 人机认证处理" }));
+    fireEvent.click(await screen.findByRole("option", { name: "FlareSolverr" }));
+
+    fireEvent.change(await screen.findByPlaceholderText("https://flaresolverr.example.com/v1"), {
+      target: { value: "ftp://flaresolverr.example.com/v1" },
+    });
     fireEvent.change(screen.getByPlaceholderText(/clientarea\.php/), {
-      target: { value: "https://panel.example.com/clientarea.php?action=productdetails&id=123456" },
+      target: { value: PRODUCT_URL },
     });
     fireEvent.change(screen.getByPlaceholderText("name@example.com"), {
       target: { value: "user@example.com" },
     });
     fireEvent.change(screen.getByPlaceholderText("输入花云登录密码"), {
       target: { value: "localtest-password" },
-    });
-    fireEvent.change(screen.getByPlaceholderText("https://flaresolverr.example.com/v1"), {
-      target: { value: "ftp://flaresolverr.example.com/v1" },
     });
 
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
@@ -223,5 +233,131 @@ describe("SourcesPanel 刷新与订阅双开关", () => {
       enabled: true,
       flaresolverrUrl: "https://flaresolverr.example.com/v1",
     });
+  });
+
+  it("switches the challenge solver to Byparr and submits only the Byparr address", async () => {
+    const onSave = vi.fn(async (_sources: SourceInput[]) => {});
+    render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(ConfirmDialogHost),
+        React.createElement(SourcesPanel, {
+          state: buildState({
+            enabled: true,
+            productUrl: PRODUCT_URL,
+            username: "user@example.com",
+            flaresolverrUrl: "https://flaresolverr.example.com/v1",
+            hasPassword: true,
+          }),
+          onSave,
+          onReorder: async () => {},
+          onParseNodes: noopParse,
+          onLoadNodes: noopLoad,
+        })
+      )
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑 主机场" }));
+    const solverSelect = await screen.findByRole("combobox", { name: "Cloudflare 人机认证处理" });
+    expect(solverSelect.textContent).toContain("FlareSolverr");
+    expect((await screen.findByPlaceholderText("https://flaresolverr.example.com/v1") as HTMLInputElement).value).toBe(
+      "https://flaresolverr.example.com/v1"
+    );
+
+    fireEvent.click(solverSelect);
+    fireEvent.click(await screen.findByRole("option", { name: "Byparr" }));
+
+    expect(screen.queryByPlaceholderText("https://flaresolverr.example.com/v1")).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText("https://byparr.example.com/v1"), {
+      target: { value: "https://byparr.example.com/v1" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+
+    expect(onSave.mock.calls[0][0][0].activation).toEqual({
+      enabled: true,
+      productUrl: PRODUCT_URL,
+      username: "user@example.com",
+      byparrUrl: "https://byparr.example.com/v1",
+    });
+  });
+
+  it("drops the saved Byparr address when switched back to direct connection", async () => {
+    const onSave = vi.fn(async (_sources: SourceInput[]) => {});
+    render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(ConfirmDialogHost),
+        React.createElement(SourcesPanel, {
+          state: buildState({
+            enabled: true,
+            productUrl: PRODUCT_URL,
+            username: "user@example.com",
+            byparrUrl: "https://byparr.example.com/v1",
+            hasPassword: true,
+          }),
+          onSave,
+          onReorder: async () => {},
+          onParseNodes: noopParse,
+          onLoadNodes: noopLoad,
+        })
+      )
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑 主机场" }));
+    expect((await screen.findByPlaceholderText("https://byparr.example.com/v1") as HTMLInputElement).value).toBe(
+      "https://byparr.example.com/v1"
+    );
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Cloudflare 人机认证处理" }));
+    fireEvent.click(await screen.findByRole("option", { name: "不使用（Worker 直连）" }));
+    expect(screen.queryByPlaceholderText("https://byparr.example.com/v1")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+
+    expect(onSave.mock.calls[0][0][0].activation).toEqual({
+      enabled: true,
+      productUrl: PRODUCT_URL,
+      username: "user@example.com",
+    });
+  });
+
+  it("rejects a non-http Byparr address before saving", async () => {
+    const onSave = vi.fn(async (_sources: SourceInput[]) => {});
+    render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(ConfirmDialogHost),
+        React.createElement(SourcesPanel, {
+          state: buildState(),
+          onSave,
+          onReorder: async () => {},
+          onParseNodes: noopParse,
+          onLoadNodes: noopLoad,
+        })
+      )
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑 主机场" }));
+    fireEvent.click(await screen.findByRole("switch", { name: "刷新前自动激活（FlowerCloud）" }));
+    fireEvent.change(screen.getByPlaceholderText(/clientarea\.php/), { target: { value: PRODUCT_URL } });
+    fireEvent.change(screen.getByPlaceholderText("name@example.com"), { target: { value: "user@example.com" } });
+    fireEvent.change(screen.getByPlaceholderText("输入花云登录密码"), { target: { value: "localtest-password" } });
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Cloudflare 人机认证处理" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Byparr" }));
+    fireEvent.change(await screen.findByPlaceholderText("https://byparr.example.com/v1"), {
+      target: { value: "ftp://byparr.example.com/v1" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(await screen.findByText("Byparr 地址仅支持 http 或 https 协议")).toBeTruthy();
+    expect(onSave).not.toHaveBeenCalled();
   });
 });

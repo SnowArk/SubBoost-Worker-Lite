@@ -20,7 +20,7 @@ export function buildWorkerDeps(env: Env, overrides: WorkerDeps = {}): RouterDep
     ...(overrides.activationFetchImpl ? { activationFetchImpl: overrides.activationFetchImpl } : {}),
     ...(env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET
       ? {
-          activationFlareSolverrAccess: {
+          activationSolverAccess: {
             clientId: env.CF_ACCESS_CLIENT_ID,
             clientSecret: env.CF_ACCESS_CLIENT_SECRET,
           },

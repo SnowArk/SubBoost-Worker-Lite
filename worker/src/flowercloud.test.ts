@@ -304,7 +304,7 @@ describe("activateFlowerCloudSubscription with flaresolverrUrl", () => {
     const result = await activateFlowerCloudSubscription(input, {
       fetchImpl,
       sessionStore: store,
-      flaresolverrAccess: { clientId: "access-id", clientSecret: "access-secret" },
+      solverAccess: { clientId: "access-id", clientSecret: "access-secret" },
     });
 
     expect(result).toEqual({ ok: true, cachedSession: false });
@@ -535,5 +535,345 @@ describe("activateFlowerCloudSubscription with flaresolverrUrl", () => {
       expect(result.error).toContain("FlareSolverr 地址无效");
     }
     expect(calls).toHaveLength(0);
+  });
+});
+
+const BYPARR_ENDPOINT = "https://byparr.example.com/v1";
+// Byparr 底层是 Firefox，返回的 User-Agent 与 Worker 自带的 Chrome UA 不同
+const BYPARR_USER_AGENT = "Mozilla/5.0 (X11; Linux aarch64; rv:143.0) Gecko/20100101 Firefox/143.0";
+const CLIENTAREA_URL = "https://panel.example.com/clientarea.php";
+const LOGIN_URL = "https://panel.example.com/dologin.php";
+const ACTIVATE_URL =
+  "https://panel.example.com/clientarea.php?action=productdetails&id=123456&V2raySocksAction=ActivateSublink&Serviceid=123456";
+
+type RecordedCall = { url: string; method: string; headers: Headers; body: string };
+
+function byparrOk(solution: Record<string, unknown>): Response {
+  return new Response(
+    JSON.stringify({
+      status: "ok",
+      message: "Success",
+      solution,
+      startTimestamp: 0,
+      endTimestamp: 1,
+      version: "3.1.1",
+    }),
+    { status: 200, headers: { "content-type": "application/json" } }
+  );
+}
+
+const BYPARR_LOGIN_PAGE = {
+  url: CLIENTAREA_URL,
+  status: 200,
+  userAgent: BYPARR_USER_AGENT,
+  response: `<html><form><input type="hidden" name="token" value="${TOKEN_HEX}"></form></html>`,
+  cookies: [
+    { name: "cf_clearance", value: "localtest-clearance", domain: ".panel.example.com", path: "/", expires: -1 },
+    { name: "__cf_bm", value: "localtest-bm", domain: ".panel.example.com", path: "/", expires: -1 },
+    { name: "foreign", value: "localtest-foreign", domain: "sso.example.net", path: "/", expires: -1 },
+  ],
+};
+
+/** 同时充当 Byparr 端点与花云面板的 fetch 替身，并记录每次请求的地址、方法、请求头与请求体。 */
+function createRelayFetch(handler: (call: RecordedCall) => Response | undefined): {
+  fetchImpl: typeof fetch;
+  calls: RecordedCall[];
+} {
+  const calls: RecordedCall[] = [];
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const call: RecordedCall = {
+      url: String(input),
+      method: init?.method ?? "GET",
+      headers: new Headers(init?.headers),
+      body: typeof init?.body === "string" ? init.body : "",
+    };
+    calls.push(call);
+    return handler(call) ?? new Response("unexpected", { status: 404 });
+  });
+  return { fetchImpl: fetchImpl as unknown as typeof fetch, calls };
+}
+
+/** 花云面板的正常响应：登录页下发 token，登录 302 跳回客户中心，激活接口返回 success。 */
+function panelHandler(call: RecordedCall): Response | undefined {
+  if (call.url === CLIENTAREA_URL) {
+    return new Response(`<form><input type="hidden" name="token" value="${TOKEN_HEX}"></form>`, {
+      status: 200,
+      headers: [["set-cookie", "WHMCSrelay=sess1; path=/"]],
+    });
+  }
+  if (call.url === LOGIN_URL) {
+    return new Response(null, {
+      status: 302,
+      headers: [["location", "/clientarea.php"], ["set-cookie", "WHMCSrelay=sess2; path=/"]],
+    });
+  }
+  if (call.url === ACTIVATE_URL) {
+    return new Response("success\n", { status: 200 });
+  }
+  return undefined;
+}
+
+function challengeResponse(): Response {
+  return new Response("<html><title>Just a moment...</title></html>", {
+    status: 403,
+    headers: { server: "cloudflare", "cf-mitigated": "challenge" },
+  });
+}
+
+describe("activateFlowerCloudSubscription with byparrUrl", () => {
+  const input = {
+    sourceId: "s1",
+    productUrl: PRODUCT_URL,
+    username: "user@example.com",
+    password: "localtest-password",
+    byparrUrl: BYPARR_ENDPOINT,
+  };
+
+  it("asks Byparr only for the login page, then relays its cookies and User-Agent into the direct flow", async () => {
+    const store = createMemorySessionStore();
+    const { fetchImpl, calls } = createRelayFetch((call) =>
+      call.url === BYPARR_ENDPOINT ? byparrOk(BYPARR_LOGIN_PAGE) : panelHandler(call)
+    );
+
+    const result = await activateFlowerCloudSubscription(input, {
+      fetchImpl,
+      sessionStore: store,
+      solverAccess: { clientId: "access-id", clientSecret: "access-secret" },
+    });
+
+    expect(result).toEqual({ ok: true, cachedSession: false });
+    expect(calls.map((call) => call.url)).toEqual([BYPARR_ENDPOINT, CLIENTAREA_URL, LOGIN_URL, ACTIVATE_URL]);
+
+    // Byparr 的 cmd 只是兼容占位且不支持会话：只发 GET 指令、登录页地址与按整秒换算的 maxTimeout
+    const byparrCall = calls[0];
+    expect(byparrCall.method).toBe("POST");
+    expect(JSON.parse(byparrCall.body)).toEqual({ cmd: "request.get", url: CLIENTAREA_URL, maxTimeout: 60 });
+    // 登录凭据只发给花云面板，绝不进入 Byparr 请求
+    expect(byparrCall.body).not.toContain("localtest-password");
+    expect(byparrCall.headers.get("user-agent")).toContain("Chrome");
+    expect(byparrCall.headers.get("cf-access-client-id")).toBe("access-id");
+    expect(byparrCall.headers.get("cf-access-client-secret")).toBe("access-secret");
+
+    // 直连三步带的是 Byparr 的 User-Agent 与面板域名下的 Cookie，其他域名的 Cookie 不转发
+    for (const call of calls.slice(1)) {
+      expect(call.headers.get("user-agent")).toBe(BYPARR_USER_AGENT);
+      expect(call.headers.get("cookie")).toContain("cf_clearance=localtest-clearance");
+      expect(call.headers.get("cookie")).toContain("__cf_bm=localtest-bm");
+      expect(call.headers.get("cookie")).not.toContain("localtest-foreign");
+    }
+    expect(calls[2].method).toBe("POST");
+    expect(calls[2].body).toContain(`token=${TOKEN_HEX}`);
+    expect(calls[2].body).toContain(encodeURIComponent("localtest-password"));
+
+    // 与 FlareSolverr 模式一致：每次都重新求解，不读写 KV 会话缓存
+    expect(store.get).not.toHaveBeenCalled();
+    expect(store.put).not.toHaveBeenCalled();
+  });
+
+  it("stops before the password leaves when the direct login page is challenged again", async () => {
+    const { fetchImpl, calls } = createRelayFetch((call) => {
+      if (call.url === BYPARR_ENDPOINT) return byparrOk(BYPARR_LOGIN_PAGE);
+      return challengeResponse();
+    });
+
+    const result = await activateFlowerCloudSubscription(input, { fetchImpl });
+
+    expect(result).toEqual({
+      ok: false,
+      cloudflareBlocked: true,
+      error:
+        "触发 Cloudflare 人机认证（HTTP 403），已主动停止本次刷新。cf_clearance 与出口 IP、User-Agent 绑定，Worker 需与 Byparr 使用同一出口 IP",
+    });
+    expect(calls.map((call) => call.url)).toEqual([BYPARR_ENDPOINT, CLIENTAREA_URL]);
+  });
+
+  it("points to FlareSolverr when the cleared login page itself carries a Turnstile widget", async () => {
+    const { fetchImpl, calls } = createRelayFetch((call) => {
+      if (call.url === BYPARR_ENDPOINT) return byparrOk(BYPARR_LOGIN_PAGE);
+      if (call.url === CLIENTAREA_URL) {
+        return new Response(
+          `<html><script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>` +
+            `<form><input type="hidden" name="token" value="${TOKEN_HEX}"></form></html>`,
+          { status: 200 }
+        );
+      }
+      return undefined;
+    });
+
+    const result = await activateFlowerCloudSubscription(input, { fetchImpl });
+
+    expect(result).toEqual({
+      ok: false,
+      cloudflareBlocked: true,
+      error:
+        "触发 Cloudflare 人机认证或拦截页（HTTP 200），已主动停止本次刷新。cf_clearance 已被接受，但登录页自带人机验证组件，Byparr 模式无法代为提交登录，请改用 FlareSolverr",
+    });
+    expect(calls.map((call) => call.url)).toEqual([BYPARR_ENDPOINT, CLIENTAREA_URL]);
+  });
+
+  it("fails without contacting the panel when Byparr still returns the challenge page", async () => {
+    const { fetchImpl, calls } = createRelayFetch(() =>
+      byparrOk({
+        ...BYPARR_LOGIN_PAGE,
+        response: `<html><head><title>Just a moment...</title></head><script>window._cf_chl_opt = {};</script></html>`,
+      })
+    );
+
+    const result = await activateFlowerCloudSubscription(input, { fetchImpl });
+
+    expect(result).toEqual({
+      ok: false,
+      cloudflareBlocked: true,
+      error: "Byparr 返回的仍是 Cloudflare 认证页，未能通过人机认证，已停止本次刷新",
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("accepts a solved login page that embeds a Turnstile script", async () => {
+    const { fetchImpl, calls } = createRelayFetch((call) => {
+      if (call.url === BYPARR_ENDPOINT) {
+        return byparrOk({
+          ...BYPARR_LOGIN_PAGE,
+          response:
+            `<html><script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>` +
+            `<form><input type="hidden" name="token" value="${TOKEN_HEX}"></form></html>`,
+        });
+      }
+      return panelHandler(call);
+    });
+
+    const result = await activateFlowerCloudSubscription(input, { fetchImpl });
+
+    expect(result).toEqual({ ok: true, cachedSession: false });
+    expect(calls).toHaveLength(4);
+  });
+
+  it("requires User-Agent and panel cookies from Byparr before touching the panel", async () => {
+    const noUserAgent = createRelayFetch(() => byparrOk({ ...BYPARR_LOGIN_PAGE, userAgent: "" }));
+    await expect(activateFlowerCloudSubscription(input, { fetchImpl: noUserAgent.fetchImpl })).resolves.toEqual({
+      ok: false,
+      error: "Byparr 未返回 User-Agent，cf_clearance 必须与它成对复用，已停止本次刷新",
+    });
+    expect(noUserAgent.calls).toHaveLength(1);
+
+    const foreignOnly = createRelayFetch(() =>
+      byparrOk({ ...BYPARR_LOGIN_PAGE, cookies: [{ name: "foreign", value: "x", domain: "sso.example.net" }] })
+    );
+    await expect(activateFlowerCloudSubscription(input, { fetchImpl: foreignOnly.fetchImpl })).resolves.toEqual({
+      ok: false,
+      error: "Byparr 未返回面板域名的 Cookie，没有可供直连复用的 cf_clearance，已停止本次刷新",
+    });
+    expect(foreignOnly.calls).toHaveLength(1);
+  });
+
+  it("translates Byparr HTTP errors into actionable messages", async () => {
+    const timedOut = createRelayFetch(() => new Response('{"detail":"Timed out"}', { status: 408 }));
+    await expect(activateFlowerCloudSubscription(input, { fetchImpl: timedOut.fetchImpl })).resolves.toEqual({
+      ok: false,
+      error: "Byparr 在限定时间内未能通过 Cloudflare 人机认证（HTTP 408）",
+    });
+
+    const unreachable = createRelayFetch(() => new Response('{"detail":"Could not reach"}', { status: 502 }));
+    await expect(activateFlowerCloudSubscription(input, { fetchImpl: unreachable.fetchImpl })).resolves.toEqual({
+      ok: false,
+      error: "Byparr 无法访问目标站点（HTTP 502）",
+    });
+
+    const rejected = createRelayFetch(() => new Response("Access denied", { status: 403 }));
+    const rejectedResult = await activateFlowerCloudSubscription(input, { fetchImpl: rejected.fetchImpl });
+    expect(rejectedResult.ok).toBe(false);
+    if (!rejectedResult.ok) {
+      expect(rejectedResult.error).toContain("CF_ACCESS_CLIENT_ID");
+    }
+  });
+
+  it("reports wrong credentials from the relayed login and never retries Byparr", async () => {
+    const { fetchImpl, calls } = createRelayFetch((call) => {
+      if (call.url === BYPARR_ENDPOINT) return byparrOk(BYPARR_LOGIN_PAGE);
+      if (call.url === LOGIN_URL) {
+        return new Response(null, { status: 302, headers: [["location", "/clientarea.php?incorrect=true"]] });
+      }
+      return panelHandler(call);
+    });
+
+    const result = await activateFlowerCloudSubscription(input, { fetchImpl });
+
+    expect(result).toEqual({ ok: false, error: "花云登录失败：账号或密码错误" });
+    expect(calls.filter((call) => call.url === BYPARR_ENDPOINT)).toHaveLength(1);
+  });
+
+  it("rejects private Byparr endpoints before sending any request", async () => {
+    const { fetchImpl, calls } = createRelayFetch(() => byparrOk(BYPARR_LOGIN_PAGE));
+
+    const result = await activateFlowerCloudSubscription(
+      { ...input, byparrUrl: "http://127.0.0.1:8191/v1" },
+      { fetchImpl }
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain("Byparr 地址无效");
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it("prefers FlareSolverr when both solver addresses are given", async () => {
+    const { fetchImpl, calls } = createRelayFetch((call) => {
+      if (call.url === BYPARR_ENDPOINT) return byparrOk(BYPARR_LOGIN_PAGE);
+      const payload = JSON.parse(call.body) as { cmd: string; url?: string };
+      if (payload.cmd === "sessions.create" || payload.cmd === "sessions.destroy") {
+        return flareSolverrSessionOk("ok");
+      }
+      if (payload.cmd === "request.post") {
+        return flareSolverrOk({ url: CLIENTAREA_URL, status: 200, response: "" });
+      }
+      if (payload.url?.includes("ActivateSublink")) {
+        return flareSolverrOk({ url: payload.url, status: 200, response: "success" });
+      }
+      return flareSolverrOk({ url: payload.url, status: 200, response: `<input name="token" value="${TOKEN_HEX}">` });
+    });
+
+    const result = await activateFlowerCloudSubscription(
+      { ...input, flaresolverrUrl: FLARESOLVERR_ENDPOINT },
+      { fetchImpl }
+    );
+
+    expect(result).toEqual({ ok: true, cachedSession: false });
+    expect(calls.map((call) => call.url)).toEqual([
+      FLARESOLVERR_ENDPOINT,
+      FLARESOLVERR_ENDPOINT,
+      FLARESOLVERR_ENDPOINT,
+      FLARESOLVERR_ENDPOINT,
+      FLARESOLVERR_ENDPOINT,
+    ]);
+    expect(calls[0].body).toContain("sessions.create");
+  });
+});
+
+describe("Cloudflare page detection", () => {
+  it("still stops the direct flow on a challenge page and on a login form with Turnstile", async () => {
+    const challenged = await activateFlowerCloudSubscription(
+      { sourceId: "s1", productUrl: PRODUCT_URL, username: "user@example.com", password: "localtest-password" },
+      { fetchImpl: vi.fn(async () => challengeResponse()) as unknown as typeof fetch }
+    );
+    expect(challenged).toEqual({
+      ok: false,
+      cloudflareBlocked: true,
+      error: "触发 Cloudflare 人机认证（HTTP 403），已主动停止本次刷新",
+    });
+
+    const fetchImpl = vi.fn(async () =>
+      new Response('<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>', { status: 200 })
+    ) as unknown as typeof fetch;
+    const withTurnstile = await activateFlowerCloudSubscription(
+      { sourceId: "s1", productUrl: PRODUCT_URL, username: "user@example.com", password: "localtest-password" },
+      { fetchImpl }
+    );
+    expect(withTurnstile).toEqual({
+      ok: false,
+      cloudflareBlocked: true,
+      error: "触发 Cloudflare 人机认证或拦截页（HTTP 200），已主动停止本次刷新",
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });

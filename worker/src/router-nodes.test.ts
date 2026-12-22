@@ -794,6 +794,66 @@ describe("花云自动激活配置校验与脱敏", () => {
       password: "secret-fc-password",
     });
   });
+
+  it("accepts at most one challenge solver address and clears it when saved blank", async () => {
+    const h = createHarness();
+    const productUrl = "https://panel.example.com/clientarea.php?action=productdetails&id=123456";
+    const source = {
+      name: "FC",
+      kind: "remote",
+      url: "https://sub.example.com/sub",
+      activation: {
+        enabled: true,
+        productUrl,
+        username: "u@example.com",
+        password: "localtest-password",
+      },
+    };
+
+    const bothRes = await saveSources(h, [
+      {
+        ...source,
+        activation: {
+          ...source.activation,
+          flaresolverrUrl: "https://flaresolverr.example.com/v1",
+          byparrUrl: "https://byparr.example.com/v1",
+        },
+      },
+    ]);
+    expect(bothRes.status).toBe(400);
+    expect(await bothRes.text()).toContain("FlareSolverr 与 Byparr 地址只能填写一个");
+
+    const privateRes = await saveSources(h, [
+      { ...source, activation: { ...source.activation, byparrUrl: "http://127.0.0.1:8191/v1" } },
+    ]);
+    expect(privateRes.status).toBe(400);
+
+    const createRes = await saveSources(h, [
+      { ...source, activation: { ...source.activation, byparrUrl: "https://byparr.example.com/v1" } },
+    ]);
+    expect(createRes.status).toBe(200);
+    type ActivationDto = Record<string, unknown>;
+    const created = JSON.parse(await createRes.text()) as { sources: Array<{ id: string; activation?: ActivationDto }> };
+    expect(created.sources[0].activation).toMatchObject({ enabled: true, byparrUrl: "https://byparr.example.com/v1" });
+    expect(created.sources[0].activation).not.toHaveProperty("flaresolverrUrl");
+    expect(await h.store.getSourceActivationCredentials(created.sources[0].id)).toMatchObject({
+      byparrUrl: "https://byparr.example.com/v1",
+    });
+
+    // 地址留空保存即切回直连，DTO 不再带回任何认证处理服务地址
+    const updateRes = await saveSources(h, [
+      {
+        ...source,
+        id: created.sources[0].id,
+        activation: { enabled: true, productUrl, username: "u@example.com" },
+      },
+    ]);
+    expect(updateRes.status).toBe(200);
+    const updated = JSON.parse(await updateRes.text()) as { sources: Array<{ activation?: ActivationDto }> };
+    expect(updated.sources[0].activation).not.toHaveProperty("byparrUrl");
+    expect(updated.sources[0].activation).not.toHaveProperty("flaresolverrUrl");
+    expect(await h.store.getSourceActivationCredentials(created.sources[0].id)).not.toHaveProperty("byparrUrl");
+  });
 });
 
 describe("POST /api/monitor/servers", () => {

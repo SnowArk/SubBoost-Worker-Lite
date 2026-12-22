@@ -22,6 +22,7 @@ export type FlowerCloudActivationDto = {
   productUrl: string;
   username: string;
   flaresolverrUrl?: string;
+  byparrUrl?: string;
   hasPassword: boolean;
 };
 
@@ -30,6 +31,7 @@ export type FlowerCloudActivationInput = {
   productUrl: string;
   username: string;
   flaresolverrUrl?: string;
+  byparrUrl?: string;
   password?: string;
 };
 

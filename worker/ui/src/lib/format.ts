@@ -64,8 +64,8 @@ export function describeSourceErrorHint(error?: string | null): string {
   if (/\b429\b/i.test(text)) {
     return "常见原因：上游触发频率限制，建议稍后再试或降低刷新频率。";
   }
-  if (/cloudflare|turnstile|flaresolverr|人机/i.test(text)) {
-    return "常见原因：命中上游反爬或人机校验，请检查自动激活账号与 FlareSolverr 配置。";
+  if (/cloudflare|turnstile|flaresolverr|byparr|人机/i.test(text)) {
+    return "常见原因：命中上游反爬或人机校验，请检查自动激活账号与认证处理服务（FlareSolverr 或 Byparr）配置。";
   }
   if (/\b5\d\d\b|timeout|超时|network|fetch/i.test(text)) {
     return "常见原因：上游服务暂时不可达或响应超时，可稍后重试。";

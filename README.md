@@ -147,8 +147,8 @@ npm run worker:deploy
 | `AGE_ONLY` | Variable | 否 | 设为 `1` 或 `true` 时禁用全部非 AGE 订阅入口（`/sub/*` 与 `/s/*` 返回 `403`），仅保留 `/age/<ageToken>` |
 | `APP_NAME` | Variable | 否 | 自定义管理端展示名称，默认 `SubBoost Lite` |
 | `DEFAULT_USER_AGENT` | Variable | 否 | 覆盖抓取上游订阅时的默认 `User-Agent` |
-| `CF_ACCESS_CLIENT_ID` | Secret | 否 | FlareSolverr 端点受 Cloudflare Access 保护时的 Service Token Client ID，与 `CF_ACCESS_CLIENT_SECRET` 成对配置后随每个 FlareSolverr 请求发送认证头 |
-| `CF_ACCESS_CLIENT_SECRET` | Secret | 否 | FlareSolverr 端点受 Cloudflare Access 保护时的 Service Token Client Secret |
+| `CF_ACCESS_CLIENT_ID` | Secret | 否 | 人机认证处理服务（FlareSolverr 或 Byparr）端点受 Cloudflare Access 保护时的 Service Token Client ID，与 `CF_ACCESS_CLIENT_SECRET` 成对配置后随每个认证处理服务请求发送认证头 |
+| `CF_ACCESS_CLIENT_SECRET` | Secret | 否 | 人机认证处理服务端点受 Cloudflare Access 保护时的 Service Token Client Secret |
 
 生成 32 字节随机密钥的通用命令：
 

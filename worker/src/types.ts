@@ -102,12 +102,22 @@ export const SHORT_CODE_PATTERN = /^(?:[A-Za-z0-9_-]{8}|[A-Za-z0-9_-]{16})$/;
  */
 export type SourceKind = "remote" | "manual" | "monitor";
 
+/**
+ * Cloudflare 人机认证处理服务的种类。
+ *
+ * - `flaresolverr`：支持会话与 POST，登录与激活全程在它的浏览器里完成；
+ * - `byparr`：只支持 GET 且不保留会话，只用它取得 cf_clearance 与 User-Agent。
+ */
+export type ChallengeSolverKind = "flaresolverr" | "byparr";
+
 export type FlowerCloudActivationInput = {
   enabled: boolean;
   productUrl: string;
   username: string;
   /** 可选：填写后激活流程改经 FlareSolverr 无头浏览器执行，用于通过 Cloudflare 人机认证 */
   flaresolverrUrl?: string;
+  /** 可选：填写后先经 Byparr 取得 cf_clearance 与 User-Agent，再由 Worker 带着它们直连完成登录与激活 */
+  byparrUrl?: string;
   /** 修改既有源时留空表示沿用已保存的密码。 */
   password?: string;
 };
@@ -117,6 +127,7 @@ export type FlowerCloudActivationDto = {
   productUrl: string;
   username: string;
   flaresolverrUrl?: string;
+  byparrUrl?: string;
   hasPassword: boolean;
 };
 
@@ -125,6 +136,7 @@ export type StoredFlowerCloudActivation = {
   productUrl: string;
   username: string;
   flaresolverrUrl?: string;
+  byparrUrl?: string;
   passwordEnc: string;
 };
 

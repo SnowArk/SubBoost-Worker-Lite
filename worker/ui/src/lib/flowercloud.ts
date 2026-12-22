@@ -1,11 +1,30 @@
+import type { FlowerCloudActivationDto } from "./types";
+
 export type FlowerCloudProductUrlPreview =
   | { ok: true; baseUrl: string; serviceId: string }
   | { ok: false; reason: string };
 
-export type FlareSolverrEndpointCheck = { ok: true } | { ok: false; reason: string };
+/** 源编辑抽屉里「Cloudflare 人机认证处理」的可选项，direct 表示不使用处理服务、由 Worker 直连。 */
+export type ChallengeSolverChoice = "direct" | "flaresolverr" | "byparr";
+
+export const CHALLENGE_SOLVER_LABELS = {
+  flaresolverr: "FlareSolverr",
+  byparr: "Byparr",
+} as const satisfies Record<Exclude<ChallengeSolverChoice, "direct">, string>;
+
+/** 已保存的激活配置使用了哪种认证处理服务，两个地址都没有时表示直连。 */
+export function resolveChallengeSolverChoice(
+  activation: Pick<FlowerCloudActivationDto, "flaresolverrUrl" | "byparrUrl"> | undefined
+): ChallengeSolverChoice {
+  if (activation?.byparrUrl) return "byparr";
+  if (activation?.flaresolverrUrl) return "flaresolverr";
+  return "direct";
+}
+
+export type ChallengeSolverEndpointCheck = { ok: true } | { ok: false; reason: string };
 
 /** 在管理端表单内做基础格式校验，公网可达性等安全校验由后端保存时执行。 */
-export function validateFlareSolverrEndpoint(raw: string): FlareSolverrEndpointCheck {
+export function validateChallengeSolverEndpoint(raw: string, label: string): ChallengeSolverEndpointCheck {
   const trimmed = raw.trim();
   if (!trimmed) {
     return { ok: true };
@@ -14,10 +33,10 @@ export function validateFlareSolverrEndpoint(raw: string): FlareSolverrEndpointC
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { ok: false, reason: "FlareSolverr 地址格式无效，请输入完整的 http/https 地址" };
+    return { ok: false, reason: `${label} 地址格式无效，请输入完整的 http/https 地址` };
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return { ok: false, reason: "FlareSolverr 地址仅支持 http 或 https 协议" };
+    return { ok: false, reason: `${label} 地址仅支持 http 或 https 协议` };
   }
   return { ok: true };
 }

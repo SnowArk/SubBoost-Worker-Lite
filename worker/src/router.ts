@@ -143,7 +143,7 @@ function appName(env: Env): string {
 
 function buildPipelineDeps(env: Env, overrides: RouterDeps): PipelineDeps {
   const now = overrides.now ?? (() => new Date());
-  const activationFlareSolverrAccess =
+  const activationSolverAccess =
     env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET
       ? { clientId: env.CF_ACCESS_CLIENT_ID, clientSecret: env.CF_ACCESS_CLIENT_SECRET }
       : undefined;
@@ -154,7 +154,7 @@ function buildPipelineDeps(env: Env, overrides: RouterDeps): PipelineDeps {
       now,
       defaultUserAgent: resolveDefaultUserAgent(env),
       env,
-      ...(activationFlareSolverrAccess ? { activationFlareSolverrAccess } : {}),
+      ...(activationSolverAccess ? { activationSolverAccess } : {}),
     }
   );
 }
@@ -513,8 +513,9 @@ function readSourceActivation(
   }
   const password = typeof input.password === "string" ? input.password : "";
   const flaresolverrUrl = stringField(input.flaresolverrUrl).trim();
+  const byparrUrl = stringField(input.byparrUrl).trim();
 
-  if (!enabled && !productUrl && !username && !password && !flaresolverrUrl) {
+  if (!enabled && !productUrl && !username && !password && !flaresolverrUrl && !byparrUrl) {
     return undefined;
   }
 
@@ -536,10 +537,20 @@ function readSourceActivation(
   if (flaresolverrUrl.length > 300) {
     throw new ApiError(400, "VALIDATION_ERROR", `${prefix}FlareSolverr 地址不能超过 300 字符`);
   }
-  if (flaresolverrUrl) {
-    const endpointCheck = validatePublicHttpUrl(flaresolverrUrl);
+  if (byparrUrl.length > 300) {
+    throw new ApiError(400, "VALIDATION_ERROR", `${prefix}Byparr 地址不能超过 300 字符`);
+  }
+  if (flaresolverrUrl && byparrUrl) {
+    throw new ApiError(400, "VALIDATION_ERROR", `${prefix}FlareSolverr 与 Byparr 地址只能填写一个`);
+  }
+  for (const [label, solverUrl] of [
+    ["FlareSolverr", flaresolverrUrl],
+    ["Byparr", byparrUrl],
+  ] as const) {
+    if (!solverUrl) continue;
+    const endpointCheck = validatePublicHttpUrl(solverUrl);
     if (!endpointCheck.ok) {
-      throw new ApiError(400, "VALIDATION_ERROR", `${prefix}FlareSolverr ${endpointCheck.reason}`);
+      throw new ApiError(400, "VALIDATION_ERROR", `${prefix}${label} ${endpointCheck.reason}`);
     }
   }
 
@@ -548,6 +559,7 @@ function readSourceActivation(
     productUrl,
     username,
     ...(flaresolverrUrl ? { flaresolverrUrl } : {}),
+    ...(byparrUrl ? { byparrUrl } : {}),
     ...(password ? { password } : {}),
   };
 }

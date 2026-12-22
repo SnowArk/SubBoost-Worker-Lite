@@ -1582,6 +1582,80 @@ describe("花云刷新前自动激活流水线", () => {
     expect(preserved?.nodeCount).toBe(1);
     expect(preserved?.nodes[0].name).toBe("fc-hk-1");
   });
+
+  it("solves the challenge through Byparr first and keeps the direct login flow when byparrUrl is set", async () => {
+    const productUrl = "https://panel.example.com/clientarea.php?action=productdetails&id=123456";
+    const tokenHex = "0123456789abcdef0123456789abcdef01234567";
+    const byparrEndpoint = "https://byparr.example.com/v1";
+    const events: string[] = [];
+
+    const [source] = await h.store.saveSources([
+      {
+        name: "花云",
+        kind: "remote",
+        url: "https://sub.example.com/sub",
+        activation: {
+          enabled: true,
+          productUrl,
+          username: "user@example.com",
+          password: "localtest-password",
+          byparrUrl: byparrEndpoint,
+        },
+      },
+    ]);
+
+    h.deps.activationFetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === byparrEndpoint) {
+        events.push("byparr-solve");
+        // Byparr 把小于 1000 的 maxTimeout 当秒，下发值必须落在整秒区间
+        const body = JSON.parse(String(init?.body)) as { cmd: string; maxTimeout: number };
+        expect(body.cmd).toBe("request.get");
+        expect(body.maxTimeout).toBeLessThan(1000);
+        return new Response(
+          JSON.stringify({
+            status: "ok",
+            message: "Success",
+            solution: {
+              url: "https://panel.example.com/clientarea.php",
+              status: 200,
+              userAgent: "Mozilla/5.0 (X11; Linux aarch64; rv:143.0) Gecko/20100101 Firefox/143.0",
+              response: `<input name="token" value="${tokenHex}">`,
+              cookies: [{ name: "cf_clearance", value: "localtest-clearance", domain: ".panel.example.com" }],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (url.endsWith("/clientarea.php")) {
+        events.push("activate-step1");
+        return new Response(`<input name="token" value="${tokenHex}">`, {
+          status: 200,
+          headers: [["set-cookie", "WHMCSs1=tok1; path=/"]],
+        });
+      }
+      if (url.endsWith("/dologin.php")) {
+        events.push("activate-step2");
+        return new Response(null, {
+          status: 302,
+          headers: [["location", "/clientarea.php"], ["set-cookie", "WHMCSs1=tok2; path=/"]],
+        });
+      }
+      events.push("activate-step3");
+      return new Response("success", { status: 200 });
+    }) as unknown as typeof fetch;
+
+    h.deps.fetchText = vi.fn(async () =>
+      okResponse(base64Subscription([ssNode("fc-hk-1", 8388)]))
+    ) as unknown as PipelineDeps["fetchText"];
+
+    const refresh = await refreshAll(h.deps, { trigger: "manual" });
+    expect("status" in refresh).toBe(true);
+    if ("status" in refresh) {
+      expect(refresh.status.sources[0]).toEqual({ sourceId: source.id, ok: true, nodeCount: 1 });
+    }
+    expect(events).toEqual(["byparr-solve", "activate-step1", "activate-step2", "activate-step3"]);
+  });
 });
 
 describe("监控源（kind: monitor）", () => {

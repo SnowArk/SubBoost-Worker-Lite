@@ -290,6 +290,7 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
               ...(stored.activation.flaresolverrUrl
                 ? { flaresolverrUrl: stored.activation.flaresolverrUrl }
                 : {}),
+              ...(stored.activation.byparrUrl ? { byparrUrl: stored.activation.byparrUrl } : {}),
               hasPassword: Boolean(stored.activation.passwordEnc),
             },
           }
@@ -363,6 +364,9 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
           username: input.activation.username.trim(),
           ...(input.activation.flaresolverrUrl?.trim()
             ? { flaresolverrUrl: input.activation.flaresolverrUrl.trim() }
+            : {}),
+          ...(input.activation.byparrUrl?.trim()
+            ? { byparrUrl: input.activation.byparrUrl.trim() }
             : {}),
           passwordEnc,
         };
@@ -1146,6 +1150,7 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
     username: string;
     password: string;
     flaresolverrUrl?: string;
+    byparrUrl?: string;
   } | null> {
     const keys = requireEncryptionKeys(env);
     const stored = await listStoredSources();
@@ -1161,6 +1166,7 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
         ...(target.activation.flaresolverrUrl
           ? { flaresolverrUrl: target.activation.flaresolverrUrl }
           : {}),
+        ...(target.activation.byparrUrl ? { byparrUrl: target.activation.byparrUrl } : {}),
       };
     } catch {
       return null;

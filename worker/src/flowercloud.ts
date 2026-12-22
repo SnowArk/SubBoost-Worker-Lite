@@ -1,34 +1,37 @@
 import { sha256Hex } from "./crypto";
 import { validatePublicHttpUrl } from "./ssrf";
-import type { FlowerCloudSessionRecord } from "./types";
+import type { ChallengeSolverKind, FlowerCloudSessionRecord } from "./types";
 
 const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const DEFAULT_ACTIVATION_TIMEOUT_MS = 15000;
-// FlareSolverr 用无头浏览器过 Turnstile 挑战，单步就要等待页面加载与挑战求解，
+// 人机认证处理服务要用无头浏览器过 Turnstile 挑战，单步就要等待页面加载与挑战求解，
 // 整段流程耗时以十秒计，预算必须与直连模式的 15 秒分开。
-const DEFAULT_FLARESOLVERR_ACTIVATION_TIMEOUT_MS = 120000;
-const FLARESOLVERR_STEP_TIMEOUT_MS = 60000;
-const FLARESOLVERR_HTTP_TIMEOUT_MS = 65000;
-/** 单个 FlareSolverr 步骤的最长等待，预算低于该值时调用方应跳过激活而不是必然超时。 */
-export const FLARESOLVERR_MIN_ACTIVATION_BUDGET_MS = 60000;
+const DEFAULT_SOLVER_ACTIVATION_TIMEOUT_MS = 120000;
+const SOLVER_STEP_TIMEOUT_MS = 60000;
+const SOLVER_HTTP_TIMEOUT_MS = 65000;
+/** 单个认证处理步骤的最长等待，预算低于该值时调用方应跳过激活而不是必然超时。 */
+export const CHALLENGE_SOLVER_MIN_ACTIVATION_BUDGET_MS = 60000;
 const SERVICE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const TOKEN_PATTERNS = [
   /<input[^>]*\bname=["']token["'][^>]*\bvalue=["']([0-9a-f]{40})["']/i,
   /<input[^>]*\bvalue=["']([0-9a-f]{40})["'][^>]*\bname=["']token["']/i,
 ];
 
-const CLOUDFLARE_CHALLENGE_MARKERS = [
+// Cloudflare 认证页与拦截页自身的正文特征。
+const CLOUDFLARE_CHALLENGE_PAGE_MARKERS = [
   "cdn-cgi/challenge-platform",
   "cf-browser-verification",
-  "challenges.cloudflare.com",
   "__cf_chl_",
   "_cf_chl_opt",
   "<title>just a moment...</title>",
   "attention required! | cloudflare",
   "enable javascript and cookies to continue",
 ];
+// 登录表单内嵌的 Turnstile 组件也从 challenges.cloudflare.com 加载。只命中它说明页面自身
+// 带人机验证，与还停在认证页不是一回事。
+const CLOUDFLARE_TURNSTILE_MARKER = "challenges.cloudflare.com";
 
 export type ParsedFlowerCloudProductUrl =
   | { ok: true; baseUrl: string; serviceId: string; productUrl: string }
@@ -45,12 +48,21 @@ export type FlowerCloudActivateInput = {
   productUrl: string;
   username: string;
   password: string;
-  /** 可选：填写后激活流程改经该 FlareSolverr 端点执行，不再直连花云。 */
+  /** 可选：填写后激活流程改经 FlareSolverr 无头浏览器端到端执行。 */
   flaresolverrUrl?: string;
+  /** 可选：填写后先经 Byparr 取得 cf_clearance 与 User-Agent，再由 Worker 带着它们直连完成登录与激活。 */
+  byparrUrl?: string;
 };
 
-/** FlareSolverr 端点受 Cloudflare Access 保护时的 Service Token，随每个请求发送。 */
-export type FlareSolverrAccessCredentials = {
+/** 已选定的 Cloudflare 人机认证处理服务，label 是界面与报错里使用的服务名。 */
+export type ChallengeSolver = {
+  kind: ChallengeSolverKind;
+  label: string;
+  url: string;
+};
+
+/** 认证处理服务端点受 Cloudflare Access 保护时的 Service Token，随每个请求发送。 */
+export type ChallengeSolverAccessCredentials = {
   clientId: string;
   clientSecret: string;
 };
@@ -60,9 +72,9 @@ export type FlowerCloudActivateDeps = {
   now?: () => Date;
   sessionStore?: FlowerCloudSessionStore;
   timeoutMs?: number;
-  /** FlareSolverr 模式的整体预算，缺省 120 秒；直连模式继续使用 timeoutMs。 */
-  flaresolverrTimeoutMs?: number;
-  flaresolverrAccess?: FlareSolverrAccessCredentials;
+  /** 经认证处理服务激活时的整体预算，缺省 120 秒；直连模式继续使用 timeoutMs。 */
+  solverTimeoutMs?: number;
+  solverAccess?: ChallengeSolverAccessCredentials;
 };
 
 export type FlowerCloudActivateResult =
@@ -164,25 +176,47 @@ export function extractFlowerCloudCsrfToken(html: string): string | null {
   return null;
 }
 
-function detectCloudflareBlock(response: Response, bodyText?: string): string | null {
+function containsAnyMarker(bodyText: string, markers: string[]): boolean {
+  const lowerBody = bodyText.toLowerCase();
+  return markers.some((marker) => lowerBody.includes(marker));
+}
+
+type CloudflareBlock = {
+  message: string;
+  /** 页面自身带人机验证组件（如登录表单的 Turnstile），与停在认证页不是一回事。 */
+  pageCheck: boolean;
+};
+
+function detectCloudflareBlock(response: Response, bodyText?: string): CloudflareBlock | null {
   const cfMitigated = response.headers.get("cf-mitigated")?.toLowerCase() ?? "";
   if (cfMitigated.includes("challenge")) {
-    return `触发 Cloudflare 人机认证（HTTP ${response.status}），已主动停止本次刷新`;
+    return {
+      message: `触发 Cloudflare 人机认证（HTTP ${response.status}），已主动停止本次刷新`,
+      pageCheck: false,
+    };
   }
 
-  const lowerBody = bodyText ? bodyText.toLowerCase() : "";
-  const matchedBody = CLOUDFLARE_CHALLENGE_MARKERS.some((marker) => lowerBody.includes(marker));
-  if (matchedBody) {
-    return `触发 Cloudflare 人机认证或拦截页（HTTP ${response.status}），已主动停止本次刷新`;
+  if (bodyText) {
+    const onChallengePage = containsAnyMarker(bodyText, CLOUDFLARE_CHALLENGE_PAGE_MARKERS);
+    const hasTurnstile = bodyText.toLowerCase().includes(CLOUDFLARE_TURNSTILE_MARKER);
+    if (onChallengePage || hasTurnstile) {
+      return {
+        message: `触发 Cloudflare 人机认证或拦截页（HTTP ${response.status}），已主动停止本次刷新`,
+        pageCheck: !onChallengePage,
+      };
+    }
   }
 
   if (response.status === 403 || response.status === 429 || response.status === 503) {
     const server = response.headers.get("server")?.toLowerCase() ?? "";
     const hasCfRay = Boolean(response.headers.get("cf-ray"));
     if (server.includes("cloudflare") || hasCfRay) {
-      return `触发 Cloudflare 安全拦截（HTTP ${response.status}），已主动停止本次刷新`;
+      return {
+        message: `触发 Cloudflare 安全拦截（HTTP ${response.status}），已主动停止本次刷新`,
+        pageCheck: false,
+      };
     }
-    return `花云站点拒绝访问（HTTP ${response.status}），已停止本次刷新`;
+    return { message: `花云站点拒绝访问（HTTP ${response.status}），已停止本次刷新`, pageCheck: false };
   }
 
   return null;
@@ -192,10 +226,14 @@ async function cancelBodySafely(response: Response): Promise<void> {
   await response.body?.cancel().catch(() => undefined);
 }
 
-function buildStepHeaders(jar: FlowerCloudCookieJar, extra: Record<string, string> = {}): Record<string, string> {
+function buildStepHeaders(
+  jar: FlowerCloudCookieJar,
+  extra: Record<string, string> = {},
+  userAgent: string = BROWSER_USER_AGENT
+): Record<string, string> {
   const cookieHeader = jar.header();
   return {
-    "user-agent": BROWSER_USER_AGENT,
+    "user-agent": userAgent,
     ...(cookieHeader ? { cookie: cookieHeader } : {}),
     ...extra,
   };
@@ -220,18 +258,20 @@ function buildActivateLinkUrl(baseUrl: string, serviceId: string): string {
   return `${baseUrl}/clientarea.php?action=productdetails&id=${sid}&V2raySocksAction=ActivateSublink&Serviceid=${sid}`;
 }
 
+type ActivateStepResult =
+  | { state: "ok" }
+  | { state: "session-expired" }
+  | { state: "blocked"; error: string; cloudflareBlocked: boolean; pageCheck: boolean }
+  | { state: "failed"; error: string };
+
 async function runActivateStep(
   baseUrl: string,
   serviceId: string,
   jar: FlowerCloudCookieJar,
   fetchImpl: typeof fetch,
-  remainingMs: number
-): Promise<
-  | { state: "ok" }
-  | { state: "session-expired" }
-  | { state: "blocked"; error: string; cloudflareBlocked: boolean }
-  | { state: "failed"; error: string }
-> {
+  remainingMs: number,
+  userAgent: string = BROWSER_USER_AGENT
+): Promise<ActivateStepResult> {
   const activateUrl = buildActivateLinkUrl(baseUrl, serviceId);
   const urlCheck = validatePublicHttpUrl(activateUrl);
   if (!urlCheck.ok) {
@@ -240,7 +280,7 @@ async function runActivateStep(
 
   const response = await fetchImpl(activateUrl, {
     method: "GET",
-    headers: buildStepHeaders(jar),
+    headers: buildStepHeaders(jar, {}, userAgent),
     redirect: "manual",
     signal: AbortSignal.timeout(remainingMs),
   });
@@ -249,7 +289,12 @@ async function runActivateStep(
     const blockedHeaderOnly = detectCloudflareBlock(response);
     await cancelBodySafely(response);
     if (blockedHeaderOnly) {
-      return { state: "blocked", error: blockedHeaderOnly, cloudflareBlocked: true };
+      return {
+        state: "blocked",
+        error: blockedHeaderOnly.message,
+        cloudflareBlocked: true,
+        pageCheck: blockedHeaderOnly.pageCheck,
+      };
     }
     return { state: "session-expired" };
   }
@@ -257,7 +302,12 @@ async function runActivateStep(
   const body = await response.text();
   const blocked = detectCloudflareBlock(response, body);
   if (blocked) {
-    return { state: "blocked", error: blocked, cloudflareBlocked: true };
+    return {
+      state: "blocked",
+      error: blocked.message,
+      cloudflareBlocked: true,
+      pageCheck: blocked.pageCheck,
+    };
   }
 
   jar.absorb(response);
@@ -278,30 +328,39 @@ async function runActivateStep(
   return { state: "failed", error: "花云激活接口未返回 success，请检查套餐详情页 URL 是否正确" };
 }
 
-type FlareSolverrSolution = {
+type ChallengeSolverSolution = {
   url?: string;
   status?: number;
   response?: string;
+  userAgent?: string;
+  cookies?: unknown;
 };
 
-type FlareSolverrResponseBody = {
+type ChallengeSolverResponseBody = {
   status?: string;
   message?: string;
-  solution?: FlareSolverrSolution;
+  solution?: ChallengeSolverSolution;
 };
 
-/** 可预期的 FlareSolverr 调用失败，错误信息可以直接展示给用户。 */
-class FlareSolverrCallError extends Error {}
+/** 可预期的认证处理服务调用失败，错误信息可以直接展示给用户。 */
+class ChallengeSolverCallError extends Error {}
 
-async function callFlareSolverr(
-  endpointUrl: string,
+// Byparr 不用 body 里的 status 报错，而是直接返回 HTTP 状态码。
+const BYPARR_STATUS_REASONS: Record<number, string> = {
+  408: "在限定时间内未能通过 Cloudflare 人机认证",
+  422: "拒绝了请求参数",
+  502: "无法访问目标站点",
+};
+
+async function callChallengeSolver(
+  solver: ChallengeSolver,
   payload: Record<string, unknown>,
-  access: FlareSolverrAccessCredentials | undefined,
+  access: ChallengeSolverAccessCredentials | undefined,
   timeoutMs: number,
   requireSolution: boolean,
   fetchImpl: typeof fetch
-): Promise<FlareSolverrResponseBody> {
-  const response = await fetchImpl(endpointUrl, {
+): Promise<ChallengeSolverResponseBody> {
+  const response = await fetchImpl(solver.url, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -320,28 +379,43 @@ async function callFlareSolverr(
   });
   const bodyText = await response.text();
   if (response.status === 403) {
-    throw new FlareSolverrCallError(
-      "FlareSolverr 访问被拒绝（HTTP 403），请检查部署环境是否已配置 CF_ACCESS_CLIENT_ID 与 CF_ACCESS_CLIENT_SECRET"
+    throw new ChallengeSolverCallError(
+      `${solver.label} 访问被拒绝（HTTP 403），请检查部署环境是否已配置 CF_ACCESS_CLIENT_ID 与 CF_ACCESS_CLIENT_SECRET`
     );
   }
   if (response.status !== 200) {
-    throw new FlareSolverrCallError(`FlareSolverr 返回异常状态 HTTP ${response.status}`);
+    const reason = solver.kind === "byparr" ? BYPARR_STATUS_REASONS[response.status] : undefined;
+    throw new ChallengeSolverCallError(
+      reason
+        ? `${solver.label} ${reason}（HTTP ${response.status}）`
+        : `${solver.label} 返回异常状态 HTTP ${response.status}`
+    );
   }
-  let parsed: FlareSolverrResponseBody;
+  let parsed: ChallengeSolverResponseBody;
   try {
-    parsed = JSON.parse(bodyText) as FlareSolverrResponseBody;
+    parsed = JSON.parse(bodyText) as ChallengeSolverResponseBody;
   } catch {
-    throw new FlareSolverrCallError("FlareSolverr 返回了无法解析的响应");
+    throw new ChallengeSolverCallError(`${solver.label} 返回了无法解析的响应`);
   }
   if (parsed.status !== "ok") {
-    throw new FlareSolverrCallError(`FlareSolverr 执行失败：${parsed.message ?? "未知错误"}`);
+    throw new ChallengeSolverCallError(`${solver.label} 执行失败：${parsed.message ?? "未知错误"}`);
   }
-  // 只有 request.get / request.post 会携带页面结果；sessions.create 与
+  // FlareSolverr 只有 request.get 与 request.post 会携带页面结果；sessions.create 与
   // sessions.destroy 的成功响应没有 solution 字段，不能据此判定失败。
   if (requireSolution && !parsed.solution) {
-    throw new FlareSolverrCallError("FlareSolverr 未返回页面结果（solution），无法继续激活流程");
+    throw new ChallengeSolverCallError(`${solver.label} 未返回页面结果（solution），无法继续激活流程`);
   }
   return parsed;
+}
+
+function solverFlowFailure(err: unknown, label: string): FlowerCloudActivateResult {
+  if (isAbortOrTimeout(err)) {
+    return { ok: false, error: `${label} 请求超时，已停止本次刷新` };
+  }
+  if (err instanceof ChallengeSolverCallError) {
+    return { ok: false, error: err.message };
+  }
+  return { ok: false, error: `${label} 请求失败，已停止本次刷新` };
 }
 
 /** FlareSolverr 以浏览器 DOM 序列化返回页面，纯文本响应会被包上 HTML 骨架，判定前先取可见文字。 */
@@ -395,34 +469,27 @@ function classifyActivatePage(html: string, landedUrl: string): string {
  * 是否带 incorrect=true 判断，302 本身不代表成功。
  */
 async function activateViaFlareSolverr(
-  endpointUrl: string,
+  solver: ChallengeSolver,
   parsedUrl: { baseUrl: string; serviceId: string },
   credentials: { username: string; password: string },
-  access: FlareSolverrAccessCredentials | undefined,
+  access: ChallengeSolverAccessCredentials | undefined,
   deps: { fetchImpl: typeof fetch; now: () => Date; timeoutMs: number }
 ): Promise<FlowerCloudActivateResult> {
-  const endpointCheck = validatePublicHttpUrl(endpointUrl);
+  const endpointCheck = validatePublicHttpUrl(solver.url);
   if (!endpointCheck.ok) {
-    return { ok: false, error: `FlareSolverr 地址无效：${endpointCheck.reason}` };
+    return { ok: false, error: `${solver.label} 地址无效：${endpointCheck.reason}` };
   }
 
-  const deadlineMs = deps.now().getTime() + deps.timeoutMs;
-  const remainingMs = () => {
-    const left = deadlineMs - deps.now().getTime();
-    if (left <= 0) throw new FlareSolverrCallError("FlareSolverr 激活预算已耗尽，已停止本次刷新");
-    return left;
-  };
-  const stepBudget = () => Math.min(FLARESOLVERR_STEP_TIMEOUT_MS, remainingMs());
-  const httpBudget = () => Math.min(FLARESOLVERR_HTTP_TIMEOUT_MS, remainingMs());
+  const budget = createBudgetTracker(solver.label, deps.now, deps.timeoutMs);
 
   const session = `subboost-${deps.now().getTime()}`;
   let sessionCreated = false;
   try {
-    await callFlareSolverr(
-      endpointUrl,
+    await callChallengeSolver(
+      solver,
       { cmd: "sessions.create", session },
       access,
-      httpBudget(),
+      budget.httpBudget(),
       false,
       deps.fetchImpl
     );
@@ -431,16 +498,16 @@ async function activateViaFlareSolverr(
     // 步骤 1：打开客户中心登录页并提取与会话绑定的 CSRF token，拿不到按接入说明重试一次。
     let token: string | null = null;
     for (let attempt = 0; attempt < 2 && !token; attempt += 1) {
-      const page = await callFlareSolverr(
-        endpointUrl,
+      const page = await callChallengeSolver(
+        solver,
         {
           cmd: "request.get",
           url: `${parsedUrl.baseUrl}/clientarea.php`,
           session,
-          maxTimeout: stepBudget(),
+          maxTimeout: budget.stepBudget(),
         },
         access,
-        httpBudget(),
+        budget.httpBudget(),
         true,
         deps.fetchImpl
       );
@@ -451,8 +518,8 @@ async function activateViaFlareSolverr(
     }
 
     // 步骤 2：提交登录表单，最终地址带 incorrect=true 说明账号或密码错误。
-    const login = await callFlareSolverr(
-      endpointUrl,
+    const login = await callChallengeSolver(
+      solver,
       {
         cmd: "request.post",
         url: `${parsedUrl.baseUrl}/dologin.php`,
@@ -462,10 +529,10 @@ async function activateViaFlareSolverr(
           password: credentials.password,
           token,
         }).toString(),
-        maxTimeout: stepBudget(),
+        maxTimeout: budget.stepBudget(),
       },
       access,
-      httpBudget(),
+      budget.httpBudget(),
       true,
       deps.fetchImpl
     );
@@ -488,16 +555,16 @@ async function activateViaFlareSolverr(
     }
 
     // 步骤 3：调用订阅激活接口，页面正文去空白后必须恰好是 success。
-    const activate = await callFlareSolverr(
-      endpointUrl,
+    const activate = await callChallengeSolver(
+      solver,
       {
         cmd: "request.get",
         url: buildActivateLinkUrl(parsedUrl.baseUrl, parsedUrl.serviceId),
         session,
-        maxTimeout: stepBudget(),
+        maxTimeout: budget.stepBudget(),
       },
       access,
-      httpBudget(),
+      budget.httpBudget(),
       true,
       deps.fetchImpl
     );
@@ -507,21 +574,15 @@ async function activateViaFlareSolverr(
     }
     return { ok: true, cachedSession: false };
   } catch (err) {
-    if (isAbortOrTimeout(err)) {
-      return { ok: false, error: "FlareSolverr 请求超时，已停止本次刷新" };
-    }
-    if (err instanceof FlareSolverrCallError) {
-      return { ok: false, error: err.message };
-    }
-    return { ok: false, error: "FlareSolverr 请求失败，已停止本次刷新" };
+    return solverFlowFailure(err, solver.label);
   } finally {
     // 无论成败都销毁会话，失败时不留脏会话给下一次执行。
     if (sessionCreated) {
-      await callFlareSolverr(
-        endpointUrl,
+      await callChallengeSolver(
+        solver,
         { cmd: "sessions.destroy", session },
         access,
-        FLARESOLVERR_HTTP_TIMEOUT_MS,
+        SOLVER_HTTP_TIMEOUT_MS,
         false,
         deps.fetchImpl
       ).catch(() => undefined);
@@ -530,10 +591,297 @@ async function activateViaFlareSolverr(
 }
 
 /**
+ * 以整体预算的截止时间为准计算剩余时长，预算耗尽时抛出可直接展示的错误。
+ */
+function createBudgetTracker(label: string, now: () => Date, timeoutMs: number) {
+  const deadlineMs = now().getTime() + timeoutMs;
+  const remainingMs = () => {
+    const left = deadlineMs - now().getTime();
+    if (left <= 0) throw new ChallengeSolverCallError(`${label} 激活预算已耗尽，已停止本次刷新`);
+    return left;
+  };
+  return {
+    deadlineMs,
+    stepBudget: () => Math.min(SOLVER_STEP_TIMEOUT_MS, remainingMs()),
+    httpBudget: () => Math.min(SOLVER_HTTP_TIMEOUT_MS, remainingMs()),
+  };
+}
+
+/**
+ * 带着给定 Cookie 与 User-Agent 直连完成「取 token、登录、激活」三步。
+ *
+ * 登录是否成功以 302 的落点判断；任一步命中 Cloudflare 人机认证或拦截时立即返回
+ * blocked，不再发送后续请求。超时与网络异常由调用方统一处理。
+ */
+async function runDirectActivation(params: {
+  baseUrl: string;
+  serviceId: string;
+  credentials: { username: string; password: string };
+  jar: FlowerCloudCookieJar;
+  userAgent: string;
+  fetchImpl: typeof fetch;
+  deadlineMs: number;
+  now: () => Date;
+}): Promise<ActivateStepResult> {
+  const { baseUrl, serviceId, credentials, jar, userAgent, fetchImpl, deadlineMs, now } = params;
+  const clientareaUrl = `${baseUrl}/clientarea.php`;
+  const loginUrl = `${baseUrl}/dologin.php`;
+
+  // 步骤 1：获取登录页并提取与会话绑定的 40 位 CSRF token。
+  const step1 = await fetchImpl(clientareaUrl, {
+    method: "GET",
+    headers: buildStepHeaders(jar, {}, userAgent),
+    redirect: "manual",
+    signal: AbortSignal.timeout(assertRemainingBudget(deadlineMs, now)),
+  });
+  const step1Body = await step1.text();
+  const step1Blocked = detectCloudflareBlock(step1, step1Body);
+  if (step1Blocked) {
+    return {
+      state: "blocked",
+      error: step1Blocked.message,
+      cloudflareBlocked: true,
+      pageCheck: step1Blocked.pageCheck,
+    };
+  }
+  if (step1.status !== 200) {
+    return { state: "failed", error: `花云登录页返回异常状态 HTTP ${step1.status}` };
+  }
+  jar.absorb(step1);
+
+  const token = extractFlowerCloudCsrfToken(step1Body);
+  if (!token) {
+    return { state: "failed", error: "花云激活失败：未提取到登录 CSRF token" };
+  }
+
+  // 步骤 2：提交表单登录并手动拦截 302，以读取轮换后的会话 Cookie。
+  const step2 = await fetchImpl(loginUrl, {
+    method: "POST",
+    headers: buildStepHeaders(jar, { "content-type": "application/x-www-form-urlencoded" }, userAgent),
+    body: new URLSearchParams({
+      username: credentials.username,
+      password: credentials.password,
+      token,
+    }).toString(),
+    redirect: "manual",
+    signal: AbortSignal.timeout(assertRemainingBudget(deadlineMs, now)),
+  });
+
+  if (step2.status >= 300 && step2.status < 400) {
+    const step2Blocked = detectCloudflareBlock(step2);
+    const location = step2.headers.get("location") ?? "";
+    await cancelBodySafely(step2);
+    if (step2Blocked) {
+      return {
+        state: "blocked",
+        error: step2Blocked.message,
+        cloudflareBlocked: true,
+        pageCheck: step2Blocked.pageCheck,
+      };
+    }
+    if (location.toLowerCase().includes("incorrect=true")) {
+      return { state: "failed", error: "花云登录失败：账号或密码错误" };
+    }
+    jar.absorb(step2);
+  } else {
+    const step2Body = await step2.text();
+    const step2Blocked = detectCloudflareBlock(step2, step2Body);
+    if (step2Blocked) {
+      return {
+        state: "blocked",
+        error: step2Blocked.message,
+        cloudflareBlocked: true,
+        pageCheck: step2Blocked.pageCheck,
+      };
+    }
+    return { state: "failed", error: `花云登录返回异常状态 HTTP ${step2.status}` };
+  }
+
+  // 步骤 3：带上新会话 Cookie 调用订阅激活接口并核验 success。
+  return runActivateStep(
+    baseUrl,
+    serviceId,
+    jar,
+    fetchImpl,
+    assertRemainingBudget(deadlineMs, now),
+    userAgent
+  );
+}
+
+function toActivateResult(step: ActivateStepResult): FlowerCloudActivateResult {
+  switch (step.state) {
+    case "ok":
+      return { ok: true, cachedSession: false };
+    case "blocked":
+      return { ok: false, error: step.error, cloudflareBlocked: step.cloudflareBlocked };
+    case "session-expired":
+      return { ok: false, error: "花云登录会话未生效，请检查账号或密码是否正确" };
+    case "failed":
+      return { ok: false, error: step.error };
+  }
+}
+
+function directFlowFailure(err: unknown): FlowerCloudActivateResult {
+  if (isAbortOrTimeout(err)) {
+    return { ok: false, error: "花云自动激活超时，已停止本次刷新" };
+  }
+  const detail = err instanceof Error ? err.message : String(err);
+  return { ok: false, error: detail.startsWith("花云") ? detail : "花云自动激活请求失败" };
+}
+
+/**
+ * 按填写的地址决定使用哪种认证处理服务；两个都没填时返回 undefined，表示由 Worker 直连。
+ * 两个都填时以 FlareSolverr 为准，保存接口会拒绝这种组合，这里只保证行为确定。
+ */
+function resolveChallengeSolver(input: FlowerCloudActivateInput): ChallengeSolver | undefined {
+  if (input.flaresolverrUrl?.trim()) {
+    return { kind: "flaresolverr", label: "FlareSolverr", url: input.flaresolverrUrl.trim() };
+  }
+  if (input.byparrUrl?.trim()) {
+    return { kind: "byparr", label: "Byparr", url: input.byparrUrl.trim() };
+  }
+  return undefined;
+}
+
+/** Byparr 把小于 1000 的 maxTimeout 当秒、大于等于 1000 的当毫秒，这里固定按整秒下发。 */
+function toByparrMaxTimeoutSeconds(timeoutMs: number): number {
+  return Math.max(1, Math.ceil(timeoutMs / 1000));
+}
+
+function cookieDomainMatches(panelHost: string, domain: unknown): boolean {
+  if (typeof domain !== "string") return true;
+  const cookieDomain = domain.trim().toLowerCase().replace(/^\./, "");
+  if (!cookieDomain) return true;
+  return panelHost === cookieDomain || panelHost.endsWith(`.${cookieDomain}`);
+}
+
+type ByparrClearance = {
+  jar: FlowerCloudCookieJar;
+  userAgent: string;
+};
+
+/**
+ * 把 Byparr 返回的登录页结果整理成可供直连流程复用的 Cookie 与 User-Agent。
+ *
+ * cf_clearance 与求解时的 User-Agent 绑定，两者必须成对带走；不属于面板域名的 Cookie
+ * 不转发。Byparr 成功时 solution.status 恒为 200，是否还停在认证页只能看正文特征。
+ */
+function readByparrClearance(
+  solution: ChallengeSolverSolution,
+  baseUrl: string
+): ({ ok: true } & ByparrClearance) | { ok: false; error: string; cloudflareBlocked?: boolean } {
+  const onPage = containsAnyMarker(solution.response ?? "", CLOUDFLARE_CHALLENGE_PAGE_MARKERS);
+  if (onPage) {
+    return {
+      ok: false,
+      error: "Byparr 返回的仍是 Cloudflare 认证页，未能通过人机认证，已停止本次刷新",
+      cloudflareBlocked: true,
+    };
+  }
+
+  const userAgent = (solution.userAgent ?? "").trim();
+  if (!userAgent) {
+    return {
+      ok: false,
+      error: "Byparr 未返回 User-Agent，cf_clearance 必须与它成对复用，已停止本次刷新",
+    };
+  }
+
+  const panelHost = new URL(baseUrl).hostname.toLowerCase();
+  const cookies: Record<string, string> = {};
+  if (Array.isArray(solution.cookies)) {
+    for (const item of solution.cookies) {
+      if (!item || typeof item !== "object") continue;
+      const { name, value, domain } = item as { name?: unknown; value?: unknown; domain?: unknown };
+      if (typeof name !== "string" || !name) continue;
+      if (typeof value !== "string" || !value || value === "deleted") continue;
+      if (!cookieDomainMatches(panelHost, domain)) continue;
+      cookies[name] = value;
+    }
+  }
+  if (Object.keys(cookies).length === 0) {
+    return {
+      ok: false,
+      error: "Byparr 未返回面板域名的 Cookie，没有可供直连复用的 cf_clearance，已停止本次刷新",
+    };
+  }
+
+  return { ok: true, jar: new FlowerCloudCookieJar(cookies), userAgent };
+}
+
+/**
+ * 经 Byparr 取得 cf_clearance 后，由 Worker 直连完成登录与激活。
+ *
+ * Byparr 的 cmd 只是兼容占位，只支持 GET 且每个请求新开浏览器、不保留会话，登录 POST
+ * 不能交给它。这里只让它打开登录页过掉人机认证并带回 cf_clearance 与 User-Agent；随后的
+ * 直连第一步会重新打开登录页，cf_clearance 不被当前出口 IP 接受时在这一步就停下。
+ */
+async function activateViaByparr(
+  solver: ChallengeSolver,
+  parsedUrl: { baseUrl: string; serviceId: string },
+  credentials: { username: string; password: string },
+  access: ChallengeSolverAccessCredentials | undefined,
+  deps: { fetchImpl: typeof fetch; now: () => Date; timeoutMs: number }
+): Promise<FlowerCloudActivateResult> {
+  const endpointCheck = validatePublicHttpUrl(solver.url);
+  if (!endpointCheck.ok) {
+    return { ok: false, error: `${solver.label} 地址无效：${endpointCheck.reason}` };
+  }
+
+  const budget = createBudgetTracker(solver.label, deps.now, deps.timeoutMs);
+
+  let clearance: ByparrClearance;
+  try {
+    const page = await callChallengeSolver(
+      solver,
+      {
+        cmd: "request.get",
+        url: `${parsedUrl.baseUrl}/clientarea.php`,
+        maxTimeout: toByparrMaxTimeoutSeconds(budget.stepBudget()),
+      },
+      access,
+      budget.httpBudget(),
+      true,
+      deps.fetchImpl
+    );
+    const read = readByparrClearance(page.solution ?? {}, parsedUrl.baseUrl);
+    if (!read.ok) {
+      return { ok: false, error: read.error, cloudflareBlocked: read.cloudflareBlocked };
+    }
+    clearance = read;
+  } catch (err) {
+    return solverFlowFailure(err, solver.label);
+  }
+
+  try {
+    const step = await runDirectActivation({
+      baseUrl: parsedUrl.baseUrl,
+      serviceId: parsedUrl.serviceId,
+      credentials,
+      jar: clearance.jar,
+      userAgent: clearance.userAgent,
+      fetchImpl: deps.fetchImpl,
+      deadlineMs: budget.deadlineMs,
+      now: deps.now,
+    });
+    if (step.state === "blocked") {
+      // 两种失败的下一步不同：又停在认证页要处理出口 IP，登录页自带人机验证只能换 FlareSolverr。
+      const hint = step.pageCheck
+        ? "cf_clearance 已被接受，但登录页自带人机验证组件，Byparr 模式无法代为提交登录，请改用 FlareSolverr"
+        : "cf_clearance 与出口 IP、User-Agent 绑定，Worker 需与 Byparr 使用同一出口 IP";
+      return { ok: false, cloudflareBlocked: true, error: `${step.error}。${hint}` };
+    }
+    return toActivateResult(step);
+  } catch (err) {
+    return directFlowFailure(err);
+  }
+}
+
+/**
  * 在拉取花云订阅前自动开启更新开关。
  *
  * 任一步骤命中 Cloudflare 人机认证或拦截时立即中止，不重试也不继续发送登录凭据；
- * 配置了 flaresolverrUrl 时改经无头浏览器执行，可越过这类认证。
+ * 配置了认证处理服务地址时先经该服务通过人机认证，两个地址都留空则由 Worker 直连。
  */
 export async function activateFlowerCloudSubscription(
   input: FlowerCloudActivateInput,
@@ -550,24 +898,25 @@ export async function activateFlowerCloudSubscription(
     return { ok: false, error: "花云自动激活缺少登录账号或密码" };
   }
 
-  if (input.flaresolverrUrl) {
-    const timeoutMs =
-      typeof deps.flaresolverrTimeoutMs === "number" &&
-      Number.isFinite(deps.flaresolverrTimeoutMs) &&
-      deps.flaresolverrTimeoutMs > 0
-        ? deps.flaresolverrTimeoutMs
-        : DEFAULT_FLARESOLVERR_ACTIVATION_TIMEOUT_MS;
-    return activateViaFlareSolverr(
-      input.flaresolverrUrl.trim(),
-      parsedUrl,
-      { username, password },
-      deps.flaresolverrAccess,
-      { fetchImpl: deps.fetchImpl ?? fetch, now: deps.now ?? (() => new Date()), timeoutMs }
-    );
-  }
-
   const fetchImpl = deps.fetchImpl ?? fetch;
   const now = deps.now ?? (() => new Date());
+
+  const solver = resolveChallengeSolver(input);
+  if (solver) {
+    const timeoutMs =
+      typeof deps.solverTimeoutMs === "number" &&
+      Number.isFinite(deps.solverTimeoutMs) &&
+      deps.solverTimeoutMs > 0
+        ? deps.solverTimeoutMs
+        : DEFAULT_SOLVER_ACTIVATION_TIMEOUT_MS;
+    const activate = solver.kind === "byparr" ? activateViaByparr : activateViaFlareSolverr;
+    return activate(solver, parsedUrl, { username, password }, deps.solverAccess, {
+      fetchImpl,
+      now,
+      timeoutMs,
+    });
+  }
+
   const totalBudgetMs =
     typeof deps.timeoutMs === "number" && Number.isFinite(deps.timeoutMs) && deps.timeoutMs > 0
       ? deps.timeoutMs
@@ -615,75 +964,17 @@ export async function activateFlowerCloudSubscription(
     }
 
     const jar = new FlowerCloudCookieJar();
-    const clientareaUrl = `${baseUrl}/clientarea.php`;
-    const loginUrl = `${baseUrl}/dologin.php`;
-
-    // 步骤 1：获取登录页并提取与会话绑定的 40 位 CSRF token。
-    const step1 = await fetchImpl(clientareaUrl, {
-      method: "GET",
-      headers: buildStepHeaders(jar),
-      redirect: "manual",
-      signal: AbortSignal.timeout(assertRemainingBudget(deadlineMs, now)),
-    });
-    const step1Body = await step1.text();
-    const step1Blocked = detectCloudflareBlock(step1, step1Body);
-    if (step1Blocked) {
-      return { ok: false, error: step1Blocked, cloudflareBlocked: true };
-    }
-    if (step1.status !== 200) {
-      return { ok: false, error: `花云登录页返回异常状态 HTTP ${step1.status}` };
-    }
-    jar.absorb(step1);
-
-    const token = extractFlowerCloudCsrfToken(step1Body);
-    if (!token) {
-      return { ok: false, error: "花云激活失败：未提取到登录 CSRF token" };
-    }
-
-    // 步骤 2：提交表单登录并手动拦截 302，以读取轮换后的会话 Cookie。
-    const step2 = await fetchImpl(loginUrl, {
-      method: "POST",
-      headers: buildStepHeaders(jar, {
-        "content-type": "application/x-www-form-urlencoded",
-      }),
-      body: new URLSearchParams({
-        username,
-        password,
-        token,
-      }).toString(),
-      redirect: "manual",
-      signal: AbortSignal.timeout(assertRemainingBudget(deadlineMs, now)),
-    });
-
-    if (step2.status >= 300 && step2.status < 400) {
-      const step2Blocked = detectCloudflareBlock(step2);
-      const location = step2.headers.get("location") ?? "";
-      await cancelBodySafely(step2);
-      if (step2Blocked) {
-        return { ok: false, error: step2Blocked, cloudflareBlocked: true };
-      }
-      if (location.toLowerCase().includes("incorrect=true")) {
-        return { ok: false, error: "花云登录失败：账号或密码错误" };
-      }
-      jar.absorb(step2);
-    } else {
-      const step2Body = await step2.text();
-      const step2Blocked = detectCloudflareBlock(step2, step2Body);
-      if (step2Blocked) {
-        return { ok: false, error: step2Blocked, cloudflareBlocked: true };
-      }
-      return { ok: false, error: `花云登录返回异常状态 HTTP ${step2.status}` };
-    }
-
-    // 步骤 3：带上新会话 Cookie 调用订阅激活接口并核验 success。
-    const step3Result = await runActivateStep(
+    const step = await runDirectActivation({
       baseUrl,
       serviceId,
+      credentials: { username, password },
       jar,
+      userAgent: BROWSER_USER_AGENT,
       fetchImpl,
-      assertRemainingBudget(deadlineMs, now)
-    );
-    if (step3Result.state === "ok") {
+      deadlineMs,
+      now,
+    });
+    if (step.state === "ok") {
       if (deps.sessionStore && jar.size() > 0) {
         await deps.sessionStore
           .put(input.sourceId, {
@@ -695,22 +986,8 @@ export async function activateFlowerCloudSubscription(
       }
       return { ok: true, cachedSession: false };
     }
-    if (step3Result.state === "blocked") {
-      return {
-        ok: false,
-        error: step3Result.error,
-        cloudflareBlocked: step3Result.cloudflareBlocked,
-      };
-    }
-    if (step3Result.state === "session-expired") {
-      return { ok: false, error: "花云登录会话未生效，请检查账号或密码是否正确" };
-    }
-    return { ok: false, error: step3Result.error };
+    return toActivateResult(step);
   } catch (err) {
-    if (isAbortOrTimeout(err)) {
-      return { ok: false, error: "花云自动激活超时，已停止本次刷新" };
-    }
-    const detail = err instanceof Error ? err.message : String(err);
-    return { ok: false, error: detail.startsWith("花云") ? detail : "花云自动激活请求失败" };
+    return directFlowFailure(err);
   }
 }

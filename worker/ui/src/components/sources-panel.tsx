@@ -47,7 +47,13 @@ import {
   validateNodeNameFilterConfig,
   type NodeNameFilterConfig,
 } from "@subboost/core/subscription/node-name-filter";
-import { previewFlowerCloudProductUrl, validateFlareSolverrEndpoint } from "../lib/flowercloud";
+import {
+  CHALLENGE_SOLVER_LABELS,
+  previewFlowerCloudProductUrl,
+  resolveChallengeSolverChoice,
+  validateChallengeSolverEndpoint,
+  type ChallengeSolverChoice,
+} from "../lib/flowercloud";
 import { describeSourceErrorHint, formatRelativeTime, maskSensitiveUrl } from "../lib/format";
 import type {
   AppState,
@@ -111,7 +117,9 @@ type Draft = {
     enabled: boolean;
     productUrl: string;
     username: string;
+    solver: ChallengeSolverChoice;
     flaresolverrUrl: string;
+    byparrUrl: string;
     password: string;
     hasPassword: boolean;
   };
@@ -119,6 +127,13 @@ type Draft = {
   nodeNameTemplate: string;
   nodeNameFilter: NodeNameFilterConfig;
 };
+
+/** 当前选中的认证处理服务对应的地址输入框内容，选了直连时为空。 */
+function draftSolverUrl(activation: Draft["activation"]): string {
+  if (activation.solver === "flaresolverr") return activation.flaresolverrUrl;
+  if (activation.solver === "byparr") return activation.byparrUrl;
+  return "";
+}
 
 type ParseState = {
   status: "idle" | "loading" | "ready" | "error";
@@ -146,7 +161,9 @@ function emptyDraft(): Draft {
       enabled: false,
       productUrl: "",
       username: "",
+      solver: "direct",
       flaresolverrUrl: "",
+      byparrUrl: "",
       password: "",
       hasPassword: false,
     },
@@ -173,7 +190,9 @@ function toDraft(source: SourceDto): Draft {
       enabled: source.activation?.enabled ?? false,
       productUrl: source.activation?.productUrl ?? "",
       username: source.activation?.username ?? "",
+      solver: resolveChallengeSolverChoice(source.activation),
       flaresolverrUrl: source.activation?.flaresolverrUrl ?? "",
+      byparrUrl: source.activation?.byparrUrl ?? "",
       password: "",
       hasPassword: source.activation?.hasPassword ?? false,
     },
@@ -212,6 +231,7 @@ function toInput(source: SourceDto): SourceInput {
             ...(source.activation.flaresolverrUrl
               ? { flaresolverrUrl: source.activation.flaresolverrUrl }
               : {}),
+            ...(source.activation.byparrUrl ? { byparrUrl: source.activation.byparrUrl } : {}),
           },
         }
       : {}),
@@ -504,11 +524,12 @@ export function SourcesPanel({
     let activation: SourceInput["activation"];
     if (draft.kind === "remote") {
       const act = draft.activation;
+      const solverUrl = draftSolverUrl(act);
       const hasAnyValue =
         act.enabled ||
         act.productUrl.trim().length > 0 ||
         act.username.trim().length > 0 ||
-        act.flaresolverrUrl.trim().length > 0 ||
+        solverUrl.trim().length > 0 ||
         act.password.length > 0;
       if (act.enabled) {
         const parsedProduct = previewFlowerCloudProductUrl(act.productUrl);
@@ -527,11 +548,13 @@ export function SourcesPanel({
           setDrawerTab("connection");
           return;
         }
-        const endpointCheck = validateFlareSolverrEndpoint(act.flaresolverrUrl);
-        if (!endpointCheck.ok) {
-          setError(endpointCheck.reason);
-          setDrawerTab("connection");
-          return;
+        if (act.solver !== "direct") {
+          const endpointCheck = validateChallengeSolverEndpoint(solverUrl, CHALLENGE_SOLVER_LABELS[act.solver]);
+          if (!endpointCheck.ok) {
+            setError(endpointCheck.reason);
+            setDrawerTab("connection");
+            return;
+          }
         }
       }
       if (hasAnyValue) {
@@ -539,7 +562,13 @@ export function SourcesPanel({
           enabled: act.enabled,
           productUrl: act.productUrl.trim(),
           username: act.username.trim(),
-          ...(act.flaresolverrUrl.trim() ? { flaresolverrUrl: act.flaresolverrUrl.trim() } : {}),
+          // 只提交当前选中的认证处理服务地址，后端不允许两个地址同时存在
+          ...(act.solver === "flaresolverr" && act.flaresolverrUrl.trim()
+            ? { flaresolverrUrl: act.flaresolverrUrl.trim() }
+            : {}),
+          ...(act.solver === "byparr" && act.byparrUrl.trim()
+            ? { byparrUrl: act.byparrUrl.trim() }
+            : {}),
           ...(act.password ? { password: act.password } : {}),
         };
       }
@@ -1468,23 +1497,73 @@ export function SourcesPanel({
                           </div>
 
                           <FormField
-                            label="FlareSolverr 地址"
-                            description="可选。站点开启 Cloudflare 人机认证导致直连被拦时填写，激活流程改经该无头浏览器端点执行；留空则由 Worker 直连。"
+                            label="Cloudflare 人机认证处理"
+                            description="站点开启人机认证导致 Worker 直连被拦时，选择一个自建的处理服务。"
                           >
-                            <Input
-                              value={draft.activation.flaresolverrUrl}
-                              onChange={(event) =>
+                            <Select
+                              value={draft.activation.solver}
+                              onValueChange={(value) =>
                                 setDraft({
                                   ...draft,
                                   activation: {
                                     ...draft.activation,
-                                    flaresolverrUrl: event.target.value,
+                                    solver: value as ChallengeSolverChoice,
                                   },
                                 })
                               }
-                              placeholder="https://flaresolverr.example.com/v1"
-                            />
+                            >
+                              <SelectTrigger aria-label="Cloudflare 人机认证处理">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="direct">不使用（Worker 直连）</SelectItem>
+                                <SelectItem value="flaresolverr">FlareSolverr</SelectItem>
+                                <SelectItem value="byparr">Byparr</SelectItem>
+                              </SelectContent>
+                            </Select>
                           </FormField>
+
+                          {draft.activation.solver === "flaresolverr" ? (
+                            <FormField
+                              label="FlareSolverr 地址"
+                              description="激活流程改经该无头浏览器端点执行，登录与激活都在它的浏览器里完成。"
+                            >
+                              <Input
+                                value={draft.activation.flaresolverrUrl}
+                                onChange={(event) =>
+                                  setDraft({
+                                    ...draft,
+                                    activation: {
+                                      ...draft.activation,
+                                      flaresolverrUrl: event.target.value,
+                                    },
+                                  })
+                                }
+                                placeholder="https://flaresolverr.example.com/v1"
+                              />
+                            </FormField>
+                          ) : null}
+
+                          {draft.activation.solver === "byparr" ? (
+                            <FormField
+                              label="Byparr 地址"
+                              description="Byparr 只支持 GET 且不保留会话，只用它取得 cf_clearance 与 User-Agent，登录与激活仍由 Worker 带着这组 Cookie 直连完成。cf_clearance 与出口 IP 绑定，Worker 必须和 Byparr 使用同一出口 IP。"
+                            >
+                              <Input
+                                value={draft.activation.byparrUrl}
+                                onChange={(event) =>
+                                  setDraft({
+                                    ...draft,
+                                    activation: {
+                                      ...draft.activation,
+                                      byparrUrl: event.target.value,
+                                    },
+                                  })
+                                }
+                                placeholder="https://byparr.example.com/v1"
+                              />
+                            </FormField>
+                          ) : null}
                         </div>
                       ) : null}
                     </div>
