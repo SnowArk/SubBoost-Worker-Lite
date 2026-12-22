@@ -1037,6 +1037,39 @@ describe("activateFlowerCloudSubscription with fetcherUrl", () => {
       errorSpy.mockRestore();
     }
   });
+
+  it("calls fetch without binding it to the internal deps object", async () => {
+    const strictFetch = function (this: unknown) {
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError("Illegal invocation: function called with incorrect this reference");
+      }
+      return Promise.resolve(fetcherJson({ ok: true, cachedSession: false }));
+    } as unknown as typeof fetch;
+
+    await expect(
+      activateFlowerCloudSubscription(input, {
+        fetchImpl: strictFetch,
+        solverFetcherToken: "localtest-fetcher-token",
+      })
+    ).resolves.toEqual({ ok: true, cachedSession: false });
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = function (this: unknown) {
+      if (this !== globalThis) {
+        throw new TypeError("Illegal invocation: function called with incorrect this reference");
+      }
+      return Promise.resolve(fetcherJson({ ok: true, cachedSession: true }));
+    } as unknown as typeof fetch;
+    try {
+      await expect(
+        activateFlowerCloudSubscription(input, {
+          solverFetcherToken: "localtest-fetcher-token",
+        })
+      ).resolves.toEqual({ ok: true, cachedSession: true });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
 
 describe("Cloudflare page detection", () => {

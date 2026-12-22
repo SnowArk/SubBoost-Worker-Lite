@@ -478,9 +478,10 @@ async function activateViaFetcher(
     };
   }
 
+  const { fetchImpl, timeoutMs } = deps;
   const sid = encodeURIComponent(parsedUrl.serviceId);
   try {
-    const response = await deps.fetchImpl(solver.url, {
+    const response = await fetchImpl(solver.url, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -491,7 +492,7 @@ async function activateViaFetcher(
         username: credentials.username,
         password: credentials.password,
       }),
-      signal: AbortSignal.timeout(deps.timeoutMs),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const bodyText = await response.text();
     let parsed: FetcherResponseBody | null = null;
@@ -1033,7 +1034,8 @@ export async function activateFlowerCloudSubscription(
     return { ok: false, error: "花云自动激活缺少登录账号或密码" };
   }
 
-  const fetchImpl = deps.fetchImpl ?? fetch;
+  // Workers 运行时要求全局 fetch 以 globalThis 作为 this，绑死上下文避免经对象属性调用触发 Illegal invocation。
+  const fetchImpl: typeof fetch = deps.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   const now = deps.now ?? (() => new Date());
 
   const solver = resolveChallengeSolver(input);
