@@ -37,6 +37,25 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.32.0",
+    date: "2026-12-22",
+    title: "花云自动激活支持经 flowercloud-fetcher 服务完成",
+    sections: [
+      {
+        label: "新增",
+        items: [
+          "远程源的「Cloudflare 人机认证处理」新增「flowercloud-fetcher」选项：登录与激活全部在该服务所在机器上完成，订阅内容仍由 Worker 拉取，适用于 Worker 直连与 Byparr 都被拦截的部署环境。",
+        ],
+      },
+      {
+        label: "升级注意",
+        items: [
+          "使用 flowercloud-fetcher 需要在 Worker 的部署环境配置 Secret `FLOWERCLOUD_FETCHER_TOKEN`（该服务的共享 token）；未配置时该方式会报错并保留旧订阅。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.31.0",
     date: "2026-12-22",
     title: "花云自动激活支持选择 Byparr 或 FlareSolverr 处理人机认证",

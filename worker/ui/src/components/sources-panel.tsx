@@ -120,6 +120,7 @@ type Draft = {
     solver: ChallengeSolverChoice;
     flaresolverrUrl: string;
     byparrUrl: string;
+    fetcherUrl: string;
     password: string;
     hasPassword: boolean;
   };
@@ -132,6 +133,7 @@ type Draft = {
 function draftSolverUrl(activation: Draft["activation"]): string {
   if (activation.solver === "flaresolverr") return activation.flaresolverrUrl;
   if (activation.solver === "byparr") return activation.byparrUrl;
+  if (activation.solver === "flowercloud-fetcher") return activation.fetcherUrl;
   return "";
 }
 
@@ -164,6 +166,7 @@ function emptyDraft(): Draft {
       solver: "direct",
       flaresolverrUrl: "",
       byparrUrl: "",
+      fetcherUrl: "",
       password: "",
       hasPassword: false,
     },
@@ -193,6 +196,7 @@ function toDraft(source: SourceDto): Draft {
       solver: resolveChallengeSolverChoice(source.activation),
       flaresolverrUrl: source.activation?.flaresolverrUrl ?? "",
       byparrUrl: source.activation?.byparrUrl ?? "",
+      fetcherUrl: source.activation?.fetcherUrl ?? "",
       password: "",
       hasPassword: source.activation?.hasPassword ?? false,
     },
@@ -232,6 +236,7 @@ function toInput(source: SourceDto): SourceInput {
               ? { flaresolverrUrl: source.activation.flaresolverrUrl }
               : {}),
             ...(source.activation.byparrUrl ? { byparrUrl: source.activation.byparrUrl } : {}),
+            ...(source.activation.fetcherUrl ? { fetcherUrl: source.activation.fetcherUrl } : {}),
           },
         }
       : {}),
@@ -568,6 +573,9 @@ export function SourcesPanel({
             : {}),
           ...(act.solver === "byparr" && act.byparrUrl.trim()
             ? { byparrUrl: act.byparrUrl.trim() }
+            : {}),
+          ...(act.solver === "flowercloud-fetcher" && act.fetcherUrl.trim()
+            ? { fetcherUrl: act.fetcherUrl.trim() }
             : {}),
           ...(act.password ? { password: act.password } : {}),
         };
@@ -1519,6 +1527,7 @@ export function SourcesPanel({
                                 <SelectItem value="direct">不使用（Worker 直连）</SelectItem>
                                 <SelectItem value="flaresolverr">FlareSolverr</SelectItem>
                                 <SelectItem value="byparr">Byparr</SelectItem>
+                                <SelectItem value="flowercloud-fetcher">flowercloud-fetcher</SelectItem>
                               </SelectContent>
                             </Select>
                           </FormField>
@@ -1561,6 +1570,27 @@ export function SourcesPanel({
                                   })
                                 }
                                 placeholder="https://byparr.example.com/v1"
+                              />
+                            </FormField>
+                          ) : null}
+
+                          {draft.activation.solver === "flowercloud-fetcher" ? (
+                            <FormField
+                              label="flowercloud-fetcher 地址"
+                              description="登录与激活全部在该服务所在机器上完成，订阅内容仍由 Worker 拉取；用于 Worker 直连与 Byparr 都被拦的部署环境。需要在部署环境配置 FLOWERCLOUD_FETCHER_TOKEN。"
+                            >
+                              <Input
+                                value={draft.activation.fetcherUrl}
+                                onChange={(event) =>
+                                  setDraft({
+                                    ...draft,
+                                    activation: {
+                                      ...draft.activation,
+                                      fetcherUrl: event.target.value,
+                                    },
+                                  })
+                                }
+                                placeholder="https://flowercloud-fetcher.example.com/flowercloud/activate"
                               />
                             </FormField>
                           ) : null}

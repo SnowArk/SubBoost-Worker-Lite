@@ -147,6 +147,7 @@ function buildPipelineDeps(env: Env, overrides: RouterDeps): PipelineDeps {
     env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET
       ? { clientId: env.CF_ACCESS_CLIENT_ID, clientSecret: env.CF_ACCESS_CLIENT_SECRET }
       : undefined;
+  const activationFetcherToken = env.FLOWERCLOUD_FETCHER_TOKEN?.trim() || undefined;
   return (
     overrides.pipeline ?? {
       store: createStore(env),
@@ -155,6 +156,7 @@ function buildPipelineDeps(env: Env, overrides: RouterDeps): PipelineDeps {
       defaultUserAgent: resolveDefaultUserAgent(env),
       env,
       ...(activationSolverAccess ? { activationSolverAccess } : {}),
+      ...(activationFetcherToken ? { activationFetcherToken } : {}),
     }
   );
 }
@@ -514,8 +516,9 @@ function readSourceActivation(
   const password = typeof input.password === "string" ? input.password : "";
   const flaresolverrUrl = stringField(input.flaresolverrUrl).trim();
   const byparrUrl = stringField(input.byparrUrl).trim();
+  const fetcherUrl = stringField(input.fetcherUrl).trim();
 
-  if (!enabled && !productUrl && !username && !password && !flaresolverrUrl && !byparrUrl) {
+  if (!enabled && !productUrl && !username && !password && !flaresolverrUrl && !byparrUrl && !fetcherUrl) {
     return undefined;
   }
 
@@ -540,12 +543,20 @@ function readSourceActivation(
   if (byparrUrl.length > 300) {
     throw new ApiError(400, "VALIDATION_ERROR", `${prefix}Byparr 地址不能超过 300 字符`);
   }
-  if (flaresolverrUrl && byparrUrl) {
-    throw new ApiError(400, "VALIDATION_ERROR", `${prefix}FlareSolverr 与 Byparr 地址只能填写一个`);
+  if (fetcherUrl.length > 300) {
+    throw new ApiError(400, "VALIDATION_ERROR", `${prefix}flowercloud-fetcher 地址不能超过 300 字符`);
+  }
+  if ([flaresolverrUrl, byparrUrl, fetcherUrl].filter(Boolean).length > 1) {
+    throw new ApiError(
+      400,
+      "VALIDATION_ERROR",
+      `${prefix}FlareSolverr、Byparr 与 flowercloud-fetcher 地址只能填写一个`
+    );
   }
   for (const [label, solverUrl] of [
     ["FlareSolverr", flaresolverrUrl],
     ["Byparr", byparrUrl],
+    ["flowercloud-fetcher", fetcherUrl],
   ] as const) {
     if (!solverUrl) continue;
     const endpointCheck = validatePublicHttpUrl(solverUrl);
@@ -560,6 +571,7 @@ function readSourceActivation(
     username,
     ...(flaresolverrUrl ? { flaresolverrUrl } : {}),
     ...(byparrUrl ? { byparrUrl } : {}),
+    ...(fetcherUrl ? { fetcherUrl } : {}),
     ...(password ? { password } : {}),
   };
 }

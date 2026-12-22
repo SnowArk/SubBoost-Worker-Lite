@@ -16,7 +16,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Cloudflare%20Workers%20%2B%20KV-4B5563?style=flat-square" alt="平台：Cloudflare Workers + KV">
-  <img src="https://img.shields.io/badge/version-1.31.0-F59E0B?style=flat-square" alt="Version 1.31.0">
+  <img src="https://img.shields.io/badge/version-1.32.0-F59E0B?style=flat-square" alt="Version 1.32.0">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-22C55E?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.23.4-3776AB?style=flat-square" alt="Node 版本要求">
 </p>
@@ -149,6 +149,7 @@ npm run worker:deploy
 | `DEFAULT_USER_AGENT` | Variable | 否 | 覆盖抓取上游订阅时的默认 `User-Agent` |
 | `CF_ACCESS_CLIENT_ID` | Secret | 否 | 人机认证处理服务（FlareSolverr 或 Byparr）端点受 Cloudflare Access 保护时的 Service Token Client ID，与 `CF_ACCESS_CLIENT_SECRET` 成对配置后随每个认证处理服务请求发送认证头 |
 | `CF_ACCESS_CLIENT_SECRET` | Secret | 否 | 人机认证处理服务端点受 Cloudflare Access 保护时的 Service Token Client Secret |
+| `FLOWERCLOUD_FETCHER_TOKEN` | Secret | 否 | 自建 flowercloud-fetcher 服务的共享 token。远程源的「Cloudflare 人机认证处理」选择 flowercloud-fetcher 时必须配置，SubBoost 用它调用该服务完成花云登录与激活 |
 
 生成 32 字节随机密钥的通用命令：
 

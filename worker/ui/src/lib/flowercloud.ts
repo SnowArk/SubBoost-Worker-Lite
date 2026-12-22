@@ -5,17 +5,19 @@ export type FlowerCloudProductUrlPreview =
   | { ok: false; reason: string };
 
 /** 源编辑抽屉里「Cloudflare 人机认证处理」的可选项，direct 表示不使用处理服务、由 Worker 直连。 */
-export type ChallengeSolverChoice = "direct" | "flaresolverr" | "byparr";
+export type ChallengeSolverChoice = "direct" | "flaresolverr" | "byparr" | "flowercloud-fetcher";
 
 export const CHALLENGE_SOLVER_LABELS = {
   flaresolverr: "FlareSolverr",
   byparr: "Byparr",
+  "flowercloud-fetcher": "flowercloud-fetcher",
 } as const satisfies Record<Exclude<ChallengeSolverChoice, "direct">, string>;
 
-/** 已保存的激活配置使用了哪种认证处理服务，两个地址都没有时表示直连。 */
+/** 已保存的激活配置使用了哪种认证处理服务，地址都没有时表示直连。 */
 export function resolveChallengeSolverChoice(
-  activation: Pick<FlowerCloudActivationDto, "flaresolverrUrl" | "byparrUrl"> | undefined
+  activation: Pick<FlowerCloudActivationDto, "flaresolverrUrl" | "byparrUrl" | "fetcherUrl"> | undefined
 ): ChallengeSolverChoice {
+  if (activation?.fetcherUrl) return "flowercloud-fetcher";
   if (activation?.byparrUrl) return "byparr";
   if (activation?.flaresolverrUrl) return "flaresolverr";
   return "direct";

@@ -58,6 +58,8 @@ interface Env {
   // 两个都已配置时才会随每个认证处理服务请求发送 Access 认证头
   CF_ACCESS_CLIENT_ID?: string;
   CF_ACCESS_CLIENT_SECRET?: string;
+  // Secret：自建 flowercloud-fetcher 服务的共享 token，配置后才会调用该服务完成花云登录与激活
+  FLOWERCLOUD_FETCHER_TOKEN?: string;
   // binding：Workers 原生 Rate Limiting（见 wrangler.jsonc 的 ratelimits）。
   // 可选：本地 wrangler dev、浏览器内演示后端都可能没有它，调用方必须优雅降级而不是 500。
   RATE_LIMITER?: {

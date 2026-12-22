@@ -284,6 +284,82 @@ describe("SourcesPanel 刷新与订阅双开关", () => {
     });
   });
 
+  it("switches the challenge solver to flowercloud-fetcher and submits only its address", async () => {
+    const onSave = vi.fn(async (_sources: SourceInput[]) => {});
+    render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(ConfirmDialogHost),
+        React.createElement(SourcesPanel, {
+          state: buildState({
+            enabled: true,
+            productUrl: PRODUCT_URL,
+            username: "user@example.com",
+            byparrUrl: "https://byparr.example.com/v1",
+            hasPassword: true,
+          }),
+          onSave,
+          onReorder: async () => {},
+          onParseNodes: noopParse,
+          onLoadNodes: noopLoad,
+        })
+      )
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑 主机场" }));
+    const solverSelect = await screen.findByRole("combobox", { name: "Cloudflare 人机认证处理" });
+    expect(solverSelect.textContent).toContain("Byparr");
+
+    fireEvent.click(solverSelect);
+    fireEvent.click(await screen.findByRole("option", { name: "flowercloud-fetcher" }));
+
+    const placeholder = "https://flowercloud-fetcher.example.com/flowercloud/activate";
+    expect(screen.queryByPlaceholderText("https://byparr.example.com/v1")).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText(placeholder), { target: { value: placeholder } });
+
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+
+    expect(onSave.mock.calls[0][0][0].activation).toEqual({
+      enabled: true,
+      productUrl: PRODUCT_URL,
+      username: "user@example.com",
+      fetcherUrl: placeholder,
+    });
+  });
+
+  it("restores the saved flowercloud-fetcher choice when editing", async () => {
+    render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(ConfirmDialogHost),
+        React.createElement(SourcesPanel, {
+          state: buildState({
+            enabled: true,
+            productUrl: PRODUCT_URL,
+            username: "user@example.com",
+            fetcherUrl: "https://flowercloud-fetcher.example.com/flowercloud/activate",
+            hasPassword: true,
+          }),
+          onSave: async () => {},
+          onReorder: async () => {},
+          onParseNodes: noopParse,
+          onLoadNodes: noopLoad,
+        })
+      )
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑 主机场" }));
+
+    const field = await screen.findByPlaceholderText("https://flowercloud-fetcher.example.com/flowercloud/activate");
+    expect((field as HTMLInputElement).value).toBe("https://flowercloud-fetcher.example.com/flowercloud/activate");
+    expect(screen.getByRole("combobox", { name: "Cloudflare 人机认证处理" }).textContent).toContain(
+      "flowercloud-fetcher"
+    );
+  });
+
   it("drops the saved Byparr address when switched back to direct connection", async () => {
     const onSave = vi.fn(async (_sources: SourceInput[]) => {});
     render(

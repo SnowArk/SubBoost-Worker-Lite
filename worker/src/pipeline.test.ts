@@ -1656,6 +1656,61 @@ describe("花云刷新前自动激活流水线", () => {
     }
     expect(events).toEqual(["byparr-solve", "activate-step1", "activate-step2", "activate-step3"]);
   });
+
+  it("activates through flowercloud-fetcher with the deployment token before fetching", async () => {
+    const productUrl = "https://panel.example.com/clientarea.php?action=productdetails&id=123456";
+    const fetcherEndpoint = "https://flowercloud-fetcher.example.com/flowercloud/activate";
+    const events: string[] = [];
+
+    const [source] = await h.store.saveSources([
+      {
+        name: "花云",
+        kind: "remote",
+        url: "https://sub.example.com/sub",
+        activation: {
+          enabled: true,
+          productUrl,
+          username: "user@example.com",
+          password: "localtest-password",
+          fetcherUrl: fetcherEndpoint,
+        },
+      },
+    ]);
+
+    h.deps.activationFetcherToken = "localtest-fetcher-token";
+    h.deps.activationFetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      // 登录与激活都在 fetcher 内完成，Worker 只发这一个请求，不再接触面板
+      expect(String(input)).toBe(fetcherEndpoint);
+      events.push("fetcher-activate");
+      expect(new Headers(init?.headers).get("x-auth-token")).toBe("localtest-fetcher-token");
+      expect(JSON.parse(String(init?.body))).toEqual({
+        productUrl,
+        username: "user@example.com",
+        password: "localtest-password",
+      });
+      return new Response(JSON.stringify({ ok: true, cachedSession: false }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    h.deps.fetchText = vi.fn(async () =>
+      okResponse(base64Subscription([ssNode("fc-hk-1", 8388)]))
+    ) as unknown as PipelineDeps["fetchText"];
+
+    const refresh = await refreshAll(h.deps, { trigger: "manual" });
+    expect("status" in refresh).toBe(true);
+    if ("status" in refresh) {
+      expect(refresh.status.sources[0]).toEqual({ sourceId: source.id, ok: true, nodeCount: 1 });
+    }
+    expect(events).toEqual(["fetcher-activate"]);
+
+    // 部署级 token 缺失时激活失败并说明原因，不会带着空 token 去调用服务
+    h.deps.activationFetcherToken = undefined;
+    const failed = await refreshAll(h.deps, { trigger: "manual" });
+    expect("status" in failed).toBe(true);
+    if ("status" in failed) {
+      expect(failed.status.sources[0].ok).toBe(false);
+      expect(JSON.stringify(failed.status.sources[0])).toContain("FLOWERCLOUD_FETCHER_TOKEN");
+    }
+  });
 });
 
 describe("监控源（kind: monitor）", () => {

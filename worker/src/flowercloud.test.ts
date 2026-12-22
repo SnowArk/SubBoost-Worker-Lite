@@ -850,6 +850,141 @@ describe("activateFlowerCloudSubscription with byparrUrl", () => {
   });
 });
 
+describe("activateFlowerCloudSubscription with fetcherUrl", () => {
+  const FETCHER_ENDPOINT = "https://flowercloud-fetcher.example.com/flowercloud/activate";
+  const input = {
+    sourceId: "s1",
+    productUrl: PRODUCT_URL,
+    username: "user@example.com",
+    password: "localtest-password",
+    fetcherUrl: FETCHER_ENDPOINT,
+  };
+
+  function fetcherJson(body: Record<string, unknown>, status = 200): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  }
+
+  it("sends the credentials once with the shared token and never contacts the panel", async () => {
+    const store = createMemorySessionStore();
+    const { fetchImpl, calls } = createRelayFetch(() => fetcherJson({ ok: true, cachedSession: false }));
+
+    const result = await activateFlowerCloudSubscription(input, {
+      fetchImpl,
+      sessionStore: store,
+      solverFetcherToken: "localtest-fetcher-token",
+    });
+
+    expect(result).toEqual({ ok: true, cachedSession: false });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe(FETCHER_ENDPOINT);
+    expect(calls[0].method).toBe("POST");
+    expect(calls[0].headers.get("x-auth-token")).toBe("localtest-fetcher-token");
+    expect(JSON.parse(calls[0].body)).toEqual({
+      productUrl: PRODUCT_URL,
+      username: "user@example.com",
+      password: "localtest-password",
+    });
+
+    // 登录会话由 fetcher 自己缓存，不读写 KV 会话缓存
+    expect(store.get).not.toHaveBeenCalled();
+    expect(store.put).not.toHaveBeenCalled();
+  });
+
+  it("reports the cached session flag returned by the fetcher", async () => {
+    const { fetchImpl } = createRelayFetch(() => fetcherJson({ ok: true, cachedSession: true }));
+
+    const result = await activateFlowerCloudSubscription(input, {
+      fetchImpl,
+      solverFetcherToken: "localtest-fetcher-token",
+    });
+
+    expect(result).toEqual({ ok: true, cachedSession: true });
+  });
+
+  it("treats the activation cooldown as success because the link was just activated", async () => {
+    const { fetchImpl } = createRelayFetch(() =>
+      fetcherJson({ ok: false, code: "cooldown", message: "该订阅 12 秒前刚激活过" }, 429)
+    );
+
+    const result = await activateFlowerCloudSubscription(input, {
+      fetchImpl,
+      solverFetcherToken: "localtest-fetcher-token",
+    });
+
+    expect(result).toEqual({ ok: true, cachedSession: true });
+  });
+
+  it("surfaces the fetcher failure reasons without retrying", async () => {
+    const { fetchImpl, calls } = createRelayFetch(() =>
+      fetcherJson({ ok: false, code: "login_failed", message: "花云登录失败：账号或密码错误" }, 502)
+    );
+
+    const result = await activateFlowerCloudSubscription(input, {
+      fetchImpl,
+      solverFetcherToken: "localtest-fetcher-token",
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      error: "flowercloud-fetcher 激活失败：花云登录失败：账号或密码错误",
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("falls back to the HTTP status when the fetcher answer is not JSON", async () => {
+    const { fetchImpl } = createRelayFetch(() => new Response("<html>bad gateway</html>", { status: 502 }));
+
+    const result = await activateFlowerCloudSubscription(input, {
+      fetchImpl,
+      solverFetcherToken: "localtest-fetcher-token",
+    });
+
+    expect(result).toEqual({ ok: false, error: "flowercloud-fetcher 激活失败：返回异常状态 HTTP 502" });
+  });
+
+  it("explains a missing or rejected shared token", async () => {
+    const missing = createRelayFetch(() => fetcherJson({ ok: true }));
+
+    const missingResult = await activateFlowerCloudSubscription(input, { fetchImpl: missing.fetchImpl });
+
+    expect(missingResult.ok).toBe(false);
+    if (!missingResult.ok) {
+      expect(missingResult.error).toContain("FLOWERCLOUD_FETCHER_TOKEN");
+    }
+    expect(missing.calls).toHaveLength(0);
+
+    const rejected = createRelayFetch(() => fetcherJson({ ok: false, code: "unauthorized" }, 401));
+
+    const rejectedResult = await activateFlowerCloudSubscription(input, {
+      fetchImpl: rejected.fetchImpl,
+      solverFetcherToken: "localtest-fetcher-token",
+    });
+
+    expect(rejectedResult.ok).toBe(false);
+    if (!rejectedResult.ok) {
+      expect(rejectedResult.error).toContain("鉴权失败");
+    }
+  });
+
+  it("rejects private fetcher endpoints before sending any request", async () => {
+    const { fetchImpl, calls } = createRelayFetch(() => fetcherJson({ ok: true }));
+
+    const result = await activateFlowerCloudSubscription(
+      { ...input, fetcherUrl: "http://127.0.0.1:8787/flowercloud/activate" },
+      { fetchImpl, solverFetcherToken: "localtest-fetcher-token" }
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain("flowercloud-fetcher 地址无效");
+    }
+    expect(calls).toHaveLength(0);
+  });
+});
+
 describe("Cloudflare page detection", () => {
   it("still stops the direct flow on a challenge page and on a login form with Turnstile", async () => {
     const challenged = await activateFlowerCloudSubscription(

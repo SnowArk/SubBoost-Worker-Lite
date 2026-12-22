@@ -26,6 +26,9 @@ export function buildWorkerDeps(env: Env, overrides: WorkerDeps = {}): RouterDep
           },
         }
       : {}),
+    ...(env.FLOWERCLOUD_FETCHER_TOKEN?.trim()
+      ? { activationFetcherToken: env.FLOWERCLOUD_FETCHER_TOKEN.trim() }
+      : {}),
     now: overrides.now ?? (() => new Date()),
     defaultUserAgent: resolveDefaultUserAgent(env),
     env,

@@ -821,7 +821,20 @@ describe("花云自动激活配置校验与脱敏", () => {
       },
     ]);
     expect(bothRes.status).toBe(400);
-    expect(await bothRes.text()).toContain("FlareSolverr 与 Byparr 地址只能填写一个");
+    expect(await bothRes.text()).toContain("FlareSolverr、Byparr 与 flowercloud-fetcher 地址只能填写一个");
+
+    const fetcherMixRes = await saveSources(h, [
+      {
+        ...source,
+        activation: {
+          ...source.activation,
+          byparrUrl: "https://byparr.example.com/v1",
+          fetcherUrl: "https://flowercloud-fetcher.example.com/flowercloud/activate",
+        },
+      },
+    ]);
+    expect(fetcherMixRes.status).toBe(400);
+    expect(await fetcherMixRes.text()).toContain("只能填写一个");
 
     const privateRes = await saveSources(h, [
       { ...source, activation: { ...source.activation, byparrUrl: "http://127.0.0.1:8191/v1" } },

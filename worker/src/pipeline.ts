@@ -68,6 +68,8 @@ export type PipelineDeps = {
   activationFetchImpl?: typeof fetch;
   /** 认证处理服务端点的 Cloudflare Access Service Token，来自部署级 Secret。 */
   activationSolverAccess?: ChallengeSolverAccessCredentials;
+  /** flowercloud-fetcher 服务的共享 token，来自部署级 Secret。 */
+  activationFetcherToken?: string;
   now: () => Date;
   defaultUserAgent: string;
   /** 可选运行环境，仅用于旁路指标记录 */
@@ -87,7 +89,9 @@ function createRefreshSourceDeps(deps: PipelineDeps): RefreshSourceDeps {
       }
       // 认证处理服务要用无头浏览器过人机认证，流程耗时以十秒计，剩余激活预算装不下时直接跳过激活照常拉取
       const activationBudgetMs = options.activationTimeoutMs ?? options.timeoutMs;
-      const usesSolver = Boolean(credentials.flaresolverrUrl || credentials.byparrUrl);
+      const usesSolver = Boolean(
+        credentials.flaresolverrUrl || credentials.byparrUrl || credentials.fetcherUrl
+      );
       if (usesSolver && typeof activationBudgetMs === "number" && activationBudgetMs < CHALLENGE_SOLVER_MIN_ACTIVATION_BUDGET_MS) {
         return { ok: true };
       }
@@ -99,12 +103,14 @@ function createRefreshSourceDeps(deps: PipelineDeps): RefreshSourceDeps {
           password: credentials.password,
           ...(credentials.flaresolverrUrl ? { flaresolverrUrl: credentials.flaresolverrUrl } : {}),
           ...(credentials.byparrUrl ? { byparrUrl: credentials.byparrUrl } : {}),
+          ...(credentials.fetcherUrl ? { fetcherUrl: credentials.fetcherUrl } : {}),
         },
         {
           ...(deps.activationFetchImpl ? { fetchImpl: deps.activationFetchImpl } : {}),
           now: deps.now,
           ...(options.timeoutMs !== undefined && !usesSolver ? { timeoutMs: options.timeoutMs } : {}),
           ...(deps.activationSolverAccess ? { solverAccess: deps.activationSolverAccess } : {}),
+          ...(deps.activationFetcherToken ? { solverFetcherToken: deps.activationFetcherToken } : {}),
           sessionStore: {
             get: (id) => deps.store.getActivationSession(id),
             put: (id, record) => deps.store.putActivationSession(id, record),

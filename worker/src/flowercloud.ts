@@ -52,6 +52,8 @@ export type FlowerCloudActivateInput = {
   flaresolverrUrl?: string;
   /** 可选：填写后先经 Byparr 取得 cf_clearance 与 User-Agent，再由 Worker 带着它们直连完成登录与激活。 */
   byparrUrl?: string;
+  /** 可选：填写后登录与激活改经 flowercloud-fetcher 服务完成。 */
+  fetcherUrl?: string;
 };
 
 /** 已选定的 Cloudflare 人机认证处理服务，label 是界面与报错里使用的服务名。 */
@@ -75,6 +77,8 @@ export type FlowerCloudActivateDeps = {
   /** 经认证处理服务激活时的整体预算，缺省 120 秒；直连模式继续使用 timeoutMs。 */
   solverTimeoutMs?: number;
   solverAccess?: ChallengeSolverAccessCredentials;
+  /** flowercloud-fetcher 服务的共享 token，来自部署级 Secret。 */
+  solverFetcherToken?: string;
 };
 
 export type FlowerCloudActivateResult =
@@ -422,6 +426,80 @@ async function callChallengeSolver(
   return parsed;
 }
 
+type FetcherResponseBody = {
+  ok?: boolean;
+  code?: string;
+  message?: string;
+  cachedSession?: boolean;
+};
+
+/**
+ * 经 flowercloud-fetcher 服务完成登录与激活。
+ *
+ * cf_clearance 与签发时的出口 IP 绑定，订阅接口又可能按网段封禁该服务的出口，所以登录与激活在服务内完成，
+ * 订阅内容仍由 Worker 拉取。登录会话由该服务自己缓存，KV 中的会话缓存在该模式下不参与。
+ * 服务在订阅刚激活后的冷却期内返回 429 cooldown，说明链接此刻是有效的，按成功处理。
+ */
+async function activateViaFetcher(
+  solver: ChallengeSolver,
+  parsedUrl: { baseUrl: string; serviceId: string },
+  credentials: { username: string; password: string },
+  token: string | undefined,
+  deps: { fetchImpl: typeof fetch; timeoutMs: number }
+): Promise<FlowerCloudActivateResult> {
+  const endpointCheck = validatePublicHttpUrl(solver.url);
+  if (!endpointCheck.ok) {
+    return { ok: false, error: `${solver.label} 地址无效：${endpointCheck.reason}` };
+  }
+  if (!token) {
+    return {
+      ok: false,
+      error: `未配置 FLOWERCLOUD_FETCHER_TOKEN，无法调用 ${solver.label}，已停止本次刷新`,
+    };
+  }
+
+  const sid = encodeURIComponent(parsedUrl.serviceId);
+  try {
+    const response = await deps.fetchImpl(solver.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-auth-token": token,
+      },
+      body: JSON.stringify({
+        productUrl: `${parsedUrl.baseUrl}/clientarea.php?action=productdetails&id=${sid}`,
+        username: credentials.username,
+        password: credentials.password,
+      }),
+      signal: AbortSignal.timeout(deps.timeoutMs),
+    });
+    const bodyText = await response.text();
+    let parsed: FetcherResponseBody | null = null;
+    try {
+      parsed = JSON.parse(bodyText) as FetcherResponseBody;
+    } catch {
+      parsed = null;
+    }
+
+    if (response.status === 401) {
+      return {
+        ok: false,
+        error: `${solver.label} 鉴权失败（HTTP 401），请检查部署环境是否已配置 FLOWERCLOUD_FETCHER_TOKEN`,
+      };
+    }
+    if (response.status === 429 && parsed?.code === "cooldown") {
+      return { ok: true, cachedSession: true };
+    }
+    if (response.status !== 200 || !parsed?.ok) {
+      const reason = parsed?.message?.trim() || `返回异常状态 HTTP ${response.status}`;
+      return { ok: false, error: `${solver.label} 激活失败：${reason}` };
+    }
+    return { ok: true, cachedSession: Boolean(parsed.cachedSession) };
+  } catch (err) {
+    return solverFlowFailure(err, solver.label);
+  }
+}
+
 function solverFlowFailure(err: unknown, label: string): FlowerCloudActivateResult {
   if (isAbortOrTimeout(err)) {
     return { ok: false, error: `${label} 请求超时，已停止本次刷新` };
@@ -744,8 +822,8 @@ function directFlowFailure(err: unknown): FlowerCloudActivateResult {
 }
 
 /**
- * 按填写的地址决定使用哪种认证处理服务；两个都没填时返回 undefined，表示由 Worker 直连。
- * 两个都填时以 FlareSolverr 为准，保存接口会拒绝这种组合，这里只保证行为确定。
+ * 按填写的地址决定使用哪种认证处理服务；都没填时返回 undefined，表示由 Worker 直连。
+ * 多个都填时依次以 FlareSolverr、Byparr 为准，保存接口会拒绝这种组合，这里只保证行为确定。
  */
 function resolveChallengeSolver(input: FlowerCloudActivateInput): ChallengeSolver | undefined {
   if (input.flaresolverrUrl?.trim()) {
@@ -753,6 +831,9 @@ function resolveChallengeSolver(input: FlowerCloudActivateInput): ChallengeSolve
   }
   if (input.byparrUrl?.trim()) {
     return { kind: "byparr", label: "Byparr", url: input.byparrUrl.trim() };
+  }
+  if (input.fetcherUrl?.trim()) {
+    return { kind: "flowercloud-fetcher", label: "flowercloud-fetcher", url: input.fetcherUrl.trim() };
   }
   return undefined;
 }
@@ -926,6 +1007,12 @@ export async function activateFlowerCloudSubscription(
       deps.solverTimeoutMs > 0
         ? deps.solverTimeoutMs
         : DEFAULT_SOLVER_ACTIVATION_TIMEOUT_MS;
+    if (solver.kind === "flowercloud-fetcher") {
+      return activateViaFetcher(solver, parsedUrl, { username, password }, deps.solverFetcherToken, {
+        fetchImpl,
+        timeoutMs,
+      });
+    }
     const activate = solver.kind === "byparr" ? activateViaByparr : activateViaFlareSolverr;
     return activate(solver, parsedUrl, { username, password }, deps.solverAccess, {
       fetchImpl,
