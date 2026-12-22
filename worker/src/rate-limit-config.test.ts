@@ -74,10 +74,10 @@ describe("wrangler.jsonc 限流绑定与代码策略一致", () => {
     for (const entry of entries) expect([10, 60]).toContain(entry.simple.period);
   });
 
-  it("关闭 invocation logs：401/429 风暴不再逐请求落记录", () => {
+  it("开启 invocation logs：与线上控制台排障设置保持一致", () => {
     const config = readWranglerConfig();
     expect(config.observability?.enabled).toBe(true);
-    expect(config.observability?.logs?.invocation_logs).toBe(false);
+    expect(config.observability?.logs?.invocation_logs).toBe(true);
   });
 });
 

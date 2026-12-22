@@ -51,8 +51,7 @@
   // 预览环境不继承顶层 vars / kv_namespaces / secrets；需要可用的预览运行时，
   // 在此补充 previews.kv_namespaces（指向独立 KV）并执行 `npx wrangler preview base-config secret put <NAME>`。
   "previews": {},
-  // 不记 invocation logs：管理 API 的 401/429 会被爆破尝试刷满面板，而 Worker 自己已按
-  // 「≥500 / 慢请求」输出结构化日志（worker/src/log.ts）。排查具体请求时临时改回 true 即可。
-  // 请求量与状态码分布仍由 Workers Analytics 统计，不受这里影响。
-  "observability": { "enabled": true, "logs": { "invocation_logs": false } }
+  // 排查线上请求时保持 invocation logs 开启，避免部署覆盖控制台配置。
+  // 请求量与状态码分布仍由 Workers Analytics 统计。
+  "observability": { "enabled": true, "logs": { "invocation_logs": true } }
 }
