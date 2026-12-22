@@ -37,6 +37,25 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.32.1",
+    date: "2026-12-22",
+    title: "补充 flowercloud-fetcher 失败错误日志并开启 invocation logs",
+    sections: [
+      {
+        label: "新增",
+        items: [
+          "调用 flowercloud-fetcher 失败或抛出异常时，向 Worker 日志输出目标 URL、HTTP 状态码、响应体或错误消息，便于定位连接与上游报错。",
+        ],
+      },
+      {
+        label: "变更",
+        items: [
+          "将 `wrangler.jsonc` 中的 `observability.logs.invocation_logs` 同步改为 `true`，避免部署覆盖线上控制台的日志设置。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.32.0",
     date: "2026-12-22",
     title: "花云自动激活支持经 flowercloud-fetcher 服务完成",
